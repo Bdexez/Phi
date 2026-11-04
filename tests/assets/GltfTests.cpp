@@ -403,3 +403,63 @@ TEST(Gltf, ReadsAndSamplesAnimations) {
     }
     EXPECT_FALSE(decodeGltf(glb(json::write(json::Value(mismatch)), buffer.bytes)).has_value());
 }
+
+TEST(Gltf, DecodesPbrTexturesAlphaMaskAndDoubleSided) {
+    ImageData pixel;
+    pixel.width = 1;
+    pixel.height = 1;
+    pixel.pixels = {200, 128, 64, 255};
+    const std::vector<u8> png = encodePng(pixel);
+    Buffer buffer;
+    const usize view0 = buffer.view(png.data(), png.size());
+    const usize view1 = buffer.view(png.data(), png.size());
+    const usize view2 = buffer.view(png.data(), png.size());
+    const json::Object root = {
+        {"asset", json::Object{{"version", "2.0"}}},
+        {"buffers", json::Array{json::Object{{"byteLength", static_cast<f64>(buffer.bytes.size())}}}},
+        {"bufferViews", buffer.views},
+        {"images", json::Array{json::Object{{"bufferView", static_cast<f64>(view0)}, {"mimeType", "image/png"}},
+                               json::Object{{"bufferView", static_cast<f64>(view1)}, {"mimeType", "image/png"}},
+                               json::Object{{"bufferView", static_cast<f64>(view2)}, {"mimeType", "image/png"}}}},
+        {"textures", json::Array{json::Object{{"source", 0}}, json::Object{{"source", 1}}, json::Object{{"source", 2}}}},
+        {"materials",
+         json::Array{
+             json::Object{
+                 {"name", "foliage"},
+                 {"pbrMetallicRoughness",
+                  json::Object{{"metallicRoughnessTexture", json::Object{{"index", 0}}},
+                               {"metallicFactor", 0.2},
+                               {"roughnessFactor", 0.7}}},
+                 {"occlusionTexture", json::Object{{"index", 1}, {"strength", 0.6}}},
+                 {"emissiveTexture", json::Object{{"index", 2}}},
+                 {"emissiveFactor", json::Array{0.5, 0.25, 0.0}},
+                 {"alphaMode", "MASK"},
+                 {"alphaCutoff", 0.35},
+                 {"doubleSided", true},
+             },
+             json::Object{{"name", "default"}}}},
+    };
+    const auto model = decodeGltf(glb(json::write(json::Value(root)), buffer.bytes));
+    ASSERT_TRUE(model.has_value()) << model.error().message;
+    ASSERT_EQ(model->materials.size(), 2u);
+
+    const ModelMaterial& foliage = model->materials[0];
+    EXPECT_EQ(foliage.metallicRoughnessImage, 0);
+    EXPECT_EQ(foliage.occlusionImage, 1);
+    EXPECT_FLOAT_EQ(foliage.occlusionStrength, 0.6f);
+    EXPECT_EQ(foliage.emissiveImage, 2);
+    EXPECT_EQ(foliage.alphaMode, AlphaMode::Mask);
+    EXPECT_FLOAT_EQ(foliage.alphaCutoff, 0.35f);
+    EXPECT_TRUE(foliage.doubleSided);
+    EXPECT_FALSE(foliage.blend);
+
+    const ModelMaterial& defaults = model->materials[1];
+    EXPECT_EQ(defaults.metallicRoughnessImage, -1);
+    EXPECT_EQ(defaults.occlusionImage, -1);
+    EXPECT_FLOAT_EQ(defaults.occlusionStrength, 1.0f);
+    EXPECT_EQ(defaults.emissiveImage, -1);
+    EXPECT_EQ(defaults.alphaMode, AlphaMode::Opaque);
+    EXPECT_FLOAT_EQ(defaults.alphaCutoff, 0.5f);
+    EXPECT_FALSE(defaults.doubleSided);
+    EXPECT_FALSE(defaults.blend);
+}

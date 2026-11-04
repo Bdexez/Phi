@@ -14,17 +14,27 @@
 
 namespace phi::assets {
 
+/// How a material's alpha channel is interpreted (glTF 2.0 alphaMode).
+enum class AlphaMode : u8 { Opaque, Mask, Blend };
+
 /// A glTF metallic-roughness material, as authored.
 struct ModelMaterial {
     std::string name;
     Vec4 baseColor{1.0f};
-    i32 baseColorImage = -1;  ///< Index into ModelData::images, or -1.
+    i32 baseColorImage = -1;          ///< Index into ModelData::images, or -1.
     i32 normalImage = -1;
     f32 normalScale = 1.0f;
+    i32 metallicRoughnessImage = -1;  ///< glTF packing: G = roughness, B = metallic.
     f32 metallic = 1.0f;
     f32 roughness = 1.0f;
+    i32 occlusionImage = -1;          ///< R = ambient occlusion.
+    f32 occlusionStrength = 1.0f;
+    i32 emissiveImage = -1;           ///< RGB emissive color (sRGB).
     Vec3 emissive{0.0f};
-    bool blend = false;  ///< alphaMode BLEND: drawn transparent.
+    AlphaMode alphaMode = AlphaMode::Opaque;
+    f32 alphaCutoff = 0.5f;           ///< Used when alphaMode == AlphaMode::Mask.
+    bool doubleSided = false;
+    bool blend = false;               ///< alphaMode BLEND: drawn transparent.
 };
 
 struct ModelPrimitive {

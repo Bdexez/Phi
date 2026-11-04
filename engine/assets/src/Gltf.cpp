@@ -391,12 +391,28 @@ Result<ModelData> decodeGltf(std::span<const u8> bytes, const UriReader& readUri
             }
         }
         out.baseColorImage = imageOf(pbr["baseColorTexture"]);
+        out.metallicRoughnessImage = imageOf(pbr["metallicRoughnessTexture"]);
         out.metallic = static_cast<f32>(pbr["metallicFactor"].asNumber(1.0));
         out.roughness = static_cast<f32>(pbr["roughnessFactor"].asNumber(1.0));
         out.normalImage = imageOf(material["normalTexture"]);
         out.normalScale = static_cast<f32>(material["normalTexture"]["scale"].asNumber(1.0));
+        out.occlusionImage = imageOf(material["occlusionTexture"]);
+        const f32 occlusionStrength = static_cast<f32>(material["occlusionTexture"]["strength"].asNumber(1.0));
+        out.occlusionStrength = std::isfinite(occlusionStrength) ? std::clamp(occlusionStrength, 0.0f, 1.0f) : 1.0f;
+        out.emissiveImage = imageOf(material["emissiveTexture"]);
         out.emissive = vec3(material["emissiveFactor"], Vec3(0.0f));
-        out.blend = material["alphaMode"].asString() == "BLEND";
+        const std::string_view alphaMode = material["alphaMode"].asString("OPAQUE");
+        if (alphaMode == "MASK") {
+            out.alphaMode = AlphaMode::Mask;
+        } else if (alphaMode == "BLEND") {
+            out.alphaMode = AlphaMode::Blend;
+        } else {
+            out.alphaMode = AlphaMode::Opaque;
+        }
+        const f32 cutoff = static_cast<f32>(material["alphaCutoff"].asNumber(0.5));
+        out.alphaCutoff = std::isfinite(cutoff) ? std::clamp(cutoff, 0.0f, 1.0f) : 0.5f;
+        out.doubleSided = material["doubleSided"].asBool(false);
+        out.blend = out.alphaMode == AlphaMode::Blend;
         model.materials.push_back(std::move(out));
     }
 
