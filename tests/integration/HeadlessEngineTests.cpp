@@ -1615,3 +1615,251 @@ TEST(VulkanHeadless, ParticlesGlowWhereTheyAre) {
     EXPECT_EQ(test.device().validationErrorCount(), 0u);
     test.engine->shutdown();
 }
+
+TEST(VulkanHeadless, PbrMetallicRoughnessOcclusionAndEmissiveMapsWork) {
+    const auto capturePixel = [](const render::MaterialDesc& mat, const render::DirectionalLight& sunLight,
+                                 const std::function<void(render::IRenderer&, render::MaterialDesc&)>& setupTex = {})
+        -> std::optional<std::array<u8, 4>> {
+        Config config;
+        config.set("rhi.validation", "true");
+        config.set("renderer.hdr", "true");
+        config.set("renderer.tonemap", "none");
+        config.set("renderer.bloom", "false");
+        config.set("renderer.antialiasing", "none");
+        log::setLevel(log::Level::Warn);
+        TestEngine test({"window_null", "rhi_vulkan", "renderer_forward"}, config);
+        log::setLevel(log::Level::Info);
+        if (!test.ready()) {
+            return std::nullopt;
+        }
+        test.renderer().setClearColor(Vec4(0.0f, 0.0f, 0.0f, 1.0f));
+        test.populate(0);  // camera at z = 6 looking down -Z
+        const ecs::Entity sun = test.scene().createEntity("sun");
+        test.world().emplace<render::DirectionalLight>(sun, sunLight);
+        render::MaterialDesc desc = mat;
+        if (setupTex) {
+            setupTex(test.renderer(), desc);
+        }
+        const ecs::Entity cube = test.scene().createEntity("cube");
+        test.world().emplace<render::MeshRenderer>(cube, test.renderer().createMesh(assets::makeCube(2.0f)),
+                                                   test.renderer().createMaterial(desc));
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "phi_tests_pbr.png";
+        test.engine->tick();
+        test.renderer().requestScreenshot(path);
+        test.engine->tick();
+        const auto png = fs::readBinaryFile(path);
+        std::filesystem::remove(path);
+        const auto image = png ? assets::decodePng(*png) : Result<assets::ImageData>{};
+        if (!image || test.device().validationErrorCount() != 0) {
+            return std::array<u8, 4>{0, 0, 0, 0};
+        }
+        const u8* c = image->pixels.data() + ((image->height / 2) * image->width + image->width / 2) * 4;
+        return std::array<u8, 4>{c[0], c[1], c[2], c[3]};
+    };
+
+    // 1) Roughness controls GGX specular peak under head-on lighting.
+    const render::DirectionalLight headOn{
+        .direction = Vec3(0.0f, 0.0f, -1.0f), .color = Vec3(1.0f), .intensity = 0.6f, .ambient = Vec3(0.0f)};
+    render::MaterialDesc smoothDielectric;
+    smoothDielectric.baseColor = Vec4(0.2f, 0.2f, 0.2f, 1.0f);
+    smoothDielectric.roughness = 0.15f;
+    const auto smoothPx = capturePixel(smoothDielectric, headOn);
+    if (!smoothPx) {
+        GTEST_SKIP() << "Vulkan is not available here";
+    }
+    render::MaterialDesc roughDielectric = smoothDielectric;
+    roughDielectric.roughness = 0.95f;
+    const auto roughPx = capturePixel(roughDielectric, headOn);
+    ASSERT_TRUE(roughPx.has_value());
+    EXPECT_GT((*smoothPx)[0], (*roughPx)[0] + 40);
+
+    // 2) Conductor (metallic = 1) tints its specular highlight by baseColor (gold: R > G > B),
+    //    and metallicRoughnessMap (G = roughness, B = metallic) modulates scalar values.
+    const render::DirectionalLight gentleHeadOn{
+        .direction = Vec3(0.0f, 0.0f, -1.0f), .color = Vec3(1.0f), .intensity = 0.15f, .ambient = Vec3(0.0f)};
+    render::MaterialDesc gold;
+    gold.baseColor = Vec4(1.0f, 0.7f, 0.15f, 1.0f);
+    gold.metallic = 1.0f;
+    gold.roughness = 0.55f;
+    const auto goldPx = capturePixel(gold, gentleHeadOn);
+    ASSERT_TRUE(goldPx.has_value());
+    EXPECT_GT((*goldPx)[0], (*goldPx)[1]);
+    EXPECT_GT((*goldPx)[1], (*goldPx)[2]);
+    EXPECT_GT((*goldPx)[0], 100);
+    // Roughness map with G = 255 (1.0) vs G = 76 (~0.3): smoother map produces brighter specular peak.
+    render::MaterialDesc mrMapped;
+    mrMapped.baseColor = Vec4(1.0f, 0.7f, 0.15f, 1.0f);
+    mrMapped.metallic = 1.0f;
+    mrMapped.roughness = 1.0f;
+    const auto smoothMapPx = capturePixel(mrMapped, gentleHeadOn, [](render::IRenderer& gfx, render::MaterialDesc& d) {
+        d.metallicRoughnessMap =
+            gfx.createTexture(assets::makeSolidImage(2, 2, {0, 128, 255, 255}), render::TextureColorSpace::Linear);
+    });
+    const auto roughMapPx = capturePixel(mrMapped, gentleHeadOn, [](render::IRenderer& gfx, render::MaterialDesc& d) {
+        d.metallicRoughnessMap =
+            gfx.createTexture(assets::makeSolidImage(2, 2, {0, 255, 255, 255}), render::TextureColorSpace::Linear);
+    });
+    ASSERT_TRUE(smoothMapPx.has_value() && roughMapPx.has_value());
+    EXPECT_GT((*smoothMapPx)[0], (*roughMapPx)[0] + 40);
+
+    // 3) Occlusion map darkens ambient lighting.
+    const render::DirectionalLight ambientOnly{
+        .direction = Vec3(0.0f, -1.0f, 0.0f), .color = Vec3(0.0f), .intensity = 0.0f, .ambient = Vec3(0.5f)};
+    render::MaterialDesc occluded;
+    occluded.baseColor = Vec4(1.0f);
+    occluded.occlusionStrength = 1.0f;
+    const auto darkAo = capturePixel(occluded, ambientOnly, [](render::IRenderer& gfx, render::MaterialDesc& d) {
+        d.occlusionMap = gfx.createTexture(assets::makeSolidImage(2, 2, {0, 0, 0, 255}), render::TextureColorSpace::Linear);
+    });
+    const auto brightAo = capturePixel(occluded, ambientOnly, [](render::IRenderer& gfx, render::MaterialDesc& d) {
+        d.occlusionMap = gfx.createTexture(assets::makeSolidImage(2, 2, {255, 255, 255, 255}), render::TextureColorSpace::Linear);
+    });
+    ASSERT_TRUE(darkAo.has_value() && brightAo.has_value());
+    EXPECT_LT((*darkAo)[0], 10);
+    EXPECT_GT((*brightAo)[0], 160);
+
+    // 4) Emissive map scales emissive color in total darkness.
+    const render::DirectionalLight darkLight{
+        .direction = Vec3(0.0f, -1.0f, 0.0f), .color = Vec3(0.0f), .intensity = 0.0f, .ambient = Vec3(0.0f)};
+    render::MaterialDesc emissiveMat;
+    emissiveMat.emissive = Vec3(1.0f, 1.0f, 1.0f);
+    const auto emissivePx = capturePixel(emissiveMat, darkLight, [](render::IRenderer& gfx, render::MaterialDesc& d) {
+        d.emissiveMap = gfx.createTexture(assets::makeSolidImage(2, 2, {0, 255, 0, 255}), render::TextureColorSpace::Srgb);
+    });
+    ASSERT_TRUE(emissivePx.has_value());
+    EXPECT_LT((*emissivePx)[0], 5);
+    EXPECT_GT((*emissivePx)[1], 240);
+    EXPECT_LT((*emissivePx)[2], 5);
+}
+
+TEST(VulkanHeadless, AlphaMaskCutsOutSurfaceAndShadows) {
+    Config config;
+    config.set("rhi.validation", "true");
+    config.set("renderer.hdr", "false");
+    config.set("renderer.shadows", "true");
+    log::setLevel(log::Level::Warn);
+    TestEngine test({"window_null", "rhi_vulkan", "renderer_forward"}, config);
+    log::setLevel(log::Level::Info);
+    if (!test.ready()) {
+        GTEST_SKIP() << "Vulkan is not available here: " << test.loadError << test.initError;
+    }
+    test.renderer().setClearColor(Vec4(0.0f, 0.0f, 0.0f, 1.0f));
+
+    // Camera looks straight down -Y at a receiver plane at y=0, with an alpha-masked
+    // frame plane floating at y=2 whose center half is transparent and outer border opaque.
+    const ecs::Entity camera = test.scene().createEntity("camera");
+    render::Camera lens;
+    test.world().emplace<render::Camera>(camera, lens);
+    auto& camTransform = test.world().get<scene::Transform>(camera);
+    camTransform.position = Vec3(0.0f, 8.0f, 0.01f);
+    camTransform.rotation = glm::quatLookAt(glm::normalize(Vec3(0.0f, -1.0f, -0.001f)), Vec3(0.0f, 1.0f, 0.0f));
+
+    const ecs::Entity sun = test.scene().createEntity("sun");
+    test.world().emplace<render::DirectionalLight>(
+        sun, render::DirectionalLight{.direction = Vec3(0.0f, -1.0f, 0.0f),
+                                      .color = Vec3(1.0f),
+                                      .intensity = 1.0f,
+                                      .ambient = Vec3(0.05f),
+                                      .castShadows = true});
+
+    // Receiver ground (white).
+    render::MaterialDesc groundMat;
+    groundMat.baseColor = Vec4(1.0f);
+    groundMat.specular = 0.0f;
+    const ecs::Entity ground = test.scene().createEntity("ground");
+    test.world().emplace<render::MeshRenderer>(
+        ground, test.renderer().createMesh(assets::makePlane(16.0f)), test.renderer().createMaterial(groundMat));
+
+    // Alpha-masked red cutout at y = 2: center 50% has alpha=0, outer frame has alpha=255.
+    assets::ImageData cutoutImg;
+    cutoutImg.width = 16;
+    cutoutImg.height = 16;
+    cutoutImg.pixels.resize(16 * 16 * 4);
+    for (u32 y = 0; y < 16; ++y) {
+        for (u32 x = 0; x < 16; ++x) {
+            const bool hole = x >= 4 && x < 12 && y >= 4 && y < 12;
+            const usize idx = (y * 16 + x) * 4;
+            cutoutImg.pixels[idx + 0] = 255;
+            cutoutImg.pixels[idx + 1] = 0;
+            cutoutImg.pixels[idx + 2] = 0;
+            cutoutImg.pixels[idx + 3] = hole ? 0 : 255;
+        }
+    }
+    render::MaterialDesc cutoutMat;
+    cutoutMat.albedo = test.renderer().createTexture(cutoutImg, render::TextureColorSpace::Srgb);
+    cutoutMat.alphaMode = render::AlphaMode::Mask;
+    cutoutMat.alphaCutoff = 0.5f;
+    cutoutMat.specular = 0.0f;
+    const ecs::Entity occluder = test.scene().createEntity("occluder");
+    test.world().get<scene::Transform>(occluder).position = Vec3(0.0f, 2.0f, 0.0f);
+    test.world().emplace<render::MeshRenderer>(
+        occluder, test.renderer().createMesh(assets::makePlane(4.0f)), test.renderer().createMaterial(cutoutMat));
+
+    const std::filesystem::path path = std::filesystem::temp_directory_path() / "phi_tests_alpha_mask.png";
+    test.engine->tick();
+    test.renderer().requestScreenshot(path);
+    test.engine->tick();
+    const auto png = fs::readBinaryFile(path);
+    std::filesystem::remove(path);
+    ASSERT_TRUE(png.has_value());
+    const auto image = assets::decodePng(*png);
+    ASSERT_TRUE(image.has_value());
+
+    // Center looks right through the transparent cutout onto the sunlit white ground:
+    // both R and G are high (white, NOT red and NOT in shadow!).
+    const u8* center = image->pixels.data() + ((image->height / 2) * image->width + image->width / 2) * 4;
+    EXPECT_GT(center[0], 200);
+    EXPECT_GT(center[1], 200);
+    EXPECT_GT(center[2], 200);
+    EXPECT_EQ(test.device().validationErrorCount(), 0u);
+}
+
+TEST(VulkanHeadless, DoubleSidedShowsBackFaceLit) {
+    const auto captureCenter = [](bool doubleSided) -> int {
+        Config config;
+        config.set("rhi.validation", "true");
+        config.set("renderer.hdr", "false");
+        log::setLevel(log::Level::Warn);
+        TestEngine test({"window_null", "rhi_vulkan", "renderer_forward"}, config);
+        log::setLevel(log::Level::Info);
+        if (!test.ready()) {
+            return -1;
+        }
+        test.renderer().setClearColor(Vec4(0.0f, 0.0f, 0.0f, 1.0f));
+        test.populate(0);  // camera at z = 6 looking down -Z
+        const ecs::Entity sun = test.scene().createEntity("sun");
+        test.world().emplace<render::DirectionalLight>(
+            sun, render::DirectionalLight{.direction = Vec3(0.0f, 0.0f, -1.0f),
+                                          .color = Vec3(1.0f),
+                                          .intensity = 1.0f,
+                                          .ambient = Vec3(0.0f)});
+        // Plane normally faces +Y; rotating -90 deg around X makes its front face -Z (away from camera).
+        render::MaterialDesc mat;
+        mat.baseColor = Vec4(1.0f);
+        mat.specular = 0.0f;
+        mat.doubleSided = doubleSided;
+        const ecs::Entity card = test.scene().createEntity("card");
+        test.world().get<scene::Transform>(card).rotation = glm::angleAxis(glm::radians(-90.0f), Vec3(1.0f, 0.0f, 0.0f));
+        test.world().emplace<render::MeshRenderer>(
+            card, test.renderer().createMesh(assets::makePlane(4.0f)), test.renderer().createMaterial(mat));
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "phi_tests_double_sided.png";
+        test.engine->tick();
+        test.renderer().requestScreenshot(path);
+        test.engine->tick();
+        const auto png = fs::readBinaryFile(path);
+        std::filesystem::remove(path);
+        const auto image = png ? assets::decodePng(*png) : Result<assets::ImageData>{};
+        if (!image || test.device().validationErrorCount() != 0) {
+            return -2;
+        }
+        return image->pixels[((image->height / 2) * image->width + image->width / 2) * 4];
+    };
+
+    const int singleSided = captureCenter(false);
+    if (singleSided == -1) {
+        GTEST_SKIP() << "Vulkan is not available here";
+    }
+    const int twoSided = captureCenter(true);
+    EXPECT_EQ(singleSided, 0);    // back face culled
+    EXPECT_GT(twoSided, 230);     // visible and lit with flipped normal
+}
