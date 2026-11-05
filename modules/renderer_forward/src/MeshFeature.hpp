@@ -14,14 +14,13 @@ struct GpuMesh;
 struct GpuMaterial;
 
 /// Built-in feature drawing every entity with a MeshRenderer and a
-/// WorldTransform, lit by the scene's directional light (Blinn-Phong).
+/// WorldTransform using physically-based Cook-Torrance GGX shading.
 ///
 /// Visible meshes are gathered and culled against the view frustum (in parallel
-/// on the job system for large scenes). Opaque ones are drawn first, grouped by
-/// material and mesh so that each is bound once; transparent ones follow,
-/// blended, from the farthest to the nearest. Per-object data goes to a storage
-/// buffer, and each run of objects sharing a material and a mesh is a single
-/// instanced draw.
+/// on the job system for large scenes). Opaque and alpha-masked ones are drawn
+/// first, grouped by cull mode, material, and mesh so each is bound once;
+/// transparent ones follow, blended back to front. Per-object data goes to a
+/// storage buffer, and each run sharing material and mesh is one instanced draw.
 class MeshFeature final : public render::IRenderFeature {
 public:
     explicit MeshFeature(const ForwardRenderer& renderer) : renderer_(&renderer) {}
@@ -32,26 +31,29 @@ public:
     Result<> onAttach(const render::RenderSetupContext& context) override;
     void onDetach(rhi::IDevice& device) override;
     void render(const render::RenderFrameContext& context) override;
-    /// Opaque meshes cast shadows; transparent ones do not.
+    /// Opaque and alpha-masked meshes cast shadows; transparent ones do not.
     void renderShadows(const render::RenderFrameContext& context) override;
 
 private:
     /// One per instance, in the object storage buffer (set 2). Mirrors
-    /// ObjectData in mesh.vert (std430).
+    /// ObjectData in mesh.vert / shadow.vert / shadow_masked.vert (std430).
     struct ObjectData {
         Mat4 model;
-        Vec4 baseColor;
-        Vec4 params;    // x: specular strength, y: shininess, z: normal map strength
-        Vec4 emissive;  // rgb
+        Vec4 baseColor;    // rgba
+        Vec4 pbrParams;    // x: metallic, y: roughness, z: normalStrength, w: specular
+        Vec4 emissiveAo;   // rgb: emissive, w: occlusionStrength
+        Vec4 alphaParams;  // x: alphaCutoff (< 0 when not alpha-masked)
     };
-    /// Opaque instances sharing a material and a mesh, drawn in one instanced call.
+    /// Opaque (or alpha-masked) instances sharing cull mode, material, and mesh.
     struct OpaqueBucket {
         u64 key = 0;
         rhi::BindGroupHandle material;
         const GpuMesh* mesh = nullptr;
         Vec4 baseColor{1.0f};
-        Vec4 params{0.0f};
-        Vec4 emissive{0.0f};
+        Vec4 pbrParams{0.0f};
+        Vec4 emissiveAo{0.0f};
+        Vec4 alphaParams{-1.0f, 0.0f, 0.0f, 0.0f};
+        bool doubleSided = false;
         u32 instanceOffset = 0;
         std::vector<const Mat4*> models;
     };
@@ -67,27 +69,38 @@ private:
         const GpuMesh* mesh = nullptr;
         const GpuMaterial* gpuMaterial = nullptr;
         const Mat4* model = nullptr;
+        bool doubleSided = false;
     };
     struct CullChunk {
         std::vector<OpaqueRef> opaque;
         std::vector<TransparentItem> transparent;
     };
-    /// Shadow-casting instances sharing a mesh, stored SoA so per-cascade
-    /// frustum culling scans only 16-byte bounding spheres.
+    /// Shadow-casting instances sharing cull mode and mesh (or material+mesh
+    /// when alpha-masked), stored SoA so per-cascade frustum culling scans only
+    /// 16-byte bounding spheres.
     struct ShadowMeshBucket {
-        u32 meshKey = 0;
+        u64 key = 0;
         const GpuMesh* mesh = nullptr;
+        rhi::BindGroupHandle material;  ///< Only set when alphaMasked is true.
+        f32 baseAlpha = 1.0f;
+        f32 alphaCutoff = -1.0f;
+        bool doubleSided = false;
+        bool alphaMasked = false;
         std::vector<render::BoundingSphere> bounds;
         std::vector<const Mat4*> models;
     };
     struct ShadowCandidate {
-        u32 meshKey = 0;
+        u64 key = 0;
         const GpuMesh* mesh = nullptr;
+        const GpuMaterial* material = nullptr;
         const Mat4* model = nullptr;
         render::BoundingSphere bounds;
     };
     struct ShadowBatch {
         const GpuMesh* mesh = nullptr;
+        rhi::BindGroupHandle material;
+        bool doubleSided = false;
+        bool alphaMasked = false;
         u32 firstInstance = 0;
         u32 instanceCount = 0;
     };
@@ -103,8 +116,12 @@ private:
     const ForwardRenderer* renderer_;
     JobSystem* jobs_ = nullptr;
     rhi::PipelineHandle opaquePipeline_;
+    rhi::PipelineHandle opaqueDoubleSidedPipeline_;
     rhi::PipelineHandle transparentPipeline_;
+    rhi::PipelineHandle transparentDoubleSidedPipeline_;
     rhi::PipelineHandle shadowPipeline_;
+    rhi::PipelineHandle shadowDoubleSidedPipeline_;
+    rhi::PipelineHandle shadowMaskedPipeline_;
     rhi::BindGroupLayoutHandle objectLayout_;
     std::vector<ObjectBuffer> objectBuffers_;
     std::vector<ObjectBuffer> shadowObjectBuffers_;  ///< The shadow pass's own.
@@ -118,7 +135,7 @@ private:
 
     std::vector<ShadowCandidate> shadowGather_;
     std::vector<ShadowMeshBucket> shadowBuckets_;
-    std::unordered_map<u32, u32> shadowBucketLookup_;
+    std::unordered_map<u64, u32> shadowBucketLookup_;
     std::vector<u32> shadowBucketOrder_;
     std::vector<ShadowBatch> shadowBatches_;
 

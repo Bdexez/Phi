@@ -19,11 +19,8 @@ struct ModelResources {
     std::vector<TextureHandle> textures;
 };
 
-/// The engine's material closest to a glTF metallic-roughness one. The
-/// forward renderer lights with Blinn-Phong, so this approximates: shininess
-/// follows roughness (smooth is sharp), specular strength grows with
-/// metalness and smoothness, metals darken their diffuse color.
-[[nodiscard]] MaterialDesc approximateMaterial(const assets::ModelMaterial& material);
+/// Converts a glTF metallic-roughness material into the engine's PBR MaterialDesc.
+[[nodiscard]] MaterialDesc materialFromGltf(const assets::ModelMaterial& material);
 
 /// Creates the meshes, textures and materials of `model` (once, for any
 /// number of instances). Images that did not decode leave their materials

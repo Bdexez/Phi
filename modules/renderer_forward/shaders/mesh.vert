@@ -5,9 +5,10 @@
 // Per-object data, one entry per instance. Mirrors ObjectData in MeshFeature.hpp.
 struct ObjectData {
     mat4 model;
-    vec4 baseColor;
-    vec4 params;    // x: specular strength, y: shininess, z: normal map strength
-    vec4 emissive;  // rgb
+    vec4 baseColor;    // rgba
+    vec4 pbrParams;    // x: metallic, y: roughness, z: normalStrength, w: specular (UE5 0..1)
+    vec4 emissiveAo;   // rgb: emissive factor, w: occlusionStrength
+    vec4 alphaParams;  // x: alphaCutoff (< 0 when not alpha-masked)
 };
 
 layout(std430, set = 2, binding = 0) readonly buffer Objects {
@@ -23,9 +24,10 @@ layout(location = 0) out vec3 outWorldPosition;
 layout(location = 1) out vec3 outWorldNormal;
 layout(location = 2) out vec2 outUv;
 layout(location = 3) flat out vec4 outBaseColor;
-layout(location = 4) flat out vec4 outParams;
-layout(location = 5) flat out vec3 outEmissive;
+layout(location = 4) flat out vec4 outPbrParams;
+layout(location = 5) flat out vec4 outEmissiveAo;
 layout(location = 6) out vec4 outWorldTangent;  // w: bitangent sign
+layout(location = 7) flat out float outAlphaCutoff;
 
 void main() {
     // gl_InstanceIndex includes the draw's first instance.
@@ -49,7 +51,8 @@ void main() {
     outWorldTangent = vec4(linear * inTangent.xyz, inTangent.w * handedness);
     outUv = inUv;
     outBaseColor = object.baseColor;
-    outParams = object.params;
-    outEmissive = object.emissive.rgb;
+    outPbrParams = object.pbrParams;
+    outEmissiveAo = object.emissiveAo;
+    outAlphaCutoff = object.alphaParams.x;
     gl_Position = frame.viewProjection * worldPosition;
 }

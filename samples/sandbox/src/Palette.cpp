@@ -61,13 +61,13 @@ Result<> Palette::create(render::IRenderer& gfx) {
     groundDesc.baseColor = Vec4(0.55f, 0.6f, 0.55f, 1.0f);
     groundDesc.albedo = checker;
     groundDesc.normalMap = tiles;
-    groundDesc.specular = 0.05f;
+    groundDesc.roughness = 0.85f;
     ground = gfx.createMaterial(groundDesc);
 
-    render::MaterialDesc polishedDesc;  // no texture: plain base color
+    render::MaterialDesc polishedDesc;  // no texture: polished chrome sphere
     polishedDesc.baseColor = Vec4(0.95f, 0.95f, 1.0f, 1.0f);
-    polishedDesc.specular = 0.9f;
-    polishedDesc.shininess = 96.0f;
+    polishedDesc.metallic = 0.9f;
+    polishedDesc.roughness = 0.15f;
     polished = gfx.createMaterial(polishedDesc);
 
     // The moons glow with the color of the lamp they carry.
@@ -80,13 +80,14 @@ Result<> Palette::create(render::IRenderer& gfx) {
 
     render::MaterialDesc rubber;
     rubber.baseColor = Vec4(0.95f, 0.3f, 0.2f, 1.0f);
-    rubber.specular = 0.5f;
+    rubber.roughness = 0.45f;
     ball = gfx.createMaterial(rubber);
 
     render::MaterialDesc glassDesc;  // tinted and see-through
     glassDesc.baseColor = Vec4(0.3f, 0.7f, 1.0f, 0.45f);
-    glassDesc.specular = 1.0f;
-    glassDesc.shininess = 128.0f;
+    glassDesc.roughness = 0.08f;
+    glassDesc.specular = 0.9f;
+    glassDesc.alphaMode = render::AlphaMode::Blend;
     glassDesc.transparent = true;
     glass = gfx.createMaterial(glassDesc);
 
@@ -95,7 +96,7 @@ Result<> Palette::create(render::IRenderer& gfx) {
         painted.baseColor = Vec4(hsvToRgb(static_cast<f32>(i) / kCubeCount, 0.65f, 0.95f), 1.0f);
         painted.albedo = crate;
         painted.normalMap = panels;
-        painted.specular = 0.4f;
+        painted.roughness = 0.55f;
         cubes[i] = gfx.createMaterial(painted);
     }
 

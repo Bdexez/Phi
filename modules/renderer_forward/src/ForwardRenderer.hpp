@@ -26,7 +26,8 @@ struct GpuMesh {
 
 struct GpuMaterial {
     render::MaterialDesc desc;
-    rhi::BindGroupHandle bindGroup;  ///< Set 1: albedo (0) and normal map (1).
+    /// Set 1: albedo (0), normal (1), metallicRoughness (2), occlusion (3), emissive (4).
+    rhi::BindGroupHandle bindGroup;
 };
 
 /// Single-pass forward renderer written purely against the RHI: it runs

@@ -25,6 +25,8 @@ phi_compile_shaders(phi_renderer_forward_shaders
         shaders/mesh.frag
         shaders/shadow.vert
         shaders/shadow.frag
+        shaders/shadow_masked.vert
+        shaders/shadow_masked.frag
         shaders/fullscreen.vert
         shaders/tonemap.frag
         shaders/debug.vert

@@ -9,19 +9,28 @@
 
 namespace phi::render {
 
-MaterialDesc approximateMaterial(const assets::ModelMaterial& material) {
+MaterialDesc materialFromGltf(const assets::ModelMaterial& material) {
     MaterialDesc desc;
-    const f32 metallic = std::clamp(material.metallic, 0.0f, 1.0f);
-    const f32 roughness = std::clamp(material.roughness, 0.0f, 1.0f);
-    // Metals reflect their color rather than scattering it.
-    desc.baseColor = Vec4(Vec3(material.baseColor) * (1.0f - 0.6f * metallic), material.baseColor.a);
-    // A Blinn-Phong exponent from the GGX width alpha = roughness^2.
-    const f32 alpha = std::max(roughness * roughness, 0.06f);
-    desc.shininess = std::clamp(2.0f / (alpha * alpha) - 2.0f, 2.0f, 512.0f);
-    desc.specular = (0.15f + 0.75f * metallic) * (1.0f - 0.8f * roughness);
+    desc.baseColor = material.baseColor;
+    desc.metallic = std::clamp(material.metallic, 0.0f, 1.0f);
+    desc.roughness = std::clamp(material.roughness, 0.0f, 1.0f);
+    desc.occlusionStrength = std::clamp(material.occlusionStrength, 0.0f, 1.0f);
     desc.emissive = material.emissive;
     desc.normalStrength = material.normalScale;
-    desc.transparent = material.blend;
+    desc.doubleSided = material.doubleSided;
+    desc.alphaCutoff = std::clamp(material.alphaCutoff, 0.0f, 1.0f);
+    switch (material.alphaMode) {
+        case assets::AlphaMode::Mask:
+            desc.alphaMode = AlphaMode::Mask;
+            break;
+        case assets::AlphaMode::Blend:
+            desc.alphaMode = AlphaMode::Blend;
+            break;
+        case assets::AlphaMode::Opaque:
+            desc.alphaMode = material.blend ? AlphaMode::Blend : AlphaMode::Opaque;
+            break;
+    }
+    desc.transparent = desc.alphaMode == AlphaMode::Blend;
     return desc;
 }
 
@@ -61,9 +70,12 @@ ModelResources uploadModel(IRenderer& renderer, const assets::ModelData& model, 
     };
     for (usize index = 0; index < model.materials.size(); ++index) {
         const assets::ModelMaterial& material = model.materials[index];
-        MaterialDesc desc = approximateMaterial(material);
+        MaterialDesc desc = materialFromGltf(material);
         desc.albedo = textureFor(material.baseColorImage, TextureColorSpace::Srgb);
         desc.normalMap = textureFor(material.normalImage, TextureColorSpace::Linear);
+        desc.metallicRoughnessMap = textureFor(material.metallicRoughnessImage, TextureColorSpace::Linear);
+        desc.occlusionMap = textureFor(material.occlusionImage, TextureColorSpace::Linear);
+        desc.emissiveMap = textureFor(material.emissiveImage, TextureColorSpace::Srgb);
         resources.materials.push_back(renderer.createMaterial(desc));
         if (names != nullptr) {
             names->name(resources.materials.back(), std::format("{}/{}", prefix, itemName(model.materials, index)));

@@ -79,23 +79,53 @@ struct FrameUniforms {
 /// decoded to linear when sampled; data such as normal maps is used as is.
 enum class TextureColorSpace : u8 { Srgb, Linear };
 
+/// How a material's alpha channel is handled during rendering.
+enum class AlphaMode : u8 {
+    Opaque,  ///< Fully solid; alpha is ignored.
+    Mask,    ///< Cutout: fragments with alpha below `alphaCutoff` are discarded (also in shadows).
+    Blend,   ///< Alpha-blended back to front after opaque geometry without depth writes.
+};
+
+/// Physically-based metallic-roughness material (Cook-Torrance GGX, UE5 Default Lit).
 struct MaterialDesc {
     Vec4 baseColor{1.0f};
-    TextureHandle albedo;  ///< Optional; multiplies baseColor.
+    TextureHandle albedo;  ///< Optional (sRGB); multiplies baseColor.
     /// Optional tangent-space normal map (Y up, OpenGL convention), created
     /// with TextureColorSpace::Linear.
     TextureHandle normalMap;
     /// Scales the normal map's bumps: 0 flattens them, 1 as authored.
     f32 normalStrength = 1.0f;
-    f32 specular = 0.3f;
-    f32 shininess = 32.0f;
+    /// Optional packed metallic-roughness texture (TextureColorSpace::Linear,
+    /// glTF packing: G = roughness, B = metallic). Multiplies `roughness` and `metallic`.
+    TextureHandle metallicRoughnessMap;
+    /// Optional ambient occlusion texture (TextureColorSpace::Linear, R channel).
+    TextureHandle occlusionMap;
+    /// Optional emissive color texture (TextureColorSpace::Srgb). Multiplies `emissive`.
+    TextureHandle emissiveMap;
+    /// 0 = dielectric (plastic, stone, wood), 1 = conductor (metal).
+    f32 metallic = 0.0f;
+    /// Microfacet roughness in [0, 1]: 0 = mirror-smooth, 1 = matte.
+    f32 roughness = 0.5f;
+    /// Dielectric specular level in [0, 1] (UE5 convention: F0 = 0.08 * specular;
+    /// default 0.5 gives standard 0.04 dielectric reflectance, 0 disables Fresnel).
+    f32 specular = 0.5f;
+    /// Scales the effect of `occlusionMap` in [0, 1].
+    f32 occlusionStrength = 1.0f;
     /// Light the surface emits by itself, unaffected by lighting and
     /// shadows. With HDR rendering, values above 1 read as glowing.
     Vec3 emissive{0.0f};
-    /// Blended over what is behind it by its alpha (baseColor.a times the
-    /// texture's): drawn after opaque geometry, back to front, without
-    /// writing depth.
+    /// Alpha handling mode (Opaque, Mask, or Blend).
+    AlphaMode alphaMode = AlphaMode::Opaque;
+    /// Threshold used when `alphaMode == AlphaMode::Mask`.
+    f32 alphaCutoff = 0.5f;
+    /// Disables backface culling and flips surface normals on back faces.
+    bool doubleSided = false;
+    /// Shorthand for `alphaMode = AlphaMode::Blend` (if true, overrides Opaque).
     bool transparent = false;
+
+    [[nodiscard]] AlphaMode effectiveAlphaMode() const {
+        return transparent ? AlphaMode::Blend : alphaMode;
+    }
 };
 
 /// Everything a render feature needs to create its GPU objects.

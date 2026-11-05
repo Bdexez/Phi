@@ -2,12 +2,13 @@
 #extension GL_GOOGLE_include_directive : require
 #include "phi/frame_uniforms.glsl"
 
-// Depth-only shadow pass: same object buffer as mesh.vert.
+// Depth-only shadow pass: same object buffer layout as mesh.vert.
 struct ObjectData {
     mat4 model;
     vec4 baseColor;
-    vec4 params;
-    vec4 emissive;
+    vec4 pbrParams;
+    vec4 emissiveAo;
+    vec4 alphaParams;
 };
 
 layout(std430, set = 2, binding = 0) readonly buffer Objects {

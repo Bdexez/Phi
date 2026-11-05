@@ -579,15 +579,23 @@ TEST(HeadlessEngine, ModelsBecomeEntityTreesSharingGpuResources) {
     EXPECT_EQ(headPosition, Vec3(1.0f, 1.0f, 0.0f));
     EXPECT_EQ(test.device().lastFrameStats().instances, 4u);  // two parts, two robots
 
-    // Metal and smoothness show in the approximation.
-    const render::MaterialDesc smoothMetal = render::approximateMaterial(gold);
+    // glTF PBR parameters map directly onto MaterialDesc without Blinn-Phong loss.
+    const render::MaterialDesc smoothMetal = render::materialFromGltf(gold);
     assets::ModelMaterial chalk;
     chalk.metallic = 0.0f;
     chalk.roughness = 1.0f;
-    const render::MaterialDesc rough = render::approximateMaterial(chalk);
-    EXPECT_GT(smoothMetal.shininess, rough.shininess);
-    EXPECT_GT(smoothMetal.specular, rough.specular);
-    EXPECT_LT(smoothMetal.baseColor.r, gold.baseColor.r);  // metals darken their diffuse
+    chalk.alphaMode = assets::AlphaMode::Mask;
+    chalk.alphaCutoff = 0.4f;
+    chalk.doubleSided = true;
+    const render::MaterialDesc rough = render::materialFromGltf(chalk);
+    EXPECT_FLOAT_EQ(smoothMetal.metallic, gold.metallic);
+    EXPECT_FLOAT_EQ(smoothMetal.roughness, gold.roughness);
+    EXPECT_EQ(smoothMetal.baseColor, gold.baseColor);
+    EXPECT_FLOAT_EQ(rough.metallic, 0.0f);
+    EXPECT_FLOAT_EQ(rough.roughness, 1.0f);
+    EXPECT_EQ(rough.alphaMode, render::AlphaMode::Mask);
+    EXPECT_FLOAT_EQ(rough.alphaCutoff, 0.4f);
+    EXPECT_TRUE(rough.doubleSided);
 
     render::releaseModel(test.renderer(), resources);
     EXPECT_TRUE(resources.meshes.empty());

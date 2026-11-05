@@ -106,7 +106,10 @@ Result<> ForwardRenderer::initialize() {
     // --- Material resources (set 1) --------------------------------------------------
     materialLayout_ = device_.createBindGroupLayout({
         {{0, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment},
-         {1, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment}},
+         {1, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment},
+         {2, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment},
+         {3, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment},
+         {4, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment}},
         "material layout",
     });
     rhi::SamplerDesc samplerDesc;
@@ -283,13 +286,16 @@ void ForwardRenderer::destroyTexture(render::TextureHandle handle) {
     // fall back to the default texture. Their old bind groups, like the
     // texture itself, are released once in-flight frames are done with them.
     materials_.forEach([&](render::MaterialHandle, GpuMaterial& material) {
-        if (material.desc.albedo == handle || material.desc.normalMap == handle) {
-            if (material.desc.albedo == handle) {
-                material.desc.albedo = {};
+        bool affected = false;
+        for (render::TextureHandle* slot :
+             {&material.desc.albedo, &material.desc.normalMap, &material.desc.metallicRoughnessMap,
+              &material.desc.occlusionMap, &material.desc.emissiveMap}) {
+            if (*slot == handle) {
+                *slot = {};
+                affected = true;
             }
-            if (material.desc.normalMap == handle) {
-                material.desc.normalMap = {};
-            }
+        }
+        if (affected) {
             device_.destroyBindGroup(material.bindGroup);
             material.bindGroup = createMaterialBindGroup(material.desc);
         }
@@ -309,16 +315,21 @@ rhi::BindGroupHandle ForwardRenderer::createMaterialBindGroup(const render::Mate
 
     rhi::BindGroupDesc groupDesc;
     groupDesc.layout = materialLayout_;
-    rhi::BindGroupEntry albedoEntry;
-    albedoEntry.binding = 0;
-    albedoEntry.texture = textureOr(desc.albedo, whiteTexture_);
-    albedoEntry.sampler = defaultSampler_;
-    groupDesc.entries.push_back(albedoEntry);
-    rhi::BindGroupEntry normalEntry;
-    normalEntry.binding = 1;
-    normalEntry.texture = textureOr(desc.normalMap, flatNormalTexture_);
-    normalEntry.sampler = defaultSampler_;
-    groupDesc.entries.push_back(normalEntry);
+    const std::array<std::pair<render::TextureHandle, render::TextureHandle>, 5> bindings = {{
+        {desc.albedo, whiteTexture_},
+        {desc.normalMap, flatNormalTexture_},
+        {desc.metallicRoughnessMap, whiteTexture_},
+        {desc.occlusionMap, whiteTexture_},
+        {desc.emissiveMap, whiteTexture_},
+    }};
+    groupDesc.entries.reserve(bindings.size());
+    for (u32 binding = 0; binding < bindings.size(); ++binding) {
+        rhi::BindGroupEntry entry;
+        entry.binding = binding;
+        entry.texture = textureOr(bindings[binding].first, bindings[binding].second);
+        entry.sampler = defaultSampler_;
+        groupDesc.entries.push_back(entry);
+    }
     groupDesc.debugName = "material";
     return device_.createBindGroup(groupDesc);
 }
@@ -326,12 +337,24 @@ rhi::BindGroupHandle ForwardRenderer::createMaterialBindGroup(const render::Mate
 render::MaterialHandle ForwardRenderer::createMaterial(const render::MaterialDesc& desc) {
     GpuMaterial material;
     material.desc = desc;
-    if (!textures_.contains(material.desc.albedo)) {
-        material.desc.albedo = {};  // invalid or stale: untextured
+    for (render::TextureHandle* slot :
+         {&material.desc.albedo, &material.desc.normalMap, &material.desc.metallicRoughnessMap,
+          &material.desc.occlusionMap, &material.desc.emissiveMap}) {
+        if (!textures_.contains(*slot)) {
+            *slot = {};  // invalid or stale: fallback to default texture
+        }
     }
-    if (!textures_.contains(material.desc.normalMap)) {
-        material.desc.normalMap = {};
-    }
+    const auto sanitizeUnit = [](f32 value, f32 fallback) {
+        return std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : fallback;
+    };
+    material.desc.metallic = sanitizeUnit(material.desc.metallic, 0.0f);
+    material.desc.roughness = sanitizeUnit(material.desc.roughness, 0.5f);
+    material.desc.specular = sanitizeUnit(material.desc.specular, 0.5f);
+    material.desc.occlusionStrength = sanitizeUnit(material.desc.occlusionStrength, 1.0f);
+    material.desc.alphaCutoff = sanitizeUnit(material.desc.alphaCutoff, 0.5f);
+    material.desc.normalStrength = std::isfinite(material.desc.normalStrength) ? material.desc.normalStrength : 1.0f;
+    material.desc.alphaMode = desc.effectiveAlphaMode();
+    material.desc.transparent = material.desc.alphaMode == render::AlphaMode::Blend;
     material.bindGroup = createMaterialBindGroup(material.desc);
     return materials_.insert(material);
 }

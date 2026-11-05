@@ -4,27 +4,63 @@
 #include "phi/shadows.glsl"
 
 layout(set = 1, binding = 0) uniform sampler2D albedoTexture;
-layout(set = 1, binding = 1) uniform sampler2D normalTexture;  // tangent space, Y up
+layout(set = 1, binding = 1) uniform sampler2D normalTexture;             // tangent space, Y up
+layout(set = 1, binding = 2) uniform sampler2D metallicRoughnessTexture;  // glTF: G=roughness, B=metallic
+layout(set = 1, binding = 3) uniform sampler2D occlusionTexture;          // R=AO
+layout(set = 1, binding = 4) uniform sampler2D emissiveTexture;           // sRGB RGB
 
 layout(location = 0) in vec3 inWorldPosition;
 layout(location = 1) in vec3 inWorldNormal;
 layout(location = 2) in vec2 inUv;
 layout(location = 3) flat in vec4 inBaseColor;
-layout(location = 4) flat in vec4 inParams;  // x: specular, y: shininess, z: normal map strength
-layout(location = 5) flat in vec3 inEmissive;
-layout(location = 6) in vec4 inWorldTangent;  // w: bitangent sign
+layout(location = 4) flat in vec4 inPbrParams;   // x: metallic, y: roughness, z: normalStrength, w: specular
+layout(location = 5) flat in vec4 inEmissiveAo;  // rgb: emissive, w: occlusionStrength
+layout(location = 6) in vec4 inWorldTangent;     // w: bitangent sign
+layout(location = 7) flat in float inAlphaCutoff;
 
 layout(location = 0) out vec4 outColor;
 
-// Blinn-Phong response to one light, in linear space.
-vec3 shade(vec3 albedo, vec3 normal, vec3 toCamera, vec3 toLight, vec3 radiance) {
-    float diffuse = max(dot(normal, toLight), 0.0);
-    if (diffuse <= 0.0) {
+// GGX / Trowbridge-Reitz normal distribution, scaled by PI to match
+// PI-normalized engine light intensities (a unit light on a matte white
+// surface head-on yields 1.0 linear radiance, matching UE5's artistic scale).
+float distributionGGXPi(float ndoth, float a2) {
+    float denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
+    return a2 / max(denom * denom, 1e-7);
+}
+
+// Height-correlated Smith-GGX visibility term: G / (4 * NdotV * NdotL)
+// (Heitz 2014 / UE5 Vis_SmithJoint).
+float visibilitySmithGGX(float ndotv, float ndotl, float a2) {
+    float ggxV = ndotl * sqrt(ndotv * ndotv * (1.0 - a2) + a2);
+    float ggxL = ndotv * sqrt(ndotl * ndotl * (1.0 - a2) + a2);
+    return 0.5 / max(ggxV + ggxL, 1e-5);
+}
+
+// Schlick Fresnel with UE5 grazing micro-occlusion (F90 drops to 0 when F0 is 0).
+vec3 fresnelSchlick(float vdoth, vec3 f0) {
+    float f90 = clamp(dot(f0, vec3(50.0 * 0.33)), 0.0, 1.0);
+    float t = 1.0 - vdoth;
+    float t2 = t * t;
+    return f0 + (vec3(f90) - f0) * (t2 * t2 * t);
+}
+
+// Cook-Torrance GGX response to one light, in linear space.
+vec3 shadePbr(vec3 diffuseColor, vec3 f0, float a2, vec3 normal, vec3 toCamera, vec3 toLight, vec3 radiance) {
+    float ndotl = max(dot(normal, toLight), 0.0);
+    if (ndotl <= 0.0) {
         return vec3(0.0);
     }
+    float ndotv = max(dot(normal, toCamera), 1e-4);
     vec3 halfVector = normalize(toLight + toCamera);
-    float specular = pow(max(dot(normal, halfVector), 0.0), inParams.y) * inParams.x;
-    return radiance * (albedo * diffuse + specular);
+    float ndoth = max(dot(normal, halfVector), 0.0);
+    float vdoth = max(dot(toCamera, halfVector), 0.0);
+
+    vec3 F = fresnelSchlick(vdoth, f0);
+    float D = distributionGGXPi(ndoth, a2);
+    float V = visibilitySmithGGX(ndotv, ndotl, a2);
+    vec3 specular = D * V * F;
+    vec3 diffuse = (vec3(1.0) - F) * diffuseColor;
+    return radiance * (diffuse + specular) * ndotl;
 }
 
 // Inverse-square falloff, windowed so it reaches zero at `range`.
@@ -37,11 +73,17 @@ float distanceFalloff(vec3 toLight, float range) {
 
 void main() {
     vec4 albedo = texture(albedoTexture, inUv) * inBaseColor;
+    if (inAlphaCutoff >= 0.0 && albedo.a < inAlphaCutoff) {
+        discard;
+    }
+
     // Tangent-space normal map, applied on the interpolated surface frame.
-    vec3 geometric = normalize(inWorldNormal);
+    // Back faces of double-sided materials flip the geometric normal.
+    float faceSign = gl_FrontFacing ? 1.0 : -1.0;
+    vec3 geometric = normalize(inWorldNormal) * faceSign;
     vec3 tangent = inWorldTangent.xyz - geometric * dot(geometric, inWorldTangent.xyz);
     vec3 bumped = texture(normalTexture, inUv).xyz * 2.0 - 1.0;
-    bumped.xy *= inParams.z;
+    bumped.xy *= inPbrParams.z;
     vec3 normal = geometric;
     if (dot(tangent, tangent) > 1e-12) {
         tangent = normalize(tangent);
@@ -50,21 +92,39 @@ void main() {
     }
     vec3 toCamera = normalize(frame.cameraPosition.xyz - inWorldPosition);
 
-    // The render target is sRGB-encoded: lighting is computed linearly.
-    vec3 color = albedo.rgb * frame.ambientColor.rgb;
-    color += shade(albedo.rgb, normal, toCamera, normalize(-frame.lightDirection.xyz),
-                   frame.lightColor.rgb * phiSunShadow(inWorldPosition, geometric));
+    // Sample PBR material maps.
+    vec4 mrSample = texture(metallicRoughnessTexture, inUv);
+    float metallic = clamp(inPbrParams.x * mrSample.b, 0.0, 1.0);
+    float perceptualRoughness = clamp(inPbrParams.y * mrSample.g, 0.045, 1.0);
+    float alpha = perceptualRoughness * perceptualRoughness;
+    float a2 = alpha * alpha;
+    float ao = mix(1.0, texture(occlusionTexture, inUv).r, inEmissiveAo.w);
+    vec3 emissive = inEmissiveAo.rgb * texture(emissiveTexture, inUv).rgb;
 
+    // UE5 ComputeF0: dielectric reflectance is 0.08 * Specular (0.04 at default 0.5).
+    vec3 f0 = mix(vec3(0.08 * inPbrParams.w), albedo.rgb, metallic);
+    vec3 diffuseColor = albedo.rgb * (1.0 - metallic);
+
+    // Ambient lighting (scaled by AO). Metals receive a subtle Fresnel-tinted
+    // ambient term until full SkyLight IBL is evaluated.
+    vec3 color = (diffuseColor + f0 * (0.25 * metallic)) * frame.ambientColor.rgb * ao;
+
+    // Directional sun light + cascaded shadow maps.
+    color += shadePbr(diffuseColor, f0, a2, normal, toCamera, normalize(-frame.lightDirection.xyz),
+                      frame.lightColor.rgb * phiSunShadow(inWorldPosition, geometric));
+
+    // Point lights.
     int pointLights = int(frame.pointLightCount.x);
     for (int i = 0; i < pointLights; ++i) {
         vec3 toLight = frame.pointLightPositions[i].xyz - inWorldPosition;
         float attenuation = distanceFalloff(toLight, frame.pointLightPositions[i].w);
         if (attenuation > 0.0) {
-            color += shade(albedo.rgb, normal, toCamera, normalize(toLight),
-                           frame.pointLightColors[i].rgb * attenuation);
+            color += shadePbr(diffuseColor, f0, a2, normal, toCamera, normalize(toLight),
+                              frame.pointLightColors[i].rgb * attenuation);
         }
     }
 
+    // Spot lights + spot shadows.
     int spotLights = int(frame.pointLightCount.y);
     for (int i = 0; i < spotLights; ++i) {
         vec3 toLight = frame.spotLightPositions[i].xyz - inWorldPosition;
@@ -77,9 +137,9 @@ void main() {
             attenuation *= phiSpotShadow(i, inWorldPosition, geometric);
         }
         if (attenuation > 0.0) {
-            color += shade(albedo.rgb, normal, toCamera, direction,
-                           frame.spotLightColors[i].rgb * attenuation);
+            color += shadePbr(diffuseColor, f0, a2, normal, toCamera, direction,
+                              frame.spotLightColors[i].rgb * attenuation);
         }
     }
-    outColor = vec4(color + inEmissive, albedo.a);
+    outColor = vec4(color + emissive, albedo.a);
 }
