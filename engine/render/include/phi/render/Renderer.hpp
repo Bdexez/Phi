@@ -73,6 +73,18 @@ struct FrameUniforms {
     /// Per spot light: x: its shadow (index into spotShadows) or -1, y: depth
     /// bias, z: normal offset per unit of distance to the light.
     Vec4 spotShadowParams[kMaxSpotLights]{};
+    /// SkyLight IBL: rgb = zenith color, w = diffuse intensity.
+    Vec4 skyZenith{0.0f};
+    /// SkyLight IBL: rgb = horizon color, w = specular reflection intensity.
+    Vec4 skyHorizon{0.0f};
+    /// SkyLight IBL: rgb = ground color, w = 1 when a SkyLight is active, 0 otherwise.
+    Vec4 skyGround{0.0f};
+    /// ExponentialHeightFog: rgb = inscattering color, w = density (0 = disabled).
+    Vec4 fogColor{0.0f};
+    /// ExponentialHeightFog: x = heightFalloff, y = fogHeight, z = startDistance, w = maxOpacity.
+    Vec4 fogParams{0.0f};
+    /// ExponentialHeightFog: rgb = directionalInscatteringColor * intensity, w = exponent.
+    Vec4 fogSunColor{0.0f};
 };
 
 /// How a texture's values are stored: color images are authored in sRGB and

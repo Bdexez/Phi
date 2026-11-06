@@ -82,6 +82,51 @@ void addComponentSerializers(scene::ComponentSerializers& serializers) {
                             [&] { return parseField(in, "intensity", light.intensity); },
                             [&] { return parseField(in, "range", light.range); });
         });
+    serializers.add<SkyLight>(
+        "SkyLight",
+        [](const SkyLight& sky, Fields& out, const EntityRefs&) {
+            out["zenith_color"] = formatField(sky.zenithColor);
+            out["horizon_color"] = formatField(sky.horizonColor);
+            out["ground_color"] = formatField(sky.groundColor);
+            out["intensity"] = formatField(sky.intensity);
+            out["reflection_intensity"] = formatField(sky.reflectionIntensity);
+        },
+        [](SkyLight& sky, const Fields& in, const EntityRefs&) {
+            return parseAll([&] { return parseField(in, "zenith_color", sky.zenithColor); },
+                            [&] { return parseField(in, "horizon_color", sky.horizonColor); },
+                            [&] { return parseField(in, "ground_color", sky.groundColor); },
+                            [&] { return parseField(in, "intensity", sky.intensity); },
+                            [&] { return parseField(in, "reflection_intensity", sky.reflectionIntensity); });
+        });
+    serializers.add<ExponentialHeightFog>(
+        "ExponentialHeightFog",
+        [](const ExponentialHeightFog& fog, Fields& out, const EntityRefs&) {
+            out["inscattering_color"] = formatField(fog.inscatteringColor);
+            out["density"] = formatField(fog.density);
+            out["height_falloff"] = formatField(fog.heightFalloff);
+            out["fog_height"] = formatField(fog.fogHeight);
+            out["start_distance"] = formatField(fog.startDistance);
+            out["max_opacity"] = formatField(fog.maxOpacity);
+            out["directional_inscattering_color"] = formatField(fog.directionalInscatteringColor);
+            out["directional_inscattering_exponent"] = formatField(fog.directionalInscatteringExponent);
+            out["directional_inscattering_intensity"] = formatField(fog.directionalInscatteringIntensity);
+        },
+        [](ExponentialHeightFog& fog, const Fields& in, const EntityRefs&) {
+            return parseAll(
+                [&] { return parseField(in, "inscattering_color", fog.inscatteringColor); },
+                [&] { return parseField(in, "density", fog.density); },
+                [&] { return parseField(in, "height_falloff", fog.heightFalloff); },
+                [&] { return parseField(in, "fog_height", fog.fogHeight); },
+                [&] { return parseField(in, "start_distance", fog.startDistance); },
+                [&] { return parseField(in, "max_opacity", fog.maxOpacity); },
+                [&] { return parseField(in, "directional_inscattering_color", fog.directionalInscatteringColor); },
+                [&] {
+                    return parseField(in, "directional_inscattering_exponent", fog.directionalInscatteringExponent);
+                },
+                [&] {
+                    return parseField(in, "directional_inscattering_intensity", fog.directionalInscatteringIntensity);
+                });
+        });
 }
 
 }  // namespace phi::render

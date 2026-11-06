@@ -611,9 +611,32 @@ TEST(SceneFiles, KeepCamerasAndLights) {
     spot.innerAngle = 0.25f;
     spot.outerAngle = 0.4f;
     source.world().emplace<render::SpotLight>(torch, spot);
+    const ecs::Entity sky = source.createEntity("Sky");
+    source.world().emplace<render::SkyLight>(
+        sky, render::SkyLight{Vec3(0.1f, 0.2f, 0.8f), Vec3(0.5f, 0.6f, 0.7f), Vec3(0.2f, 0.15f, 0.1f), 1.5f, 0.8f});
+    const ecs::Entity fog = source.createEntity("Fog");
+    render::ExponentialHeightFog heightFog;
+    heightFog.density = 0.04f;
+    heightFog.heightFalloff = 0.35f;
+    heightFog.fogHeight = 5.0f;
+    heightFog.startDistance = 10.0f;
+    heightFog.maxOpacity = 0.85f;
+    source.world().emplace<render::ExponentialHeightFog>(fog, heightFog);
+
     Scene again("again");
     ASSERT_TRUE(serializers.load(again.world(), serializers.save(source.world())).has_value());
     EXPECT_FLOAT_EQ(again.world().get<render::SpotLight>(again.find("Torch")).outerAngle, 0.4f);
+    const render::SkyLight& loadedSky = again.world().get<render::SkyLight>(again.find("Sky"));
+    EXPECT_EQ(loadedSky.zenithColor, Vec3(0.1f, 0.2f, 0.8f));
+    EXPECT_FLOAT_EQ(loadedSky.intensity, 1.5f);
+    EXPECT_FLOAT_EQ(loadedSky.reflectionIntensity, 0.8f);
+    const render::ExponentialHeightFog& loadedFog =
+        again.world().get<render::ExponentialHeightFog>(again.find("Fog"));
+    EXPECT_FLOAT_EQ(loadedFog.density, 0.04f);
+    EXPECT_FLOAT_EQ(loadedFog.heightFalloff, 0.35f);
+    EXPECT_FLOAT_EQ(loadedFog.fogHeight, 5.0f);
+    EXPECT_FLOAT_EQ(loadedFog.startDistance, 10.0f);
+    EXPECT_FLOAT_EQ(loadedFog.maxOpacity, 0.85f);
 }
 
 TEST(Shadows, CascadesCoverTheirSlices) {

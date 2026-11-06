@@ -65,4 +65,38 @@ struct DirectionalLight {
     bool castShadows = true;
 };
 
+/// Environment sky light providing hemisphere diffuse irradiance and
+/// physically-based glossy sky/ground reflections (UE5 SkyLight IBL).
+/// When present in the active scene, it replaces DirectionalLight::ambient.
+struct SkyLight {
+    Vec3 zenithColor{0.18f, 0.36f, 0.72f};
+    Vec3 horizonColor{0.62f, 0.74f, 0.88f};
+    Vec3 groundColor{0.12f, 0.10f, 0.08f};
+    /// Scales diffuse hemisphere irradiance (0 disables sky diffuse).
+    f32 intensity = 1.0f;
+    /// Scales glossy environment specular reflections (0 disables IBL specular).
+    f32 reflectionIntensity = 1.0f;
+};
+
+/// Exponential height-based atmospheric fog (UE5 ExponentialHeightFog).
+/// Fog density decays exponentially with world altitude above `fogHeight`,
+/// with optional directional sun inscattering.
+struct ExponentialHeightFog {
+    Vec3 inscatteringColor{0.58f, 0.68f, 0.82f};
+    /// Base fog density at `fogHeight` (0 disables fog).
+    f32 density = 0.015f;
+    /// Exponential height falloff rate (higher hugs low altitudes more tightly).
+    f32 heightFalloff = 0.2f;
+    /// World-space Y height where `density` is evaluated.
+    f32 fogHeight = 0.0f;
+    /// Distance from the camera before fog begins accumulating.
+    f32 startDistance = 0.0f;
+    /// Maximum fog opacity in [0, 1].
+    f32 maxOpacity = 1.0f;
+    /// Warm/colored inscattering glow toward the sun's direction.
+    Vec3 directionalInscatteringColor{1.0f, 0.9f, 0.7f};
+    f32 directionalInscatteringExponent = 4.0f;
+    f32 directionalInscatteringIntensity = 0.25f;
+};
+
 }  // namespace phi::render

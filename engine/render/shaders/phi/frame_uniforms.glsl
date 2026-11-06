@@ -35,6 +35,12 @@ layout(set = 0, binding = 0) uniform FrameUniforms {
     vec4 spotLightColors[PHI_MAX_SPOT_LIGHTS];       // rgb premultiplied, w: cos(inner angle)
     mat4 spotShadows[PHI_SHADOWED_SPOT_LIGHTS];      // world to each spot shadow's clip space
     vec4 spotShadowParams[PHI_MAX_SPOT_LIGHTS];      // x: shadow index or -1, y: depth bias, z: normal offset / m
+    vec4 skyZenith;    // rgb: zenith color, w: diffuse intensity
+    vec4 skyHorizon;   // rgb: horizon color, w: specular reflection intensity
+    vec4 skyGround;    // rgb: ground color, w: 1 when SkyLight active, 0 otherwise
+    vec4 fogColor;     // rgb: inscattering color, w: density (0 = disabled)
+    vec4 fogParams;    // x: heightFalloff, y: fogHeight, z: startDistance, w: maxOpacity
+    vec4 fogSunColor;  // rgb: directional inscattering color * intensity, w: exponent
 } frame;
 
 // World to clip space of a shadow view: the sun's cascades, then spot
