@@ -1863,3 +1863,145 @@ TEST(VulkanHeadless, DoubleSidedShowsBackFaceLit) {
     EXPECT_EQ(singleSided, 0);    // back face culled
     EXPECT_GT(twoSided, 230);     // visible and lit with flipped normal
 }
+
+TEST(VulkanHeadless, SkyLightReflectsSkyInSmoothMetalsAndLightsHemisphere) {
+    const auto capture = [](const render::MaterialDesc& mat, const Vec3& camPos, const Vec3& lookAt,
+                            bool addSkyLight) -> std::optional<std::array<u8, 4>> {
+        Config config;
+        config.set("rhi.validation", "true");
+        config.set("renderer.hdr", "false");
+        log::setLevel(log::Level::Warn);
+        TestEngine test({"window_null", "rhi_vulkan", "renderer_forward"}, config);
+        log::setLevel(log::Level::Info);
+        if (!test.ready()) {
+            return std::nullopt;
+        }
+        test.renderer().setClearColor(Vec4(0.0f, 0.0f, 0.0f, 1.0f));
+        const ecs::Entity camera = test.scene().createEntity("camera");
+        test.world().emplace<render::Camera>(camera);
+        auto& camT = test.world().get<scene::Transform>(camera);
+        camT.position = camPos;
+        const Vec3 dir = glm::normalize(lookAt - camPos);
+        const Vec3 up = std::abs(dir.y) > 0.99f ? Vec3(0.0f, 0.0f, -1.0f) : Vec3(0.0f, 1.0f, 0.0f);
+        camT.rotation = glm::quatLookAt(dir, up);
+
+        // Zero direct light and zero flat ambient: all light must come from SkyLight.
+        const ecs::Entity sun = test.scene().createEntity("sun");
+        test.world().emplace<render::DirectionalLight>(
+            sun, render::DirectionalLight{.intensity = 0.0f, .ambient = Vec3(0.0f), .castShadows = false});
+        if (addSkyLight) {
+            const ecs::Entity sky = test.scene().createEntity("sky");
+            test.world().emplace<render::SkyLight>(sky, render::SkyLight{.zenithColor = Vec3(0.0f, 0.2f, 1.0f),
+                                                                         .horizonColor = Vec3(0.0f, 0.4f, 0.9f),
+                                                                         .groundColor = Vec3(1.0f, 0.05f, 0.0f),
+                                                                         .intensity = 1.0f,
+                                                                         .reflectionIntensity = 1.0f});
+        }
+        const ecs::Entity mesh = test.scene().createEntity("mesh");
+        test.world().emplace<render::MeshRenderer>(
+            mesh, test.renderer().createMesh(assets::makeCube(2.0f)), test.renderer().createMaterial(mat));
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "phi_tests_skylight.png";
+        test.engine->tick();
+        test.renderer().requestScreenshot(path);
+        test.engine->tick();
+        const auto png = fs::readBinaryFile(path);
+        std::filesystem::remove(path);
+        const auto image = png ? assets::decodePng(*png) : Result<assets::ImageData>{};
+        if (!image || test.device().validationErrorCount() != 0) {
+            return std::array<u8, 4>{0, 0, 0, 0};
+        }
+        const u8* c = image->pixels.data() + ((image->height / 2) * image->width + image->width / 2) * 4;
+        return std::array<u8, 4>{c[0], c[1], c[2], c[3]};
+    };
+
+    // Smooth chrome metal reflects the blue sky/horizon even with zero direct lights.
+    render::MaterialDesc chrome;
+    chrome.baseColor = Vec4(1.0f);
+    chrome.metallic = 1.0f;
+    chrome.roughness = 0.08f;
+    const auto chromeSky = capture(chrome, Vec3(0.0f, 0.0f, 5.0f), Vec3(0.0f), true);
+    if (!chromeSky) {
+        GTEST_SKIP() << "Vulkan is not available here";
+    }
+    const auto chromeNoSky = capture(chrome, Vec3(0.0f, 0.0f, 5.0f), Vec3(0.0f), false);
+    ASSERT_TRUE(chromeNoSky.has_value());
+    EXPECT_LT((*chromeNoSky)[2], 5);
+    EXPECT_GT((*chromeSky)[2], 140);
+    EXPECT_GT((*chromeSky)[2], (*chromeSky)[0] + 100);
+
+    // Matte dielectric: top face (+Y) receives blue zenith irradiance; bottom face (-Y) receives red ground.
+    render::MaterialDesc matte;
+    matte.baseColor = Vec4(1.0f);
+    matte.metallic = 0.0f;
+    matte.roughness = 1.0f;
+    matte.specular = 0.0f;
+    const auto topFace = capture(matte, Vec3(0.0f, 5.0f, 0.01f), Vec3(0.0f), true);
+    const auto bottomFace = capture(matte, Vec3(0.0f, -5.0f, 0.01f), Vec3(0.0f), true);
+    ASSERT_TRUE(topFace.has_value() && bottomFace.has_value());
+    EXPECT_GT((*topFace)[2], (*topFace)[0] + 100);
+    EXPECT_GT((*bottomFace)[0], (*bottomFace)[2] + 100);
+}
+
+TEST(VulkanHeadless, ExponentialHeightFogFadesLowDistantSurfacesMoreThanHighOnes) {
+    const auto captureGreen = [](f32 altitude) -> int {
+        Config config;
+        config.set("rhi.validation", "true");
+        config.set("renderer.hdr", "false");
+        log::setLevel(log::Level::Warn);
+        TestEngine test({"window_null", "rhi_vulkan", "renderer_forward"}, config);
+        log::setLevel(log::Level::Info);
+        if (!test.ready()) {
+            return -1;
+        }
+        test.renderer().setClearColor(Vec4(0.0f, 0.0f, 0.0f, 1.0f));
+        const ecs::Entity camera = test.scene().createEntity("camera");
+        test.world().emplace<render::Camera>(camera);
+        test.world().get<scene::Transform>(camera).position = Vec3(0.0f, altitude, 0.0f);
+
+        const ecs::Entity sun = test.scene().createEntity("sun");
+        test.world().emplace<render::DirectionalLight>(
+            sun, render::DirectionalLight{.intensity = 0.0f, .ambient = Vec3(0.0f), .castShadows = false});
+        const ecs::Entity fogEntity = test.scene().createEntity("fog");
+        render::ExponentialHeightFog fog;
+        fog.inscatteringColor = Vec3(0.0f, 1.0f, 0.0f);
+        fog.density = 0.08f;
+        fog.heightFalloff = 0.4f;
+        fog.fogHeight = 0.0f;
+        fog.startDistance = 0.0f;
+        fog.maxOpacity = 1.0f;
+        fog.directionalInscatteringIntensity = 0.0f;
+        test.world().emplace<render::ExponentialHeightFog>(fogEntity, fog);
+
+        // Pure black cube 25 m away at `altitude`: any green comes purely from height fog.
+        render::MaterialDesc black;
+        black.baseColor = Vec4(0.0f, 0.0f, 0.0f, 1.0f);
+        black.specular = 0.0f;
+        const ecs::Entity cube = test.scene().createEntity("cube");
+        auto& cubeT = test.world().get<scene::Transform>(cube);
+        cubeT.position = Vec3(0.0f, altitude, -25.0f);
+        cubeT.scale = Vec3(8.0f);
+        test.world().emplace<render::MeshRenderer>(
+            cube, test.renderer().createMesh(assets::makeCube()), test.renderer().createMaterial(black));
+
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "phi_tests_fog.png";
+        test.engine->tick();
+        test.renderer().requestScreenshot(path);
+        test.engine->tick();
+        const auto png = fs::readBinaryFile(path);
+        std::filesystem::remove(path);
+        const auto image = png ? assets::decodePng(*png) : Result<assets::ImageData>{};
+        if (!image || test.device().validationErrorCount() != 0) {
+            return -2;
+        }
+        return image->pixels[((image->height / 2) * image->width + image->width / 2) * 4 + 1];
+    };
+
+    const int lowFog = captureGreen(0.0f);
+    if (lowFog == -1) {
+        GTEST_SKIP() << "Vulkan is not available here";
+    }
+    const int highFog = captureGreen(20.0f);
+    ASSERT_GE(highFog, 0) << "capture failed or validation errors";
+    EXPECT_GT(lowFog, 180);   // dense fog at ground height
+    EXPECT_LT(highFog, 10);   // virtually clear at y = 20 m
+}
