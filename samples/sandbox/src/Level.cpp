@@ -26,6 +26,21 @@ LevelEntities buildLevel(scene::Scene& level, const Palette& palette) {
                                       .intensity = 1.1f,
                                       .ambient = Vec3(0.16f, 0.19f, 0.25f)});
 
+    // SkyLight IBL matching the procedural sky gradient, plus gentle horizon haze.
+    const ecs::Entity atmosphere = level.createEntity("Atmosphere");
+    world.emplace<render::SkyLight>(atmosphere, render::SkyLight{.zenithColor = Vec3(0.10f, 0.26f, 0.58f),
+                                                                 .horizonColor = Vec3(0.62f, 0.74f, 0.88f),
+                                                                 .groundColor = Vec3(0.16f, 0.15f, 0.14f),
+                                                                 .intensity = 0.45f,
+                                                                 .reflectionIntensity = 0.85f});
+    world.emplace<render::ExponentialHeightFog>(
+        atmosphere, render::ExponentialHeightFog{.inscatteringColor = Vec3(0.62f, 0.74f, 0.88f),
+                                                 .density = 0.008f,
+                                                 .heightFalloff = 0.18f,
+                                                 .fogHeight = 0.0f,
+                                                 .startDistance = 12.0f,
+                                                 .maxOpacity = 0.75f});
+
     // Camera
     LevelEntities built;
     built.camera = level.createEntity("Camera");

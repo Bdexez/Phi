@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "phi/frame_uniforms.glsl"
 #include "phi/shadows.glsl"
+#include "phi/environment.glsl"
 
 layout(set = 1, binding = 0) uniform sampler2D albedoTexture;
 layout(set = 1, binding = 1) uniform sampler2D normalTexture;             // tangent space, Y up
@@ -105,9 +106,8 @@ void main() {
     vec3 f0 = mix(vec3(0.08 * inPbrParams.w), albedo.rgb, metallic);
     vec3 diffuseColor = albedo.rgb * (1.0 - metallic);
 
-    // Ambient lighting (scaled by AO). Metals receive a subtle Fresnel-tinted
-    // ambient term until full SkyLight IBL is evaluated.
-    vec3 color = (diffuseColor + f0 * (0.25 * metallic)) * frame.ambientColor.rgb * ao;
+    // Indirect environment lighting (SkyLight IBL when active, else flat ambient).
+    vec3 color = phiSkyLightIbl(diffuseColor, f0, perceptualRoughness, metallic, ao, normal, toCamera);
 
     // Directional sun light + cascaded shadow maps.
     color += shadePbr(diffuseColor, f0, a2, normal, toCamera, normalize(-frame.lightDirection.xyz),
@@ -141,5 +141,6 @@ void main() {
                               frame.spotLightColors[i].rgb * attenuation);
         }
     }
-    outColor = vec4(color + emissive, albedo.a);
+    vec3 lit = phiApplyHeightFog(color + emissive, inWorldPosition);
+    outColor = vec4(lit, albedo.a);
 }

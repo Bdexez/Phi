@@ -658,6 +658,50 @@ void ForwardRenderer::updateFrameUniforms(const ecs::World* activeWorld, const r
     }
     uniforms.pointLightCount.y = static_cast<f32>(spotLights_.size());
 
+    // SkyLight IBL (first SkyLight component in the active scene, if any).
+    if (activeWorld != nullptr) {
+        const auto sanitizeNonNeg = [](f32 value, f32 fallback) {
+            return std::isfinite(value) ? std::max(value, 0.0f) : fallback;
+        };
+        const auto sanitizeColor = [](const Vec3& color) {
+            return Vec3(std::isfinite(color.r) ? std::max(color.r, 0.0f) : 0.0f,
+                        std::isfinite(color.g) ? std::max(color.g, 0.0f) : 0.0f,
+                        std::isfinite(color.b) ? std::max(color.b, 0.0f) : 0.0f);
+        };
+        bool foundSky = false;
+        activeWorld->view<const render::SkyLight>().each([&](const render::SkyLight& sky) {
+            if (foundSky) {
+                return;
+            }
+            foundSky = true;
+            uniforms.skyZenith = Vec4(sanitizeColor(sky.zenithColor), sanitizeNonNeg(sky.intensity, 1.0f));
+            uniforms.skyHorizon =
+                Vec4(sanitizeColor(sky.horizonColor), sanitizeNonNeg(sky.reflectionIntensity, 1.0f));
+            uniforms.skyGround = Vec4(sanitizeColor(sky.groundColor), 1.0f);
+        });
+
+        bool foundFog = false;
+        activeWorld->view<const render::ExponentialHeightFog>().each([&](const render::ExponentialHeightFog& fog) {
+            if (foundFog) {
+                return;
+            }
+            foundFog = true;
+            const f32 density = sanitizeNonNeg(fog.density, 0.0f);
+            const f32 falloff = sanitizeNonNeg(fog.heightFalloff, 0.2f);
+            const f32 height = std::isfinite(fog.fogHeight) ? fog.fogHeight : 0.0f;
+            const f32 startDist = sanitizeNonNeg(fog.startDistance, 0.0f);
+            const f32 maxOpacity =
+                std::isfinite(fog.maxOpacity) ? std::clamp(fog.maxOpacity, 0.0f, 1.0f) : 1.0f;
+            const f32 sunIntensity = sanitizeNonNeg(fog.directionalInscatteringIntensity, 0.0f);
+            const f32 sunExponent =
+                std::isfinite(fog.directionalInscatteringExponent) ? std::max(fog.directionalInscatteringExponent, 1.0f)
+                                                                   : 4.0f;
+            uniforms.fogColor = Vec4(sanitizeColor(fog.inscatteringColor), density);
+            uniforms.fogParams = Vec4(falloff, height, startDist, maxOpacity);
+            uniforms.fogSunColor = Vec4(sanitizeColor(fog.directionalInscatteringColor) * sunIntensity, sunExponent);
+        });
+    }
+
     device_.writeBuffer(frameBuffers_[device_.frameSlot()], rhi::asBytes(uniforms));
 }
 
