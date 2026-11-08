@@ -36,6 +36,12 @@ public:
     void draw(u32 vertexCount, u32 instanceCount, u32 firstVertex, u32 firstInstance) override;
     void drawIndexed(u32 indexCount, u32 instanceCount, u32 firstIndex, i32 vertexOffset,
                      u32 firstInstance) override;
+    void drawIndirect(rhi::BufferHandle indirectBuffer, u64 offset, u32 drawCount, u32 stride) override;
+    void drawIndexedIndirect(rhi::BufferHandle indirectBuffer, u64 offset, u32 drawCount,
+                             u32 stride) override;
+    void dispatch(u32 groupCountX, u32 groupCountY, u32 groupCountZ) override;
+    void dispatchIndirect(rhi::BufferHandle indirectBuffer, u64 offset) override;
+    void computeBarrier() override;
     void beginDebugGroup(std::string_view name) override;
     void endDebugGroup() override;
 
@@ -44,6 +50,7 @@ private:
     VkCommandBuffer commandBuffer_ = VK_NULL_HANDLE;
     const Pipeline* boundPipeline_ = nullptr;
     std::vector<rhi::TextureHandle> colorTargets_;
+    std::vector<rhi::TextureHandle> storageTargets_;
     rhi::TextureHandle depthTarget_;
     rhi::FrameStats stats_;
     bool rendering_ = false;

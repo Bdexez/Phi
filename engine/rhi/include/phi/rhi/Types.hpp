@@ -36,6 +36,9 @@ using SwapchainHandle = Handle<struct SwapchainTag>;
 
 enum class Format : u8 {
     Undefined,
+    R8Unorm,
+    R32Float,
+    RG16Float,
     RGBA8Unorm,
     RGBA8Srgb,
     BGRA8Unorm,
@@ -60,6 +63,7 @@ enum class BufferUsage : u32 {
     Storage = 1 << 3,
     TransferSrc = 1 << 4,
     TransferDst = 1 << 5,
+    Indirect = 1 << 6,
 };
 PHI_ENUM_FLAGS(BufferUsage)
 
@@ -85,6 +89,7 @@ enum class TextureUsage : u32 {
     DepthStencilAttachment = 1 << 2,
     TransferSrc = 1 << 3,
     TransferDst = 1 << 4,
+    Storage = 1 << 5,
 };
 PHI_ENUM_FLAGS(TextureUsage)
 
@@ -143,7 +148,7 @@ struct ShaderDesc {
 // A bind group is a set of resources bound together (a descriptor set in
 // Vulkan terms); its layout declares the shape shaders expect.
 
-enum class BindingType : u8 { UniformBuffer, StorageBuffer, CombinedTextureSampler };
+enum class BindingType : u8 { UniformBuffer, StorageBuffer, CombinedTextureSampler, StorageTexture };
 
 struct BindGroupLayoutEntry {
     u32 binding = 0;
@@ -223,6 +228,16 @@ struct GraphicsPipelineDesc {
     std::string debugName;
 };
 
+struct ComputePipelineDesc {
+    ShaderHandle computeShader;
+    /// Layout of set 0, 1, 2... in order.
+    std::vector<BindGroupLayoutHandle> bindGroupLayouts;
+    u32 pushConstantSize = 0;
+    ShaderStage pushConstantStages = ShaderStage::Compute;
+
+    std::string debugName;
+};
+
 // --- Rendering -----------------------------------------------------------------
 
 enum class LoadOp : u8 { Load, Clear, DontCare };
@@ -291,6 +306,7 @@ struct GpuTiming {
 
 struct FrameStats {
     u32 drawCalls = 0;
+    u32 dispatches = 0;
     u32 instances = 0;  ///< Summed over draw calls; equals drawCalls without instancing.
     u64 triangles = 0;
     u32 pipelineBinds = 0;

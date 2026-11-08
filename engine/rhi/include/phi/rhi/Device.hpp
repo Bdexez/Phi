@@ -38,6 +38,18 @@ public:
                       u32 firstInstance = 0) = 0;
     virtual void drawIndexed(u32 indexCount, u32 instanceCount = 1, u32 firstIndex = 0,
                              i32 vertexOffset = 0, u32 firstInstance = 0) = 0;
+    /// GPU-driven indirect draws (requires BufferUsage::Indirect).
+    virtual void drawIndirect(BufferHandle indirectBuffer, u64 offset = 0, u32 drawCount = 1,
+                              u32 stride = 16) = 0;
+    virtual void drawIndexedIndirect(BufferHandle indirectBuffer, u64 offset = 0, u32 drawCount = 1,
+                                     u32 stride = 20) = 0;
+
+    /// Dispatches a bound compute pipeline (must be called outside beginRendering/endRendering).
+    virtual void dispatch(u32 groupCountX, u32 groupCountY = 1, u32 groupCountZ = 1) = 0;
+    virtual void dispatchIndirect(BufferHandle indirectBuffer, u64 offset = 0) = 0;
+    /// Inserts a memory barrier making prior compute writes (storage buffers,
+    /// storage textures, indirect args) visible to subsequent compute or graphics stages.
+    virtual void computeBarrier() = 0;
 
     /// Named regions shown by GPU debuggers (RenderDoc...).
     virtual void beginDebugGroup(std::string_view name) = 0;
@@ -69,6 +81,11 @@ public:
     /// GpuOnly buffers this performs a blocking staged upload (load time).
     virtual void writeBuffer(BufferHandle buffer, std::span<const std::byte> data,
                              u64 offset = 0) = 0;
+    /// Reads bytes back from a buffer (blocking; for compute readbacks and
+    /// tests). Must not be called between beginFrame() and endFrame().
+    /// GpuOnly buffers require BufferUsage::TransferSrc.
+    [[nodiscard]] virtual std::vector<std::byte> readBuffer(BufferHandle buffer, u64 offset = 0,
+                                                            u64 size = kWholeSize) = 0;
 
     [[nodiscard]] virtual TextureHandle createTexture(const TextureDesc& desc) = 0;
     virtual void destroyTexture(TextureHandle texture) = 0;
@@ -98,6 +115,8 @@ public:
 
     [[nodiscard]] virtual PipelineHandle createGraphicsPipeline(
         const GraphicsPipelineDesc& desc) = 0;
+    [[nodiscard]] virtual PipelineHandle createComputePipeline(
+        const ComputePipelineDesc& desc) = 0;
     virtual void destroyPipeline(PipelineHandle pipeline) = 0;
 
     // --- Presentation ----------------------------------------------------------

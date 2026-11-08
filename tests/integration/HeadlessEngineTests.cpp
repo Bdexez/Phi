@@ -28,6 +28,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <thread>
 #include <chrono>
 #include <filesystem>
@@ -2004,4 +2005,104 @@ TEST(VulkanHeadless, ExponentialHeightFogFadesLowDistantSurfacesMoreThanHighOnes
     ASSERT_GE(highFog, 0) << "capture failed or validation errors";
     EXPECT_GT(lowFog, 180);   // dense fog at ground height
     EXPECT_LT(highFog, 10);   // virtually clear at y = 20 m
+}
+
+TEST(VulkanHeadless, ComputePipelineWritesBufferAndStorageTexture) {
+    Config config;
+    config.set("rhi.validation", "true");
+    log::setLevel(log::Level::Warn);
+    TestEngine test({"window_null", "rhi_vulkan"}, config);
+    log::setLevel(log::Level::Info);
+    if (!test.ready()) {
+        GTEST_SKIP() << "Vulkan is not available here: " << test.loadError << test.initError;
+    }
+
+    const std::filesystem::path spvPath = fs::executableDirectory() / "assets/tests/shaders/test_compute.comp.spv";
+    const auto spvBytes = fs::readBinaryFile(spvPath);
+    ASSERT_TRUE(spvBytes.has_value()) << spvBytes.error().message;
+    ASSERT_EQ(spvBytes->size() % sizeof(u32), 0u);
+    std::vector<u32> words(spvBytes->size() / sizeof(u32));
+    std::memcpy(words.data(), spvBytes->data(), spvBytes->size());
+
+    rhi::IDevice& device = test.device();
+    const rhi::ShaderHandle shader =
+        device.createShader({rhi::ShaderStage::Compute, words, "main", "test_compute.comp"});
+    const rhi::BindGroupLayoutHandle layout = device.createBindGroupLayout({
+        {{0, rhi::BindingType::StorageBuffer, rhi::ShaderStage::Compute},
+         {1, rhi::BindingType::StorageTexture, rhi::ShaderStage::Compute}},
+        "compute test layout",
+    });
+    const rhi::PipelineHandle pipeline = device.createComputePipeline({
+        .computeShader = shader,
+        .bindGroupLayouts = {layout},
+        .pushConstantSize = sizeof(u32),
+        .pushConstantStages = rhi::ShaderStage::Compute,
+        .debugName = "compute test",
+    });
+    device.destroyShader(shader);
+
+    const rhi::BufferHandle buffer = device.createBuffer({
+        .size = 16 * sizeof(u32),
+        .usage = rhi::BufferUsage::Storage | rhi::BufferUsage::TransferSrc,
+        .memory = rhi::MemoryUsage::GpuOnly,
+        .debugName = "compute out buffer",
+    });
+    const rhi::TextureHandle texture = device.createTexture({
+        .width = 4,
+        .height = 4,
+        .format = rhi::Format::RGBA8Unorm,
+        .usage = rhi::TextureUsage::Storage | rhi::TextureUsage::TransferSrc,
+        .mipLevels = 1,
+        .debugName = "compute out image",
+    });
+    rhi::BindGroupDesc groupDesc;
+    groupDesc.layout = layout;
+    rhi::BindGroupEntry bufEntry;
+    bufEntry.binding = 0;
+    bufEntry.buffer = buffer;
+    groupDesc.entries.push_back(bufEntry);
+    rhi::BindGroupEntry imgEntry;
+    imgEntry.binding = 1;
+    imgEntry.texture = texture;
+    groupDesc.entries.push_back(imgEntry);
+    const rhi::BindGroupHandle group = device.createBindGroup(groupDesc);
+
+    const u32 multiplier = 7;
+    rhi::ICommandList& cmd = device.beginFrame();
+    cmd.beginDebugGroup("compute.test");
+    cmd.bindPipeline(pipeline);
+    cmd.bindBindGroup(0, group);
+    cmd.pushConstants(0, rhi::asBytes(multiplier));
+    cmd.dispatch(1, 1, 1);
+    cmd.computeBarrier();
+    cmd.endDebugGroup();
+    device.endFrame();
+
+    EXPECT_EQ(device.lastFrameStats().dispatches, 1u);
+
+    const std::vector<std::byte> rawBuffer = device.readBuffer(buffer);
+    ASSERT_EQ(rawBuffer.size(), 16 * sizeof(u32));
+    std::array<u32, 16> values{};
+    std::memcpy(values.data(), rawBuffer.data(), rawBuffer.size());
+    for (u32 i = 0; i < 16; ++i) {
+        EXPECT_EQ(values[i], (i + 1u) * multiplier);
+    }
+
+    const std::vector<u8> pixels = device.readTexture(texture);
+    ASSERT_EQ(pixels.size(), 4u * 4u * 4u);
+    // Top-left (0, 0) -> (0, 0, 255, 255), bottom-right (3, 3) -> (255, 255, 255, 255).
+    EXPECT_EQ(pixels[0], 0);
+    EXPECT_EQ(pixels[1], 0);
+    EXPECT_EQ(pixels[2], 255);
+    const usize last = (3u * 4u + 3u) * 4u;
+    EXPECT_EQ(pixels[last + 0], 255);
+    EXPECT_EQ(pixels[last + 1], 255);
+    EXPECT_EQ(pixels[last + 2], 255);
+
+    device.destroyBindGroup(group);
+    device.destroyTexture(texture);
+    device.destroyBuffer(buffer);
+    device.destroyPipeline(pipeline);
+    device.destroyBindGroupLayout(layout);
+    EXPECT_EQ(device.validationErrorCount(), 0u);
 }

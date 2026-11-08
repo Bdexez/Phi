@@ -31,6 +31,9 @@ const char* resultString(VkResult result) {
 VkFormat toVkFormat(rhi::Format format) {
     switch (format) {
         case rhi::Format::Undefined: return VK_FORMAT_UNDEFINED;
+        case rhi::Format::R8Unorm: return VK_FORMAT_R8_UNORM;
+        case rhi::Format::R32Float: return VK_FORMAT_R32_SFLOAT;
+        case rhi::Format::RG16Float: return VK_FORMAT_R16G16_SFLOAT;
         case rhi::Format::RGBA8Unorm: return VK_FORMAT_R8G8B8A8_UNORM;
         case rhi::Format::RGBA8Srgb: return VK_FORMAT_R8G8B8A8_SRGB;
         case rhi::Format::BGRA8Unorm: return VK_FORMAT_B8G8R8A8_UNORM;
@@ -44,6 +47,9 @@ VkFormat toVkFormat(rhi::Format format) {
 
 rhi::Format fromVkFormat(VkFormat format) {
     switch (format) {
+        case VK_FORMAT_R8_UNORM: return rhi::Format::R8Unorm;
+        case VK_FORMAT_R32_SFLOAT: return rhi::Format::R32Float;
+        case VK_FORMAT_R16G16_SFLOAT: return rhi::Format::RG16Float;
         case VK_FORMAT_R8G8B8A8_UNORM: return rhi::Format::RGBA8Unorm;
         case VK_FORMAT_R8G8B8A8_SRGB: return rhi::Format::RGBA8Srgb;
         case VK_FORMAT_B8G8R8A8_UNORM: return rhi::Format::BGRA8Unorm;
@@ -72,6 +78,7 @@ VkBufferUsageFlags toVkBufferUsage(rhi::BufferUsage usage) {
     if (hasFlag(usage, BufferUsage::Storage)) flags |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     if (hasFlag(usage, BufferUsage::TransferSrc)) flags |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     if (hasFlag(usage, BufferUsage::TransferDst)) flags |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (hasFlag(usage, BufferUsage::Indirect)) flags |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
     return flags;
 }
 
@@ -85,6 +92,7 @@ VkImageUsageFlags toVkImageUsage(rhi::TextureUsage usage) {
     }
     if (hasFlag(usage, TextureUsage::TransferSrc)) flags |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     if (hasFlag(usage, TextureUsage::TransferDst)) flags |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (hasFlag(usage, TextureUsage::Storage)) flags |= VK_IMAGE_USAGE_STORAGE_BIT;
     return flags;
 }
 
@@ -179,6 +187,7 @@ VkDescriptorType toVkDescriptorType(rhi::BindingType type) {
         case rhi::BindingType::StorageBuffer: return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         case rhi::BindingType::CombinedTextureSampler:
             return VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        case rhi::BindingType::StorageTexture: return VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     }
     return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
 }

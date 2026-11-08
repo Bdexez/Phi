@@ -65,6 +65,12 @@ target_link_libraries(phi_tests PRIVATE
 phi_configure_target(phi_tests)
 phi_target_modules(phi_tests test_plugin window_null rhi_null rhi_vulkan renderer_forward audio_null audio_openal)
 
+phi_compile_shaders(phi_test_shaders
+    OUTPUT_DIR ${PHI_ASSET_OUTPUT_DIR}/tests/shaders
+    SOURCES
+        shaders/test_compute.comp)
+add_dependencies(phi_tests phi_test_shaders)
+
 # A test that deadlocks (the job system's, say) fails after two minutes
 # rather than ctest's default 25: the slowest takes about 6 s under TSan.
 gtest_discover_tests(phi_tests

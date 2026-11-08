@@ -1,0 +1,20 @@
+#version 450
+
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) buffer Values {
+    uint data[];
+};
+
+layout(rgba8, set = 0, binding = 1) uniform writeonly image2D outImage;
+
+layout(push_constant) uniform Params {
+    uint multiplier;
+} params;
+
+void main() {
+    uvec2 coord = gl_GlobalInvocationID.xy;
+    uint idx = coord.y * 4u + coord.x;
+    data[idx] = (idx + 1u) * params.multiplier;
+    imageStore(outImage, ivec2(coord), vec4(float(coord.x) / 3.0, float(coord.y) / 3.0, 1.0, 1.0));
+}

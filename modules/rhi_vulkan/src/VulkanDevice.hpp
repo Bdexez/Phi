@@ -70,12 +70,15 @@ struct BindGroupLayout {
 struct BindGroup {
     VkDescriptorSet handle = VK_NULL_HANDLE;
     VkDescriptorPool pool = VK_NULL_HANDLE;  ///< The set is freed back into it.
+    /// Textures referenced by this bind group and the layout each binding expects.
+    std::vector<std::pair<rhi::TextureHandle, VkImageLayout>> boundTextures;
 };
 
 struct Pipeline {
     VkPipeline handle = VK_NULL_HANDLE;
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkShaderStageFlags pushConstantStages = 0;
+    VkPipelineBindPoint bindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
 };
 
 struct Swapchain {
@@ -110,6 +113,8 @@ public:
     [[nodiscard]] rhi::BufferHandle createBuffer(const rhi::BufferDesc& desc) override;
     void destroyBuffer(rhi::BufferHandle buffer) override;
     void writeBuffer(rhi::BufferHandle buffer, std::span<const std::byte> data, u64 offset) override;
+    [[nodiscard]] std::vector<std::byte> readBuffer(rhi::BufferHandle buffer, u64 offset,
+                                                    u64 size) override;
 
     [[nodiscard]] rhi::TextureHandle createTexture(const rhi::TextureDesc& desc) override;
     void destroyTexture(rhi::TextureHandle texture) override;
@@ -132,6 +137,8 @@ public:
 
     [[nodiscard]] rhi::PipelineHandle createGraphicsPipeline(
         const rhi::GraphicsPipelineDesc& desc) override;
+    [[nodiscard]] rhi::PipelineHandle createComputePipeline(
+        const rhi::ComputePipelineDesc& desc) override;
     void destroyPipeline(rhi::PipelineHandle pipeline) override;
 
     [[nodiscard]] Result<rhi::SwapchainHandle> createSwapchain(

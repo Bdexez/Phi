@@ -25,8 +25,12 @@ TEST(RhiTypes, FormatQueries) {
     EXPECT_FALSE(isDepthFormat(Format::RGBA8Srgb));
     EXPECT_TRUE(hasStencil(Format::D24UnormS8Uint));
     EXPECT_FALSE(hasStencil(Format::D32Float));
+    EXPECT_EQ(bytesPerPixel(Format::R8Unorm), 1u);
+    EXPECT_EQ(bytesPerPixel(Format::R32Float), 4u);
+    EXPECT_EQ(bytesPerPixel(Format::RG16Float), 4u);
     EXPECT_EQ(bytesPerPixel(Format::BGRA8Unorm), 4u);
     EXPECT_EQ(bytesPerPixel(Format::RGBA16Float), 8u);
+    EXPECT_EQ(formatName(Format::R8Unorm), "R8Unorm");
     EXPECT_EQ(formatName(Format::BGRA8Srgb), "BGRA8Srgb");
 }
 

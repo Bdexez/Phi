@@ -52,6 +52,25 @@ public:
         stats.instances += instanceCount;
         stats.triangles += static_cast<u64>(indexCount / 3) * instanceCount;
     }
+    void drawIndirect(BufferHandle, u64, u32 drawCount, u32) override {
+        PHI_ASSERT(rendering_, "drawIndirect outside of a rendering scope");
+        stats.drawCalls += drawCount;
+    }
+    void drawIndexedIndirect(BufferHandle, u64, u32 drawCount, u32) override {
+        PHI_ASSERT(rendering_, "drawIndexedIndirect outside of a rendering scope");
+        stats.drawCalls += drawCount;
+    }
+    void dispatch(u32, u32, u32) override {
+        PHI_ASSERT(!rendering_, "dispatch called inside a rendering scope");
+        ++stats.dispatches;
+    }
+    void dispatchIndirect(BufferHandle, u64) override {
+        PHI_ASSERT(!rendering_, "dispatchIndirect called inside a rendering scope");
+        ++stats.dispatches;
+    }
+    void computeBarrier() override {
+        PHI_ASSERT(!rendering_, "computeBarrier called inside a rendering scope");
+    }
 
     void beginDebugGroup(std::string_view) override {}
     void endDebugGroup() override {}
@@ -79,6 +98,15 @@ public:
         const BufferDesc* desc = buffers_.get(buffer);
         PHI_ASSERT(desc != nullptr, "writeBuffer on an invalid buffer");
         PHI_ASSERT(offset + data.size() <= desc->size, "writeBuffer out of bounds");
+    }
+    [[nodiscard]] std::vector<std::byte> readBuffer(BufferHandle buffer, u64 offset, u64 size) override {
+        PHI_ASSERT(!inFrame_, "readBuffer must not be called while recording a frame");
+        const BufferDesc* desc = buffers_.get(buffer);
+        PHI_ASSERT(desc != nullptr, "readBuffer on an invalid buffer");
+        PHI_ASSERT(offset <= desc->size, "readBuffer offset out of bounds");
+        const u64 readSize = size == kWholeSize ? desc->size - offset : size;
+        PHI_ASSERT(offset + readSize <= desc->size, "readBuffer range out of bounds");
+        return std::vector<std::byte>(static_cast<usize>(readSize), std::byte{0});
     }
 
     [[nodiscard]] TextureHandle createTexture(const TextureDesc& desc) override {
@@ -143,7 +171,11 @@ public:
     [[nodiscard]] PipelineHandle createGraphicsPipeline(const GraphicsPipelineDesc& desc) override {
         PHI_ASSERT(shaders_.contains(desc.vertexShader) && shaders_.contains(desc.fragmentShader),
                     "pipeline created with invalid shaders");
-        return pipelines_.insert(desc);
+        return pipelines_.insert(true);
+    }
+    [[nodiscard]] PipelineHandle createComputePipeline(const ComputePipelineDesc& desc) override {
+        PHI_ASSERT(shaders_.contains(desc.computeShader), "compute pipeline created with invalid shader");
+        return pipelines_.insert(false);
     }
     void destroyPipeline(PipelineHandle pipeline) override { pipelines_.remove(pipeline); }
 
@@ -233,7 +265,7 @@ private:
     HandlePool<ShaderStage, ShaderTag> shaders_;
     HandlePool<BindGroupLayoutDesc, BindGroupLayoutTag> layouts_;
     HandlePool<BindGroupDesc, BindGroupTag> groups_;
-    HandlePool<GraphicsPipelineDesc, PipelineTag> pipelines_;
+    HandlePool<bool, PipelineTag> pipelines_;
     HandlePool<Swapchain, SwapchainTag> swapchains_;
 
     NullCommandList commands_;

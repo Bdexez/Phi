@@ -10,6 +10,7 @@ void CommandList::begin(VkCommandBuffer commandBuffer) {
     commandBuffer_ = commandBuffer;
     boundPipeline_ = nullptr;
     colorTargets_.clear();
+    storageTargets_.clear();
     stats_ = {};
     rendering_ = false;
 }
@@ -24,6 +25,17 @@ void CommandList::beginRendering(const rhi::RenderingDesc& desc) {
     PHI_ASSERT(!rendering_, "beginRendering called twice");
     PHI_ASSERT(!desc.colorAttachments.empty() || desc.depthAttachment != nullptr,
                 "beginRendering needs at least one attachment");
+
+    // Any storage texture written by compute that can also be sampled returns
+    // to SHADER_READ_ONLY_OPTIMAL before entering the dynamic rendering scope.
+    for (const rhi::TextureHandle handle : storageTargets_) {
+        Texture* texture = device_->texture(handle);
+        if (texture != nullptr && !texture->swapchainImage &&
+            hasFlag(texture->desc.usage, rhi::TextureUsage::Sampled)) {
+            device_->transition(commandBuffer_, *texture, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+    }
+    storageTargets_.clear();
 
     constexpr usize kMaxColorAttachments = 8;
     PHI_ASSERT(desc.colorAttachments.size() <= kMaxColorAttachments);
@@ -120,7 +132,7 @@ void CommandList::setScissor(const rhi::Rect& scissor) {
 void CommandList::bindPipeline(rhi::PipelineHandle handle) {
     const Pipeline* pipeline = device_->pipeline(handle);
     PHI_ASSERT(pipeline != nullptr, "invalid pipeline");
-    vkCmdBindPipeline(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline->handle);
+    vkCmdBindPipeline(commandBuffer_, pipeline->bindPoint, pipeline->handle);
     boundPipeline_ = pipeline;
     ++stats_.pipelineBinds;
 }
@@ -129,7 +141,17 @@ void CommandList::bindBindGroup(u32 setIndex, rhi::BindGroupHandle handle) {
     PHI_ASSERT(boundPipeline_ != nullptr, "bind a pipeline before its bind groups");
     const BindGroup* group = device_->bindGroup(handle);
     PHI_ASSERT(group != nullptr, "invalid bind group");
-    vkCmdBindDescriptorSets(commandBuffer_, VK_PIPELINE_BIND_POINT_GRAPHICS,
+    if (!rendering_) {
+        for (const auto& [texHandle, expectedLayout] : group->boundTextures) {
+            if (Texture* texture = device_->texture(texHandle)) {
+                device_->transition(commandBuffer_, *texture, expectedLayout);
+                if (expectedLayout == VK_IMAGE_LAYOUT_GENERAL) {
+                    storageTargets_.push_back(texHandle);
+                }
+            }
+        }
+    }
+    vkCmdBindDescriptorSets(commandBuffer_, boundPipeline_->bindPoint,
                             boundPipeline_->layout, setIndex, 1, &group->handle, 0, nullptr);
     ++stats_.bindGroupBinds;
 }
@@ -173,6 +195,61 @@ void CommandList::drawIndexed(u32 indexCount, u32 instanceCount, u32 firstIndex,
     ++stats_.drawCalls;
     stats_.instances += instanceCount;
     stats_.triangles += static_cast<u64>(indexCount / 3) * instanceCount;
+}
+
+void CommandList::drawIndirect(rhi::BufferHandle indirectBuffer, u64 offset, u32 drawCount,
+                               u32 stride) {
+    PHI_ASSERT(rendering_, "drawIndirect outside of a rendering scope");
+    const Buffer* buffer = device_->buffer(indirectBuffer);
+    PHI_ASSERT(buffer != nullptr, "invalid indirect draw buffer");
+    vkCmdDrawIndirect(commandBuffer_, buffer->handle, offset, drawCount, stride);
+    stats_.drawCalls += drawCount;
+}
+
+void CommandList::drawIndexedIndirect(rhi::BufferHandle indirectBuffer, u64 offset, u32 drawCount,
+                                      u32 stride) {
+    PHI_ASSERT(rendering_, "drawIndexedIndirect outside of a rendering scope");
+    const Buffer* buffer = device_->buffer(indirectBuffer);
+    PHI_ASSERT(buffer != nullptr, "invalid indirect draw buffer");
+    vkCmdDrawIndexedIndirect(commandBuffer_, buffer->handle, offset, drawCount, stride);
+    stats_.drawCalls += drawCount;
+}
+
+void CommandList::dispatch(u32 groupCountX, u32 groupCountY, u32 groupCountZ) {
+    PHI_ASSERT(!rendering_, "dispatch called inside a rendering scope");
+    PHI_ASSERT(boundPipeline_ != nullptr &&
+                   boundPipeline_->bindPoint == VK_PIPELINE_BIND_POINT_COMPUTE,
+               "dispatch requires a bound compute pipeline");
+    vkCmdDispatch(commandBuffer_, groupCountX, groupCountY, groupCountZ);
+    ++stats_.dispatches;
+}
+
+void CommandList::dispatchIndirect(rhi::BufferHandle indirectBuffer, u64 offset) {
+    PHI_ASSERT(!rendering_, "dispatchIndirect called inside a rendering scope");
+    PHI_ASSERT(boundPipeline_ != nullptr &&
+                   boundPipeline_->bindPoint == VK_PIPELINE_BIND_POINT_COMPUTE,
+               "dispatchIndirect requires a bound compute pipeline");
+    const Buffer* buffer = device_->buffer(indirectBuffer);
+    PHI_ASSERT(buffer != nullptr, "invalid indirect dispatch buffer");
+    vkCmdDispatchIndirect(commandBuffer_, buffer->handle, offset);
+    ++stats_.dispatches;
+}
+
+void CommandList::computeBarrier() {
+    PHI_ASSERT(!rendering_, "computeBarrier called inside a rendering scope");
+    VkMemoryBarrier2 barrier{};
+    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    barrier.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+    barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    barrier.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT |
+                            VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT |
+                            VK_ACCESS_2_TRANSFER_READ_BIT;
+    VkDependencyInfo dependency{};
+    dependency.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+    dependency.memoryBarrierCount = 1;
+    dependency.pMemoryBarriers = &barrier;
+    vkCmdPipelineBarrier2(commandBuffer_, &dependency);
 }
 
 void CommandList::beginDebugGroup(std::string_view name) {

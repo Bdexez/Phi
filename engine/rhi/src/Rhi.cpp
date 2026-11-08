@@ -12,6 +12,9 @@ bool hasStencil(Format format) {
 
 u32 bytesPerPixel(Format format) {
     switch (format) {
+        case Format::R8Unorm: return 1;
+        case Format::R32Float:
+        case Format::RG16Float:
         case Format::RGBA8Unorm:
         case Format::RGBA8Srgb:
         case Format::BGRA8Unorm:
@@ -35,6 +38,9 @@ u32 fullMipChainLength(u32 width, u32 height) {
 std::string_view formatName(Format format) {
     switch (format) {
         case Format::Undefined: return "Undefined";
+        case Format::R8Unorm: return "R8Unorm";
+        case Format::R32Float: return "R32Float";
+        case Format::RG16Float: return "RG16Float";
         case Format::RGBA8Unorm: return "RGBA8Unorm";
         case Format::RGBA8Srgb: return "RGBA8Srgb";
         case Format::BGRA8Unorm: return "BGRA8Unorm";

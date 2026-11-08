@@ -30,7 +30,11 @@ LayoutSync layoutSync(VkImageLayout layout) {
                     VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
                         VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT};
         case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
-            return {VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
+            return {VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
+        case VK_IMAGE_LAYOUT_GENERAL:
+            return {VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                    VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT};
         case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
             return {VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT};
         case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
@@ -771,6 +775,52 @@ void Device::writeBuffer(rhi::BufferHandle handle, std::span<const std::byte> da
     destroyBuffer(stagingHandle);
 }
 
+std::vector<std::byte> Device::readBuffer(rhi::BufferHandle handle, u64 offset, u64 size) {
+    PHI_ASSERT(!inFrame_, "readBuffer must not be called while recording a frame");
+    u64 readSize = 0;
+    bool isMapped = false;
+    {
+        const Buffer* buffer = buffers_.get(handle);
+        PHI_ASSERT(buffer != nullptr, "readBuffer on an invalid buffer");
+        PHI_ASSERT(offset <= buffer->desc.size, "readBuffer offset out of bounds");
+        readSize = size == rhi::kWholeSize ? buffer->desc.size - offset : size;
+        PHI_ASSERT(offset + readSize <= buffer->desc.size, "readBuffer range out of bounds");
+        isMapped = buffer->mapped != nullptr;
+        PHI_ASSERT(isMapped || hasFlag(buffer->desc.usage, rhi::BufferUsage::TransferSrc),
+                   "readBuffer on GpuOnly buffer requires BufferUsage::TransferSrc");
+    }
+    if (readSize == 0) {
+        return {};
+    }
+
+    waitIdle();
+
+    std::vector<std::byte> result(static_cast<usize>(readSize));
+    if (isMapped) {
+        const Buffer* buffer = buffers_.get(handle);
+        PHI_VK_CHECK(vmaInvalidateAllocation(allocator_, buffer->allocation, offset, readSize));
+        std::memcpy(result.data(), static_cast<const std::byte*>(buffer->mapped) + offset,
+                    static_cast<usize>(readSize));
+        return result;
+    }
+
+    rhi::BufferDesc readbackDesc;
+    readbackDesc.size = readSize;
+    readbackDesc.usage = rhi::BufferUsage::TransferDst;
+    readbackDesc.memory = rhi::MemoryUsage::GpuToCpu;
+    const rhi::BufferHandle readbackHandle = createBuffer(readbackDesc);
+    const Buffer* readback = buffers_.get(readbackHandle);
+    const Buffer* source = buffers_.get(handle);
+    immediateSubmit([&](VkCommandBuffer commandBuffer) {
+        const VkBufferCopy region{offset, 0, readSize};
+        vkCmdCopyBuffer(commandBuffer, source->handle, readback->handle, 1, &region);
+    });
+    PHI_VK_CHECK(vmaInvalidateAllocation(allocator_, readback->allocation, 0, readSize));
+    std::memcpy(result.data(), readback->mapped, static_cast<usize>(readSize));
+    destroyBuffer(readbackHandle);
+    return result;
+}
+
 // =============================================================================
 // Textures & samplers
 // =============================================================================
@@ -1084,6 +1134,15 @@ rhi::BindGroupHandle Device::createBindGroup(const rhi::BindGroupDesc& desc) {
             imageInfos.push_back(
                 {sampler->handle, texture->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
             write.pImageInfo = &imageInfos.back();
+            group.boundTextures.emplace_back(entry.texture, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        } else if (declared->type == rhi::BindingType::StorageTexture) {
+            const Texture* texture = textures_.get(entry.texture);
+            PHI_ASSERT(texture != nullptr, "bind group storage texture entry needs a valid texture");
+            PHI_ASSERT(hasFlag(texture->desc.usage, rhi::TextureUsage::Storage),
+                       "storage texture binding requires TextureUsage::Storage");
+            imageInfos.push_back({VK_NULL_HANDLE, texture->view, VK_IMAGE_LAYOUT_GENERAL});
+            write.pImageInfo = &imageInfos.back();
+            group.boundTextures.emplace_back(entry.texture, VK_IMAGE_LAYOUT_GENERAL);
         } else {
             const Buffer* buffer = buffers_.get(entry.buffer);
             PHI_ASSERT(buffer != nullptr, "bind group entry needs a valid buffer");
@@ -1094,15 +1153,16 @@ rhi::BindGroupHandle Device::createBindGroup(const rhi::BindGroupDesc& desc) {
         writes.push_back(write);
     }
     vkUpdateDescriptorSets(device_, static_cast<u32>(writes.size()), writes.data(), 0, nullptr);
-    return bindGroups_.insert(group);
+    return bindGroups_.insert(std::move(group));
 }
 
 VkDescriptorPool Device::createDescriptorPool() {
     // Sized for a few thousand materials; sets are freed individually.
-    constexpr std::array<VkDescriptorPoolSize, 3> kPoolSizes = {{
+    constexpr std::array<VkDescriptorPoolSize, 4> kPoolSizes = {{
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2048},
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1024},
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4096},
+        {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1024},
     }};
     VkDescriptorPoolCreateInfo poolInfo{};
     poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -1307,6 +1367,54 @@ rhi::PipelineHandle Device::createGraphicsPipeline(const rhi::GraphicsPipelineDe
     pipelineInfo.layout = pipeline.layout;
     PHI_VK_CHECK(vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr,
                                             &pipeline.handle));
+
+    setDebugName(VK_OBJECT_TYPE_PIPELINE, handleToU64(pipeline.handle), desc.debugName);
+    return pipelines_.insert(pipeline);
+}
+
+rhi::PipelineHandle Device::createComputePipeline(const rhi::ComputePipelineDesc& desc) {
+    const Shader* computeShader = shaders_.get(desc.computeShader);
+    PHI_ASSERT(computeShader != nullptr, "compute pipeline created with invalid shader");
+    PHI_ASSERT(computeShader->stage == rhi::ShaderStage::Compute,
+               "compute pipeline requires a Compute shader");
+
+    Pipeline pipeline;
+    pipeline.bindPoint = VK_PIPELINE_BIND_POINT_COMPUTE;
+    pipeline.pushConstantStages = toVkShaderStages(desc.pushConstantStages);
+
+    std::vector<VkDescriptorSetLayout> setLayouts;
+    setLayouts.reserve(desc.bindGroupLayouts.size());
+    for (const rhi::BindGroupLayoutHandle handle : desc.bindGroupLayouts) {
+        const BindGroupLayout* layout = bindGroupLayouts_.get(handle);
+        PHI_ASSERT(layout != nullptr, "compute pipeline created with an invalid bind group layout");
+        setLayouts.push_back(layout->handle);
+    }
+    const VkPushConstantRange pushConstantRange{pipeline.pushConstantStages, 0, desc.pushConstantSize};
+    VkPipelineLayoutCreateInfo layoutInfo{};
+    layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    layoutInfo.setLayoutCount = static_cast<u32>(setLayouts.size());
+    layoutInfo.pSetLayouts = setLayouts.data();
+    if (desc.pushConstantSize > 0) {
+        PHI_ASSERT(pipeline.pushConstantStages != 0, "push constants need at least one stage");
+        layoutInfo.pushConstantRangeCount = 1;
+        layoutInfo.pPushConstantRanges = &pushConstantRange;
+    } else {
+        pipeline.pushConstantStages = 0;
+    }
+    PHI_VK_CHECK(vkCreatePipelineLayout(device_, &layoutInfo, nullptr, &pipeline.layout));
+
+    VkPipelineShaderStageCreateInfo stage{};
+    stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    stage.module = computeShader->module;
+    stage.pName = computeShader->entryPoint.c_str();
+
+    VkComputePipelineCreateInfo pipelineInfo{};
+    pipelineInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+    pipelineInfo.stage = stage;
+    pipelineInfo.layout = pipeline.layout;
+    PHI_VK_CHECK(vkCreateComputePipelines(device_, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr,
+                                          &pipeline.handle));
 
     setDebugName(VK_OBJECT_TYPE_PIPELINE, handleToU64(pipeline.handle), desc.debugName);
     return pipelines_.insert(pipeline);
