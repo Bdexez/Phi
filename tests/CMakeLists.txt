@@ -40,6 +40,7 @@ add_executable(phi_tests
     assets/ZlibTests.cpp
     audio/AudioComponentsTests.cpp
     audio/MixerTests.cpp
+    render/RenderGraphTests.cpp
     rhi/RhiTests.cpp
     scene/SceneTests.cpp
     ui/UiTests.cpp

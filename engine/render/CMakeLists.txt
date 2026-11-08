@@ -4,6 +4,7 @@ phi_add_library(render
         src/DebugDraw.cpp
         src/Frustum.cpp
         src/Model.cpp
+        src/RenderGraph.cpp
         src/ResourceNames.cpp
         src/Serialization.cpp
         src/Shadows.cpp
