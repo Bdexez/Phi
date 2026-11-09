@@ -127,6 +127,52 @@ void addComponentSerializers(scene::ComponentSerializers& serializers) {
                     return parseField(in, "directional_inscattering_intensity", fog.directionalInscatteringIntensity);
                 });
         });
+    serializers.add<PostProcessVolume>(
+        "PostProcessVolume",
+        [](const PostProcessVolume& vol, Fields& out, const EntityRefs&) {
+            out["exposure"] = formatField(vol.settings.exposure);
+            out["bloom_intensity"] = formatField(vol.settings.bloomIntensity);
+            out["tone_mapper"] = formatField(static_cast<u32>(vol.settings.toneMapper));
+            out["vignette"] = formatField(vol.settings.vignette);
+            out["chromatic_aberration"] = formatField(vol.settings.chromaticAberration);
+            out["saturation"] = formatField(vol.settings.saturation);
+            out["contrast"] = formatField(vol.settings.contrast);
+            out["temperature"] = formatField(vol.settings.temperature);
+            out["tint"] = formatField(vol.settings.tint);
+            out["color_filter"] = formatField(vol.settings.colorFilter);
+            out["extents"] = formatField(vol.extents);
+            out["blend_radius"] = formatField(vol.blendRadius);
+            out["blend_weight"] = formatField(vol.blendWeight);
+            out["priority"] = formatField(vol.priority);
+            out["unbound"] = formatField(vol.unbound);
+            out["enabled"] = formatField(vol.enabled);
+        },
+        [](PostProcessVolume& vol, const Fields& in, const EntityRefs&) {
+            u32 toneMapper = static_cast<u32>(vol.settings.toneMapper);
+            const auto parsed = parseAll(
+                [&] { return parseField(in, "exposure", vol.settings.exposure); },
+                [&] { return parseField(in, "bloom_intensity", vol.settings.bloomIntensity); },
+                [&] { return parseField(in, "tone_mapper", toneMapper); },
+                [&] { return parseField(in, "vignette", vol.settings.vignette); },
+                [&] { return parseField(in, "chromatic_aberration", vol.settings.chromaticAberration); },
+                [&] { return parseField(in, "saturation", vol.settings.saturation); },
+                [&] { return parseField(in, "contrast", vol.settings.contrast); },
+                [&] { return parseField(in, "temperature", vol.settings.temperature); },
+                [&] { return parseField(in, "tint", vol.settings.tint); },
+                [&] { return parseField(in, "color_filter", vol.settings.colorFilter); },
+                [&] { return parseField(in, "extents", vol.extents); },
+                [&] { return parseField(in, "blend_radius", vol.blendRadius); },
+                [&] { return parseField(in, "blend_weight", vol.blendWeight); },
+                [&] { return parseField(in, "priority", vol.priority); },
+                [&] { return parseField(in, "unbound", vol.unbound); },
+                [&] { return parseField(in, "enabled", vol.enabled); });
+            if (parsed) {
+                vol.settings.toneMapper =
+                    toneMapper <= static_cast<u32>(ToneMapper::Reinhard) ? static_cast<ToneMapper>(toneMapper)
+                                                                         : ToneMapper::Aces;
+            }
+            return parsed;
+        });
 }
 
 }  // namespace phi::render

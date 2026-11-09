@@ -99,4 +99,47 @@ struct ExponentialHeightFog {
     f32 directionalInscatteringIntensity = 0.25f;
 };
 
+/// Filmic tone mapping operators supported by the post-process pipeline.
+enum class ToneMapper : u8 {
+    None = 0,      ///< Linear clamp to [0, 1].
+    Aces = 1,      ///< ACES filmic curve (Narkowicz fit).
+    AgX = 2,       ///< AgX filmic curve with natural highlight desaturation.
+    Reinhard = 3,  ///< Simple Reinhard roll-off x / (1 + x).
+};
+
+/// Post-processing and color grading parameters (UE5 FPostProcessSettings).
+struct PostProcessSettings {
+    f32 exposure = 1.0f;
+    f32 bloomIntensity = 0.04f;
+    ToneMapper toneMapper = ToneMapper::Aces;
+    /// Radial darkening near screen corners in [0, 1] (0 = off).
+    f32 vignette = 0.0f;
+    /// Radial RGB fringe offset near edges (0 = off).
+    f32 chromaticAberration = 0.0f;
+    /// Color saturation multiplier (1 = neutral, 0 = grayscale).
+    f32 saturation = 1.0f;
+    /// Contrast around 0.18 mid-gray (1 = neutral).
+    f32 contrast = 1.0f;
+    /// White balance temperature shift in [-1, 1] (-1 cool, +1 warm).
+    f32 temperature = 0.0f;
+    /// White balance green-magenta tint shift in [-1, 1].
+    f32 tint = 0.0f;
+    /// Multiplicative color filter / tint (white = neutral).
+    Vec3 colorFilter{1.0f};
+};
+
+/// UE5-style post-processing volume. Unbound volumes apply everywhere; bounded
+/// volumes apply inside their oriented box (`extents` half-extents around the
+/// entity's WorldTransform) and blend smoothly across `blendRadius` meters.
+/// Overlapping volumes are blended in ascending `priority` order.
+struct PostProcessVolume {
+    PostProcessSettings settings;
+    Vec3 extents{10.0f};
+    f32 blendRadius = 2.0f;
+    f32 blendWeight = 1.0f;
+    f32 priority = 0.0f;
+    bool unbound = true;
+    bool enabled = true;
+};
+
 }  // namespace phi::render
