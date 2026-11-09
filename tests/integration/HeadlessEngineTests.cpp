@@ -2106,3 +2106,91 @@ TEST(VulkanHeadless, ComputePipelineWritesBufferAndStorageTexture) {
     device.destroyBindGroupLayout(layout);
     EXPECT_EQ(device.validationErrorCount(), 0u);
 }
+
+TEST(VulkanHeadless, PostProcessVolumeGradesSaturationVignetteAndAgx) {
+    const auto renderImage = [](const render::PostProcessSettings& pp, const Vec4& baseColor,
+                                f32 lightIntensity) -> std::optional<assets::ImageData> {
+        Config config;
+        config.set("rhi.validation", "true");
+        config.set("renderer.hdr", "true");
+        config.set("renderer.bloom", "false");
+        config.set("renderer.antialiasing", "none");
+        log::setLevel(log::Level::Warn);
+        TestEngine test({"window_null", "rhi_vulkan", "renderer_forward"}, config);
+        log::setLevel(log::Level::Info);
+        if (!test.ready()) {
+            return std::nullopt;
+        }
+        test.populate(0);  // camera at z = 6 looking down -Z
+        const ecs::Entity sun = test.scene().createEntity("sun");
+        test.world().emplace<render::DirectionalLight>(
+            sun, render::DirectionalLight{.direction = Vec3(0.0f, 0.0f, -1.0f),
+                                          .color = Vec3(1.0f),
+                                          .intensity = lightIntensity,
+                                          .ambient = Vec3(0.0f),
+                                          .castShadows = false});
+        const ecs::Entity vol = test.scene().createEntity("pp");
+        render::PostProcessVolume volume;
+        volume.unbound = true;
+        volume.settings = pp;
+        test.world().emplace<render::PostProcessVolume>(vol, volume);
+
+        // Large cube filling the entire viewport so corners and center both hit it.
+        render::MaterialDesc mat;
+        mat.baseColor = baseColor;
+        mat.specular = 0.0f;
+        const ecs::Entity wall = test.scene().createEntity("wall");
+        test.world().get<scene::Transform>(wall).scale = Vec3(20.0f, 20.0f, 1.0f);
+        test.world().emplace<render::MeshRenderer>(
+            wall, test.renderer().createMesh(assets::makeCube()), test.renderer().createMaterial(mat));
+
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "phi_tests_ppvol.png";
+        test.engine->tick();
+        test.renderer().requestScreenshot(path);
+        test.engine->tick();
+        const auto png = fs::readBinaryFile(path);
+        std::filesystem::remove(path);
+        const auto image = png ? assets::decodePng(*png) : Result<assets::ImageData>{};
+        if (!image || test.device().validationErrorCount() != 0) {
+            return assets::ImageData{};
+        }
+        return *image;
+    };
+
+    // 1) Saturation = 0 desaturates a pure red surface to neutral gray (R == G == B).
+    render::PostProcessSettings grayPp;
+    grayPp.toneMapper = render::ToneMapper::None;
+    grayPp.bloomIntensity = 0.0f;
+    grayPp.saturation = 0.0f;
+    const auto grayImg = renderImage(grayPp, Vec4(1.0f, 0.0f, 0.0f, 1.0f), 1.0f);
+    if (!grayImg) {
+        GTEST_SKIP() << "Vulkan is not available here";
+    }
+    ASSERT_TRUE(grayImg->valid());
+    const u8* grayCenter = grayImg->pixels.data() + ((grayImg->height / 2) * grayImg->width + grayImg->width / 2) * 4;
+    EXPECT_NEAR(grayCenter[0], grayCenter[1], 2);
+    EXPECT_NEAR(grayCenter[1], grayCenter[2], 2);
+    EXPECT_GT(grayCenter[0], 100);
+
+    // 2) Vignette = 1 darkens screen corners significantly compared to the center.
+    render::PostProcessSettings vigPp;
+    vigPp.toneMapper = render::ToneMapper::None;
+    vigPp.bloomIntensity = 0.0f;
+    vigPp.vignette = 1.0f;
+    const auto vigImg = renderImage(vigPp, Vec4(1.0f), 1.0f);
+    ASSERT_TRUE(vigImg.has_value() && vigImg->valid());
+    const u8* vigCenter = vigImg->pixels.data() + ((vigImg->height / 2) * vigImg->width + vigImg->width / 2) * 4;
+    const u8* vigCorner = vigImg->pixels.data() + (2 * vigImg->width + 2) * 4;
+    EXPECT_GT(vigCenter[0], 240);
+    EXPECT_LT(vigCorner[0], 100);
+
+    // 3) AgX rolls off bright HDR (intensity 3.0) smoothly below 255 without clipping.
+    render::PostProcessSettings agxPp;
+    agxPp.toneMapper = render::ToneMapper::AgX;
+    agxPp.bloomIntensity = 0.0f;
+    const auto agxImg = renderImage(agxPp, Vec4(1.0f), 3.0f);
+    ASSERT_TRUE(agxImg.has_value() && agxImg->valid());
+    const u8* agxCenter = agxImg->pixels.data() + ((agxImg->height / 2) * agxImg->width + agxImg->width / 2) * 4;
+    EXPECT_GT(agxCenter[0], 190);
+    EXPECT_LT(agxCenter[0], 252);
+}

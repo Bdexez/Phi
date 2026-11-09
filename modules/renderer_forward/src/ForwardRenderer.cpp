@@ -8,6 +8,7 @@
 #include <phi/assets/AssetManager.hpp>
 #include <phi/assets/Image.hpp>
 #include <phi/core/Log.hpp>
+#include <phi/render/PostProcess.hpp>
 #include <phi/render/Shadows.hpp>
 #include <phi/scene/Scene.hpp>
 
@@ -127,21 +128,30 @@ Result<> ForwardRenderer::initialize() {
     hdr_ = config.getBool("renderer.hdr", true);
     if (hdr_) {
         PostProcess::Settings settings;
-        settings.exposure =
+        settings.defaults.exposure =
             static_cast<f32>(std::max(config.getFloat("renderer.exposure", 1.0), 0.0));
         const std::string tonemap = config.getString("renderer.tonemap", "aces");
-        if (tonemap != "aces" && tonemap != "none") {
-            log::warn("renderer", "unknown renderer.tonemap '{}'; using 'aces'", tonemap);
+        if (tonemap == "none") {
+            settings.defaults.toneMapper = render::ToneMapper::None;
+        } else if (tonemap == "agx") {
+            settings.defaults.toneMapper = render::ToneMapper::AgX;
+        } else if (tonemap == "reinhard") {
+            settings.defaults.toneMapper = render::ToneMapper::Reinhard;
+        } else {
+            if (tonemap != "aces") {
+                log::warn("renderer", "unknown renderer.tonemap '{}'; using 'aces'", tonemap);
+            }
+            settings.defaults.toneMapper = render::ToneMapper::Aces;
         }
-        settings.aces = tonemap != "none";
         const std::string antialiasing = config.getString("renderer.antialiasing", "fxaa");
         if (antialiasing != "fxaa" && antialiasing != "none") {
             log::warn("renderer", "unknown renderer.antialiasing '{}'; using 'fxaa'", antialiasing);
         }
         settings.antialiasing = antialiasing != "none";
-        settings.bloomIntensity = config.getBool("renderer.bloom", true)
-                                      ? static_cast<f32>(std::clamp(config.getFloat("renderer.bloom_intensity", 0.04), 0.0, 1.0))
-                                      : 0.0f;
+        settings.defaults.bloomIntensity =
+            config.getBool("renderer.bloom", true)
+                ? static_cast<f32>(std::clamp(config.getFloat("renderer.bloom_intensity", 0.04), 0.0, 1.0))
+                : 0.0f;
         if (const auto created = postProcess_.create(
                 device_, engine_.services().get<assets::AssetManager>(), colorFormat_, settings);
             !created) {
@@ -792,11 +802,16 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
             ensureCaptureTarget(extent_);
         }
         if (hdr_) {
-            renderScene(commands, postProcess_.sceneTarget(device_, extent_), extent_, activeWorld, camera, time);
-            postProcess_.prepare(commands);
-            postProcess_.apply(commands, target, extent_);
+            const render::PostProcessSettings postSettings =
+                activeWorld != nullptr
+                    ? render::blendPostProcessVolumes(*activeWorld, camera.position, postProcess_.settings().defaults)
+                    : postProcess_.settings().defaults;
+            renderScene(commands, postProcess_.sceneTarget(device_, extent_, postSettings.bloomIntensity > 0.0f),
+                        extent_, activeWorld, camera, time);
+            postProcess_.prepare(commands, postSettings);
+            postProcess_.apply(commands, target, extent_, postSettings);
             if (extraCapture) {
-                postProcess_.apply(commands, captureTarget_, extent_);
+                postProcess_.apply(commands, captureTarget_, extent_, postSettings);
             }
         } else {
             renderScene(commands, target, extent_, activeWorld, camera, time);

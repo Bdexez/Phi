@@ -3,6 +3,7 @@
 #include <phi/assets/AssetManager.hpp>
 #include <phi/core/Math.hpp>
 #include <phi/core/Result.hpp>
+#include <phi/render/Components.hpp>
 #include <phi/rhi/Device.hpp>
 
 #include <vector>
@@ -24,10 +25,7 @@ public:
     static constexpr rhi::Format kSceneFormat = rhi::Format::RGBA16Float;
 
     struct Settings {
-        f32 exposure = 1.0f;
-        bool aces = true;  ///< ACES filmic curve; clamp otherwise.
-        /// Share of the blurred image in the final one; 0 turns bloom off.
-        f32 bloomIntensity = 0.04f;
+        render::PostProcessSettings defaults;
         /// FXAA after tone mapping.
         bool antialiasing = true;
     };
@@ -39,12 +37,13 @@ public:
     [[nodiscard]] const Settings& settings() const { return settings_; }
 
     /// The HDR target to draw the scene into, (re)created at `extent`.
-    [[nodiscard]] rhi::TextureHandle sceneTarget(rhi::IDevice& device, Extent2D extent);
+    [[nodiscard]] rhi::TextureHandle sceneTarget(rhi::IDevice& device, Extent2D extent, bool wantBloom);
     /// Builds the bloom from the scene target; once per frame, after the
     /// scene is drawn.
-    void prepare(rhi::ICommandList& commands) const;
-    /// Tone maps the scene target into `output`, which has the same extent.
-    void apply(rhi::ICommandList& commands, rhi::TextureHandle output, Extent2D extent) const;
+    void prepare(rhi::ICommandList& commands, const render::PostProcessSettings& active) const;
+    /// Tone maps and grades the scene target into `output`, which has the same extent.
+    void apply(rhi::ICommandList& commands, rhi::TextureHandle output, Extent2D extent,
+               const render::PostProcessSettings& active) const;
 
 private:
     static constexpr u32 kBloomLevels = 6;
@@ -58,7 +57,8 @@ private:
     [[nodiscard]] rhi::BindGroupHandle sampling(rhi::IDevice& device, rhi::TextureHandle texture) const;
     void filter(rhi::ICommandList& commands, rhi::PipelineHandle pipeline, rhi::BindGroupHandle source,
                 Extent2D sourceExtent, const BloomLevel& target, rhi::LoadOp load) const;
-    void toneMap(rhi::ICommandList& commands, rhi::TextureHandle output, Extent2D extent) const;
+    void toneMap(rhi::ICommandList& commands, rhi::TextureHandle output, Extent2D extent,
+                 const render::PostProcessSettings& active) const;
     void releaseTargets(rhi::IDevice& device);
 
     Settings settings_;

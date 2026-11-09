@@ -63,8 +63,10 @@ Result<> PostProcess::create(rhi::IDevice& device, assets::AssetManager& assets,
     desc.fragmentShader = *toneMap;
     desc.bindGroupLayouts = {toneMapLayout_};
     desc.colorFormats = {outputFormat};
+    desc.pushConstantSize = sizeof(Vec4) * 3;
     desc.debugName = "tonemap";
     toneMapPipeline_ = device.createGraphicsPipeline(desc);
+    desc.pushConstantSize = sizeof(Vec4);
     desc.fragmentShader = *fxaa;
     desc.bindGroupLayouts = {sourceLayout_};
     desc.debugName = "fxaa";
@@ -124,8 +126,9 @@ rhi::BindGroupHandle PostProcess::sampling(rhi::IDevice& device, rhi::TextureHan
     return device.createBindGroup(desc);
 }
 
-rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D extent) {
-    if (scene_.valid() && sceneExtent_ == extent) {
+rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D extent, bool wantBloom) {
+    const bool needBloomAllocation = wantBloom && bloom_.empty();
+    if (scene_.valid() && sceneExtent_ == extent && !needBloomAllocation) {
         return scene_;
     }
     releaseTargets(device);
@@ -142,7 +145,7 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
 
     // Without bloom there is no chain: the tone map's bloom input is the
     // scene itself, weighted 0 (a never-rendered level is not readable).
-    const u32 levels = settings_.bloomIntensity > 0.0f ? kBloomLevels : 0;
+    const u32 levels = wantBloom ? kBloomLevels : 0;
     Extent2D size = extent;
     for (u32 level = 0; level < levels; ++level) {
         size = {std::max(size.width / 2, 1u), std::max(size.height / 2, 1u)};
@@ -197,8 +200,8 @@ void PostProcess::filter(rhi::ICommandList& commands, rhi::PipelineHandle pipeli
     commands.endRendering();
 }
 
-void PostProcess::prepare(rhi::ICommandList& commands) const {
-    if (settings_.bloomIntensity <= 0.0f || bloom_.empty()) {
+void PostProcess::prepare(rhi::ICommandList& commands, const render::PostProcessSettings& active) const {
+    if (active.bloomIntensity <= 0.0f || bloom_.empty()) {
         return;
     }
     commands.beginDebugGroup("bloom");
@@ -216,12 +219,13 @@ void PostProcess::prepare(rhi::ICommandList& commands) const {
     commands.endDebugGroup();
 }
 
-void PostProcess::apply(rhi::ICommandList& commands, rhi::TextureHandle output, Extent2D extent) const {
+void PostProcess::apply(rhi::ICommandList& commands, rhi::TextureHandle output, Extent2D extent,
+                        const render::PostProcessSettings& active) const {
     if (!toneMapped_.valid()) {
-        toneMap(commands, output, extent);
+        toneMap(commands, output, extent, active);
         return;
     }
-    toneMap(commands, toneMapped_, extent);
+    toneMap(commands, toneMapped_, extent, active);
 
     const std::array<rhi::ColorAttachment, 1> attachments = {{
         {output, rhi::LoadOp::DontCare, rhi::StoreOp::Store, {0.0f, 0.0f, 0.0f, 1.0f}},
@@ -240,7 +244,8 @@ void PostProcess::apply(rhi::ICommandList& commands, rhi::TextureHandle output, 
     commands.endRendering();
 }
 
-void PostProcess::toneMap(rhi::ICommandList& commands, rhi::TextureHandle output, Extent2D extent) const {
+void PostProcess::toneMap(rhi::ICommandList& commands, rhi::TextureHandle output, Extent2D extent,
+                          const render::PostProcessSettings& active) const {
     const std::array<rhi::ColorAttachment, 1> attachments = {{
         {output, rhi::LoadOp::DontCare, rhi::StoreOp::Store, {0.0f, 0.0f, 0.0f, 1.0f}},
     }};
@@ -252,9 +257,20 @@ void PostProcess::toneMap(rhi::ICommandList& commands, rhi::TextureHandle output
     commands.bindPipeline(toneMapPipeline_);
     commands.bindBindGroup(0, toneMapInputs_);
     // Mirrors TonemapConstants in tonemap.frag.
-    const Vec4 constants(settings_.exposure, settings_.aces ? 1.0f : 0.0f,
-                         bloom_.empty() ? 0.0f : std::max(settings_.bloomIntensity, 0.0f), 0.0f);
-    commands.pushConstants(0, rhi::asBytes(constants));
+    struct TonemapPush {
+        Vec4 settings;
+        Vec4 grading;
+        Vec4 filterCA;
+    };
+    const TonemapPush push{
+        Vec4(std::max(active.exposure, 0.0f), static_cast<f32>(static_cast<u8>(active.toneMapper)),
+             bloom_.empty() ? 0.0f : std::max(active.bloomIntensity, 0.0f),
+             std::clamp(active.vignette, 0.0f, 1.0f)),
+        Vec4(std::clamp(active.saturation, 0.0f, 3.0f), std::clamp(active.contrast, 0.0f, 3.0f),
+             std::clamp(active.temperature, -1.0f, 1.0f), std::clamp(active.tint, -1.0f, 1.0f)),
+        Vec4(active.colorFilter, std::clamp(active.chromaticAberration, 0.0f, 0.1f)),
+    };
+    commands.pushConstants(0, rhi::asBytes(push));
     commands.draw(3);
     commands.endDebugGroup();
     commands.endRendering();
