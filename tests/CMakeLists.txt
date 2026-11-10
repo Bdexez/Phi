@@ -25,6 +25,7 @@ add_executable(phi_tests
     core/JobSystemTests.cpp
     core/LogTests.cpp
     core/ModuleManagerTests.cpp
+    core/ReflectionTests.cpp
     core/SchedulerTests.cpp
     core/ServiceRegistryTests.cpp
     core/TraceTests.cpp

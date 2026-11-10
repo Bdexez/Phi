@@ -11,6 +11,7 @@ phi_add_library(core
         src/Json.cpp
         src/Log.cpp
         src/ModuleManager.cpp
+        src/Reflection.cpp
         src/Scheduler.cpp
         src/Trace.cpp
     PUBLIC_DEPS
