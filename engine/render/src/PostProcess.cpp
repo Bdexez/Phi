@@ -91,6 +91,10 @@ PostProcessSettings blendPostProcessVolumes(const ecs::World& world, const Vec3&
                           std::max(safe(s.colorFilter.g, 1.0f), 0.0f),
                           std::max(safe(s.colorFilter.b, 1.0f), 0.0f));
         result.colorFilter = glm::mix(result.colorFilter, filter, weight);
+        result.ssaoIntensity =
+            lerp(result.ssaoIntensity, std::clamp(safe(s.ssaoIntensity, result.ssaoIntensity), 0.0f, 1.0f), weight);
+        result.ssaoRadius =
+            lerp(result.ssaoRadius, std::clamp(safe(s.ssaoRadius, result.ssaoRadius), 0.05f, 5.0f), weight);
         if (weight >= 0.5f) {
             result.toneMapper = s.toneMapper;
         }

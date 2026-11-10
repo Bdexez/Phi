@@ -126,6 +126,10 @@ struct PostProcessSettings {
     f32 tint = 0.0f;
     /// Multiplicative color filter / tint (white = neutral).
     Vec3 colorFilter{1.0f};
+    /// Screen-space ambient occlusion strength in [0, 1] (0 = disabled).
+    f32 ssaoIntensity = 0.0f;
+    /// Screen-space ambient occlusion sampling radius in world meters.
+    f32 ssaoRadius = 0.5f;
 };
 
 /// UE5-style post-processing volume. Unbound volumes apply everywhere; bounded

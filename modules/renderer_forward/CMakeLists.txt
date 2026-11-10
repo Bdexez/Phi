@@ -36,5 +36,7 @@ phi_compile_shaders(phi_renderer_forward_shaders
         shaders/particle.frag
         shaders/bloom_down.frag
         shaders/bloom_up.frag
+        shaders/ssao.frag
+        shaders/ssao_blur.frag
         shaders/fxaa.frag)
 add_dependencies(phi_module_renderer_forward phi_renderer_forward_shaders)

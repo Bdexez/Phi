@@ -11,14 +11,9 @@
 namespace phi::forward {
 
 /// Post-processing of the forward renderer: holds the HDR target the scene
-/// is drawn into, builds bloom from it, applies exposure and tone mapping,
-/// and smooths edges with FXAA, into the display (or capture) target, with
-/// full-screen triangles.
-///
-/// Bloom (Jimenez, Call of Duty: Advanced Warfare): the scene is filtered
-/// down a chain of half-resolution levels, then back up, each level added
-/// onto the next larger one; the result is mixed into the scene before
-/// tone mapping, so bright light spreads into a soft halo.
+/// is drawn into, builds bloom and optional SSAO from it, applies exposure,
+/// color grading, vignette, and tone mapping (ACES / AgX / Reinhard / None),
+/// and smooths edges with FXAA into the display (or capture) target.
 class PostProcess {
 public:
     /// Format of the HDR scene target.
@@ -32,15 +27,17 @@ public:
 
     /// `outputFormat`: that of every target apply() writes to.
     Result<> create(rhi::IDevice& device, assets::AssetManager& assets, rhi::Format outputFormat,
-                    Settings settings);
+                    rhi::BindGroupLayoutHandle frameLayout, Settings settings);
     void destroy(rhi::IDevice& device);
     [[nodiscard]] const Settings& settings() const { return settings_; }
 
     /// The HDR target to draw the scene into, (re)created at `extent`.
-    [[nodiscard]] rhi::TextureHandle sceneTarget(rhi::IDevice& device, Extent2D extent, bool wantBloom);
-    /// Builds the bloom from the scene target; once per frame, after the
-    /// scene is drawn.
-    void prepare(rhi::ICommandList& commands, const render::PostProcessSettings& active) const;
+    [[nodiscard]] rhi::TextureHandle sceneTarget(rhi::IDevice& device, Extent2D extent,
+                                                 rhi::TextureHandle depthTarget, bool wantBloom,
+                                                 bool wantSsao);
+    /// Builds bloom and SSAO from the scene/depth targets; once per frame after the scene pass.
+    void prepare(rhi::ICommandList& commands, rhi::BindGroupHandle frameBindGroup,
+                 const render::PostProcessSettings& active) const;
     /// Tone maps and grades the scene target into `output`, which has the same extent.
     void apply(rhi::ICommandList& commands, rhi::TextureHandle output, Extent2D extent,
                const render::PostProcessSettings& active) const;
@@ -54,7 +51,8 @@ private:
         rhi::BindGroupHandle source;  ///< Samples this level.
     };
 
-    [[nodiscard]] rhi::BindGroupHandle sampling(rhi::IDevice& device, rhi::TextureHandle texture) const;
+    [[nodiscard]] rhi::BindGroupHandle sampling(rhi::IDevice& device, rhi::TextureHandle texture,
+                                                rhi::SamplerHandle sampler) const;
     void filter(rhi::ICommandList& commands, rhi::PipelineHandle pipeline, rhi::BindGroupHandle source,
                 Extent2D sourceExtent, const BloomLevel& target, rhi::LoadOp load) const;
     void toneMap(rhi::ICommandList& commands, rhi::TextureHandle output, Extent2D extent,
@@ -64,16 +62,26 @@ private:
     Settings settings_;
     rhi::TextureHandle scene_;
     Extent2D sceneExtent_;
+    rhi::TextureHandle boundDepth_;
     rhi::BindGroupHandle sceneSource_;  ///< Samples the scene (bloom input).
     std::vector<BloomLevel> bloom_;
-    rhi::BindGroupLayoutHandle sourceLayout_;  ///< One sampled texture.
-    rhi::BindGroupLayoutHandle toneMapLayout_;  ///< Scene and bloom.
+    rhi::TextureHandle ssaoRaw_;
+    rhi::TextureHandle ssaoBlurred_;
+    Extent2D ssaoExtent_;
+    rhi::BindGroupHandle depthSource_;
+    rhi::BindGroupHandle ssaoBlurInputs_;
+    rhi::BindGroupLayoutHandle sourceLayout_;    ///< One sampled texture.
+    rhi::BindGroupLayoutHandle ssaoBlurLayout_;  ///< Raw SSAO + depth.
+    rhi::BindGroupLayoutHandle toneMapLayout_;   ///< Scene, bloom, and SSAO.
     rhi::BindGroupHandle toneMapInputs_;
     rhi::Format outputFormat_ = rhi::Format::Undefined;
-    rhi::TextureHandle toneMapped_;           ///< FXAA input, in the output format.
+    rhi::TextureHandle toneMapped_;  ///< FXAA input, in the output format.
     rhi::BindGroupHandle toneMappedSource_;
     rhi::PipelineHandle fxaaPipeline_;
-    rhi::SamplerHandle sampler_;  ///< Bilinear, clamped.
+    rhi::PipelineHandle ssaoPipeline_;
+    rhi::PipelineHandle ssaoBlurPipeline_;
+    rhi::SamplerHandle sampler_;       ///< Bilinear, clamped.
+    rhi::SamplerHandle depthSampler_;  ///< Nearest, clamped.
     rhi::PipelineHandle downPipeline_;
     rhi::PipelineHandle upPipeline_;
     rhi::PipelineHandle toneMapPipeline_;

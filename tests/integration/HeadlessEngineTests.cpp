@@ -2194,3 +2194,88 @@ TEST(VulkanHeadless, PostProcessVolumeGradesSaturationVignetteAndAgx) {
     EXPECT_GT(agxCenter[0], 190);
     EXPECT_LT(agxCenter[0], 252);
 }
+
+TEST(VulkanHeadless, SsaoDarkensCrevicesComparedToOpenSurfaces) {
+    const auto measure = [](f32 ssaoIntensity) -> std::pair<int, int> {
+        Config config;
+        config.set("rhi.validation", "true");
+        config.set("renderer.hdr", "true");
+        config.set("renderer.tonemap", "none");
+        config.set("renderer.bloom", "false");
+        config.set("renderer.antialiasing", "none");
+        log::setLevel(log::Level::Warn);
+        TestEngine test({"window_null", "rhi_vulkan", "renderer_forward"}, config);
+        log::setLevel(log::Level::Info);
+        if (!test.ready()) {
+            return {-1, -1};
+        }
+        // Camera at (0, 3, 5) looking at the floor/wall corner crease (0, 0, 0).
+        const ecs::Entity camera = test.scene().createEntity("camera");
+        render::Camera lens;
+        test.world().emplace<render::Camera>(camera, lens);
+        auto& camT = test.world().get<scene::Transform>(camera);
+        camT.position = Vec3(0.0f, 3.0f, 5.0f);
+        camT.rotation = glm::quatLookAt(glm::normalize(Vec3(0.0f, -3.0f, -5.0f)), Vec3(0.0f, 1.0f, 0.0f));
+
+        // Flat ambient light so every unoccluded white pixel is 255 without SSAO.
+        const ecs::Entity sun = test.scene().createEntity("sun");
+        test.world().emplace<render::DirectionalLight>(
+            sun, render::DirectionalLight{.intensity = 0.0f, .ambient = Vec3(0.8f), .castShadows = false});
+
+        const ecs::Entity vol = test.scene().createEntity("ssao");
+        render::PostProcessVolume pp;
+        pp.unbound = true;
+        pp.settings.toneMapper = render::ToneMapper::None;
+        pp.settings.bloomIntensity = 0.0f;
+        pp.settings.ssaoIntensity = ssaoIntensity;
+        pp.settings.ssaoRadius = 1.2f;
+        test.world().emplace<render::PostProcessVolume>(vol, pp);
+
+        render::MaterialDesc white;
+        white.baseColor = Vec4(1.0f);
+        white.specular = 0.0f;
+        const render::MaterialHandle mat = test.renderer().createMaterial(white);
+
+        const ecs::Entity floor = test.scene().createEntity("floor");
+        test.world().emplace<render::MeshRenderer>(floor, test.renderer().createMesh(assets::makePlane(20.0f)), mat);
+        // Tall vertical wall right at z = 0 forming a 90-degree interior crease with the floor.
+        const ecs::Entity wall = test.scene().createEntity("wall");
+        auto& wallT = test.world().get<scene::Transform>(wall);
+        wallT.position = Vec3(0.0f, 2.0f, -0.5f);
+        wallT.scale = Vec3(12.0f, 4.0f, 1.0f);
+        test.world().emplace<render::MeshRenderer>(wall, test.renderer().createMesh(assets::makeCube()), mat);
+
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "phi_tests_ssao.png";
+        test.engine->tick();
+        test.renderer().requestScreenshot(path);
+        test.engine->tick();
+        const auto png = fs::readBinaryFile(path);
+        std::filesystem::remove(path);
+        const auto image = png ? assets::decodePng(*png) : Result<assets::ImageData>{};
+        if (!image || test.device().validationErrorCount() != 0) {
+            return {-2, -2};
+        }
+        const render::CameraData view = render::makeCameraData(
+            test.world().get<scene::WorldTransform>(camera).matrix, lens,
+            static_cast<f32>(image->width) / static_cast<f32>(image->height));
+        const auto brightness = [&](const Vec3& point) {
+            const Vec4 clip = view.viewProjection * Vec4(point, 1.0f);
+            const u32 x = static_cast<u32>((clip.x / clip.w * 0.5f + 0.5f) * static_cast<f32>(image->width));
+            const u32 y = static_cast<u32>((clip.y / clip.w * 0.5f + 0.5f) * static_cast<f32>(image->height));
+            return static_cast<int>(image->pixels[(y * image->width + x) * 4]);
+        };
+        // Right in the floor-wall crease (z = 0.08) vs open flat floor (z = 2.5).
+        return {brightness(Vec3(0.0f, 0.0f, 0.08f)), brightness(Vec3(0.0f, 0.0f, 2.5f))};
+    };
+
+    const auto [creaseOff, openOff] = measure(0.0f);
+    if (creaseOff == -1) {
+        GTEST_SKIP() << "Vulkan is not available here";
+    }
+    ASSERT_GE(creaseOff, 0) << "capture failed or validation errors";
+    const auto [creaseOn, openOn] = measure(1.0f);
+    ASSERT_GE(creaseOn, 0) << "capture failed or validation errors";
+    EXPECT_NEAR(creaseOff, openOff, 3);       // without SSAO, crease and open floor match
+    EXPECT_LT(creaseOn + 20, openOn);         // with SSAO, crease is measurably darker than open floor
+    EXPECT_LT(creaseOn + 20, creaseOff);      // and darker than without SSAO
+}

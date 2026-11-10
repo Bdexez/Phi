@@ -18,17 +18,22 @@ Result<rhi::ShaderHandle> loadShader(rhi::IDevice& device, assets::AssetManager&
 }  // namespace
 
 Result<> PostProcess::create(rhi::IDevice& device, assets::AssetManager& assets,
-                             rhi::Format outputFormat, Settings settings) {
+                             rhi::Format outputFormat, rhi::BindGroupLayoutHandle frameLayout,
+                             Settings settings) {
     settings_ = settings;
     outputFormat_ = outputFormat;
     const auto fullscreen = loadShader(device, assets, rhi::ShaderStage::Vertex, "fullscreen.vert");
     const auto toneMap = loadShader(device, assets, rhi::ShaderStage::Fragment, "tonemap.frag");
     const auto down = loadShader(device, assets, rhi::ShaderStage::Fragment, "bloom_down.frag");
     const auto up = loadShader(device, assets, rhi::ShaderStage::Fragment, "bloom_up.frag");
+    const auto ssao = loadShader(device, assets, rhi::ShaderStage::Fragment, "ssao.frag");
+    const auto ssaoBlur = loadShader(device, assets, rhi::ShaderStage::Fragment, "ssao_blur.frag");
     const auto fxaa = loadShader(device, assets, rhi::ShaderStage::Fragment, "fxaa.frag");
-    for (const auto* shader : {&fullscreen, &toneMap, &down, &up, &fxaa}) {
+    const std::array<const Result<rhi::ShaderHandle>*, 7> loaded = {
+        &fullscreen, &toneMap, &down, &up, &ssao, &ssaoBlur, &fxaa};
+    for (const auto* shader : loaded) {
         if (!*shader) {
-            for (const auto* other : {&fullscreen, &toneMap, &down, &up, &fxaa}) {
+            for (const auto* other : loaded) {
                 if (*other) {
                     device.destroyShader(**other);
                 }
@@ -41,15 +46,29 @@ Result<> PostProcess::create(rhi::IDevice& device, assets::AssetManager& assets,
         {{0, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment}},
         "post source layout",
     });
-    toneMapLayout_ = device.createBindGroupLayout({
+    ssaoBlurLayout_ = device.createBindGroupLayout({
         {{0, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment},
          {1, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment}},
+        "ssao blur layout",
+    });
+    toneMapLayout_ = device.createBindGroupLayout({
+        {{0, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment},
+         {1, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment},
+         {2, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment}},
         "tonemap layout",
     });
+
     rhi::SamplerDesc samplerDesc;
     samplerDesc.addressMode = rhi::AddressMode::ClampToEdge;
     samplerDesc.debugName = "post sampler";
     sampler_ = device.createSampler(samplerDesc);
+
+    rhi::SamplerDesc depthSamplerDesc;
+    depthSamplerDesc.minFilter = rhi::Filter::Nearest;
+    depthSamplerDesc.magFilter = rhi::Filter::Nearest;
+    depthSamplerDesc.addressMode = rhi::AddressMode::ClampToEdge;
+    depthSamplerDesc.debugName = "post depth sampler";
+    depthSampler_ = device.createSampler(depthSamplerDesc);
 
     rhi::GraphicsPipelineDesc desc;
     desc.vertexShader = *fullscreen;
@@ -63,14 +82,27 @@ Result<> PostProcess::create(rhi::IDevice& device, assets::AssetManager& assets,
     desc.fragmentShader = *toneMap;
     desc.bindGroupLayouts = {toneMapLayout_};
     desc.colorFormats = {outputFormat};
-    desc.pushConstantSize = sizeof(Vec4) * 3;
+    desc.pushConstantSize = sizeof(Vec4) * 4;
     desc.debugName = "tonemap";
     toneMapPipeline_ = device.createGraphicsPipeline(desc);
+
     desc.pushConstantSize = sizeof(Vec4);
     desc.fragmentShader = *fxaa;
     desc.bindGroupLayouts = {sourceLayout_};
     desc.debugName = "fxaa";
     fxaaPipeline_ = device.createGraphicsPipeline(desc);
+
+    desc.fragmentShader = *ssao;
+    desc.bindGroupLayouts = {frameLayout, sourceLayout_};
+    desc.colorFormats = {rhi::Format::R8Unorm};
+    desc.debugName = "ssao";
+    ssaoPipeline_ = device.createGraphicsPipeline(desc);
+
+    desc.fragmentShader = *ssaoBlur;
+    desc.bindGroupLayouts = {ssaoBlurLayout_};
+    desc.colorFormats = {rhi::Format::R8Unorm};
+    desc.debugName = "ssao.blur";
+    ssaoBlurPipeline_ = device.createGraphicsPipeline(desc);
 
     desc.bindGroupLayouts = {sourceLayout_};
     desc.colorFormats = {kSceneFormat};
@@ -82,7 +114,7 @@ Result<> PostProcess::create(rhi::IDevice& device, assets::AssetManager& assets,
     desc.debugName = "bloom up";
     upPipeline_ = device.createGraphicsPipeline(desc);
 
-    for (const rhi::ShaderHandle shader : {*fullscreen, *toneMap, *down, *up, *fxaa}) {
+    for (const rhi::ShaderHandle shader : {*fullscreen, *toneMap, *down, *up, *ssao, *ssaoBlur, *fxaa}) {
         device.destroyShader(shader);
     }
     return {};
@@ -93,6 +125,10 @@ void PostProcess::releaseTargets(rhi::IDevice& device) {
     device.destroyBindGroup(toneMapInputs_);
     device.destroyBindGroup(toneMappedSource_);
     device.destroyTexture(toneMapped_);
+    device.destroyBindGroup(ssaoBlurInputs_);
+    device.destroyBindGroup(depthSource_);
+    device.destroyTexture(ssaoBlurred_);
+    device.destroyTexture(ssaoRaw_);
     device.destroyBindGroup(sceneSource_);
     device.destroyTexture(scene_);
     for (const BloomLevel& level : bloom_) {
@@ -100,35 +136,45 @@ void PostProcess::releaseTargets(rhi::IDevice& device) {
         device.destroyTexture(level.texture);
     }
     bloom_.clear();
+    boundDepth_ = {};
 }
 
 void PostProcess::destroy(rhi::IDevice& device) {
     releaseTargets(device);
     device.destroyPipeline(toneMapPipeline_);
     device.destroyPipeline(fxaaPipeline_);
+    device.destroyPipeline(ssaoPipeline_);
+    device.destroyPipeline(ssaoBlurPipeline_);
     device.destroyPipeline(downPipeline_);
     device.destroyPipeline(upPipeline_);
     device.destroySampler(sampler_);
+    device.destroySampler(depthSampler_);
     device.destroyBindGroupLayout(sourceLayout_);
+    device.destroyBindGroupLayout(ssaoBlurLayout_);
     device.destroyBindGroupLayout(toneMapLayout_);
     *this = PostProcess{};
 }
 
-rhi::BindGroupHandle PostProcess::sampling(rhi::IDevice& device, rhi::TextureHandle texture) const {
+rhi::BindGroupHandle PostProcess::sampling(rhi::IDevice& device, rhi::TextureHandle texture,
+                                           rhi::SamplerHandle sampler) const {
     rhi::BindGroupDesc desc;
     desc.layout = sourceLayout_;
     rhi::BindGroupEntry entry;
     entry.binding = 0;
     entry.texture = texture;
-    entry.sampler = sampler_;
+    entry.sampler = sampler;
     desc.entries.push_back(entry);
     desc.debugName = "post source";
     return device.createBindGroup(desc);
 }
 
-rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D extent, bool wantBloom) {
+rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D extent,
+                                            rhi::TextureHandle depthTarget, bool wantBloom,
+                                            bool wantSsao) {
     const bool needBloomAllocation = wantBloom && bloom_.empty();
-    if (scene_.valid() && sceneExtent_ == extent && !needBloomAllocation) {
+    const bool needSsaoAllocation =
+        wantSsao && (!ssaoRaw_.valid() || boundDepth_ != depthTarget);
+    if (scene_.valid() && sceneExtent_ == extent && !needBloomAllocation && !needSsaoAllocation) {
         return scene_;
     }
     releaseTargets(device);
@@ -141,10 +187,8 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
     desc.debugName = "hdr scene";
     scene_ = device.createTexture(desc);
     sceneExtent_ = extent;
-    sceneSource_ = sampling(device, scene_);
+    sceneSource_ = sampling(device, scene_, sampler_);
 
-    // Without bloom there is no chain: the tone map's bloom input is the
-    // scene itself, weighted 0 (a never-rendered level is not readable).
     const u32 levels = wantBloom ? kBloomLevels : 0;
     Extent2D size = extent;
     for (u32 level = 0; level < levels; ++level) {
@@ -153,7 +197,36 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
         desc.height = size.height;
         desc.debugName = "bloom level";
         const rhi::TextureHandle texture = device.createTexture(desc);
-        bloom_.push_back({texture, size, sampling(device, texture)});
+        bloom_.push_back({texture, size, sampling(device, texture, sampler_)});
+    }
+
+    if (wantSsao && depthTarget.valid()) {
+        ssaoExtent_ = {std::max(extent.width / 2, 1u), std::max(extent.height / 2, 1u)};
+        rhi::TextureDesc aoDesc;
+        aoDesc.width = ssaoExtent_.width;
+        aoDesc.height = ssaoExtent_.height;
+        aoDesc.format = rhi::Format::R8Unorm;
+        aoDesc.usage = rhi::TextureUsage::ColorAttachment | rhi::TextureUsage::Sampled;
+        aoDesc.debugName = "ssao raw";
+        ssaoRaw_ = device.createTexture(aoDesc);
+        aoDesc.debugName = "ssao blurred";
+        ssaoBlurred_ = device.createTexture(aoDesc);
+        depthSource_ = sampling(device, depthTarget, depthSampler_);
+        boundDepth_ = depthTarget;
+
+        rhi::BindGroupDesc blurGroup;
+        blurGroup.layout = ssaoBlurLayout_;
+        rhi::BindGroupEntry rawEntry;
+        rawEntry.binding = 0;
+        rawEntry.texture = ssaoRaw_;
+        rawEntry.sampler = sampler_;
+        rhi::BindGroupEntry depthEntry;
+        depthEntry.binding = 1;
+        depthEntry.texture = depthTarget;
+        depthEntry.sampler = depthSampler_;
+        blurGroup.entries = {rawEntry, depthEntry};
+        blurGroup.debugName = "ssao blur inputs";
+        ssaoBlurInputs_ = device.createBindGroup(blurGroup);
     }
 
     if (settings_.antialiasing) {
@@ -162,7 +235,7 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
         desc.format = outputFormat_;
         desc.debugName = "tone mapped";
         toneMapped_ = device.createTexture(desc);
-        toneMappedSource_ = sampling(device, toneMapped_);
+        toneMappedSource_ = sampling(device, toneMapped_, sampler_);
     }
 
     rhi::BindGroupDesc inputs;
@@ -174,7 +247,10 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
     rhi::BindGroupEntry bloomEntry = sceneEntry;
     bloomEntry.binding = 1;
     bloomEntry.texture = bloom_.empty() ? scene_ : bloom_.front().texture;
-    inputs.entries = {sceneEntry, bloomEntry};
+    rhi::BindGroupEntry ssaoEntry = sceneEntry;
+    ssaoEntry.binding = 2;
+    ssaoEntry.texture = ssaoBlurred_.valid() ? ssaoBlurred_ : scene_;
+    inputs.entries = {sceneEntry, bloomEntry, ssaoEntry};
     inputs.debugName = "tonemap inputs";
     toneMapInputs_ = device.createBindGroup(inputs);
     return scene_;
@@ -192,7 +268,6 @@ void PostProcess::filter(rhi::ICommandList& commands, rhi::PipelineHandle pipeli
     commands.setScissor({0, 0, target.extent.width, target.extent.height});
     commands.bindPipeline(pipeline);
     commands.bindBindGroup(0, source);
-    // Mirrors the Constants block of bloom_down.frag / bloom_up.frag.
     const Vec4 sizes(1.0f / static_cast<f32>(sourceExtent.width), 1.0f / static_cast<f32>(sourceExtent.height),
                      static_cast<f32>(target.extent.width), static_cast<f32>(target.extent.height));
     commands.pushConstants(0, rhi::asBytes(sizes));
@@ -200,18 +275,58 @@ void PostProcess::filter(rhi::ICommandList& commands, rhi::PipelineHandle pipeli
     commands.endRendering();
 }
 
-void PostProcess::prepare(rhi::ICommandList& commands, const render::PostProcessSettings& active) const {
+void PostProcess::prepare(rhi::ICommandList& commands, rhi::BindGroupHandle frameBindGroup,
+                          const render::PostProcessSettings& active) const {
+    if (active.ssaoIntensity > 0.0f && ssaoRaw_.valid()) {
+        commands.beginDebugGroup("ssao");
+        // Raw half-resolution hemisphere AO pass.
+        {
+            const std::array<rhi::ColorAttachment, 1> attachments = {{
+                {ssaoRaw_, rhi::LoadOp::DontCare, rhi::StoreOp::Store, {1.0f, 1.0f, 1.0f, 1.0f}},
+            }};
+            commands.beginRendering({attachments, nullptr});
+            commands.setViewport({0.0f, 0.0f, static_cast<f32>(ssaoExtent_.width),
+                                  static_cast<f32>(ssaoExtent_.height), 0.0f, 1.0f});
+            commands.setScissor({0, 0, ssaoExtent_.width, ssaoExtent_.height});
+            commands.bindPipeline(ssaoPipeline_);
+            commands.bindBindGroup(0, frameBindGroup);
+            commands.bindBindGroup(1, depthSource_);
+            const f32 radius = std::clamp(active.ssaoRadius, 0.05f, 5.0f);
+            const Vec4 params(radius, radius * 0.04f, 1.0f / static_cast<f32>(sceneExtent_.width),
+                              1.0f / static_cast<f32>(sceneExtent_.height));
+            commands.pushConstants(0, rhi::asBytes(params));
+            commands.draw(3);
+            commands.endRendering();
+        }
+        // Depth-aware bilateral blur pass.
+        {
+            const std::array<rhi::ColorAttachment, 1> attachments = {{
+                {ssaoBlurred_, rhi::LoadOp::DontCare, rhi::StoreOp::Store, {1.0f, 1.0f, 1.0f, 1.0f}},
+            }};
+            commands.beginRendering({attachments, nullptr});
+            commands.setViewport({0.0f, 0.0f, static_cast<f32>(ssaoExtent_.width),
+                                  static_cast<f32>(ssaoExtent_.height), 0.0f, 1.0f});
+            commands.setScissor({0, 0, ssaoExtent_.width, ssaoExtent_.height});
+            commands.bindPipeline(ssaoBlurPipeline_);
+            commands.bindBindGroup(0, ssaoBlurInputs_);
+            const Vec4 texel(1.0f / static_cast<f32>(ssaoExtent_.width),
+                             1.0f / static_cast<f32>(ssaoExtent_.height), 0.0f, 0.0f);
+            commands.pushConstants(0, rhi::asBytes(texel));
+            commands.draw(3);
+            commands.endRendering();
+        }
+        commands.endDebugGroup();
+    }
+
     if (active.bloomIntensity <= 0.0f || bloom_.empty()) {
         return;
     }
     commands.beginDebugGroup("bloom");
-    // Down the chain, from the scene...
     filter(commands, downPipeline_, sceneSource_, sceneExtent_, bloom_[0], rhi::LoadOp::DontCare);
     for (usize level = 1; level < bloom_.size(); ++level) {
         filter(commands, downPipeline_, bloom_[level - 1].source, bloom_[level - 1].extent, bloom_[level],
                rhi::LoadOp::DontCare);
     }
-    // ...then back up, each level blurred onto the next larger one.
     for (usize level = bloom_.size() - 1; level > 0; --level) {
         filter(commands, upPipeline_, bloom_[level].source, bloom_[level].extent, bloom_[level - 1],
                rhi::LoadOp::Load);
@@ -261,6 +376,7 @@ void PostProcess::toneMap(rhi::ICommandList& commands, rhi::TextureHandle output
         Vec4 settings;
         Vec4 grading;
         Vec4 filterCA;
+        Vec4 postExtra;
     };
     const TonemapPush push{
         Vec4(std::max(active.exposure, 0.0f), static_cast<f32>(static_cast<u8>(active.toneMapper)),
@@ -269,6 +385,7 @@ void PostProcess::toneMap(rhi::ICommandList& commands, rhi::TextureHandle output
         Vec4(std::clamp(active.saturation, 0.0f, 3.0f), std::clamp(active.contrast, 0.0f, 3.0f),
              std::clamp(active.temperature, -1.0f, 1.0f), std::clamp(active.tint, -1.0f, 1.0f)),
         Vec4(active.colorFilter, std::clamp(active.chromaticAberration, 0.0f, 0.1f)),
+        Vec4(ssaoBlurred_.valid() ? std::clamp(active.ssaoIntensity, 0.0f, 1.0f) : 0.0f, 0.0f, 0.0f, 0.0f),
     };
     commands.pushConstants(0, rhi::asBytes(push));
     commands.draw(3);

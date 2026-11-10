@@ -140,6 +140,8 @@ void addComponentSerializers(scene::ComponentSerializers& serializers) {
             out["temperature"] = formatField(vol.settings.temperature);
             out["tint"] = formatField(vol.settings.tint);
             out["color_filter"] = formatField(vol.settings.colorFilter);
+            out["ssao_intensity"] = formatField(vol.settings.ssaoIntensity);
+            out["ssao_radius"] = formatField(vol.settings.ssaoRadius);
             out["extents"] = formatField(vol.extents);
             out["blend_radius"] = formatField(vol.blendRadius);
             out["blend_weight"] = formatField(vol.blendWeight);
@@ -160,6 +162,8 @@ void addComponentSerializers(scene::ComponentSerializers& serializers) {
                 [&] { return parseField(in, "temperature", vol.settings.temperature); },
                 [&] { return parseField(in, "tint", vol.settings.tint); },
                 [&] { return parseField(in, "color_filter", vol.settings.colorFilter); },
+                [&] { return parseField(in, "ssao_intensity", vol.settings.ssaoIntensity); },
+                [&] { return parseField(in, "ssao_radius", vol.settings.ssaoRadius); },
                 [&] { return parseField(in, "extents", vol.extents); },
                 [&] { return parseField(in, "blend_radius", vol.blendRadius); },
                 [&] { return parseField(in, "blend_weight", vol.blendWeight); },

@@ -152,8 +152,14 @@ Result<> ForwardRenderer::initialize() {
             config.getBool("renderer.bloom", true)
                 ? static_cast<f32>(std::clamp(config.getFloat("renderer.bloom_intensity", 0.04), 0.0, 1.0))
                 : 0.0f;
+        settings.defaults.ssaoIntensity =
+            config.getBool("renderer.ssao", false)
+                ? static_cast<f32>(std::clamp(config.getFloat("renderer.ssao_intensity", 0.5), 0.0, 1.0))
+                : 0.0f;
+        settings.defaults.ssaoRadius =
+            static_cast<f32>(std::clamp(config.getFloat("renderer.ssao_radius", 0.5), 0.05, 5.0));
         if (const auto created = postProcess_.create(
-                device_, engine_.services().get<assets::AssetManager>(), colorFormat_, settings);
+                device_, engine_.services().get<assets::AssetManager>(), colorFormat_, frameLayout_, settings);
             !created) {
             return created;
         }
@@ -415,7 +421,7 @@ Result<> ForwardRenderer::reloadShaders() {
     if (hdr_) {
         const PostProcess::Settings settings = postProcess_.settings();
         postProcess_.destroy(device_);  // its targets are recreated next frame
-        if (auto created = postProcess_.create(device_, assets, colorFormat_, settings); !created) {
+        if (auto created = postProcess_.create(device_, assets, colorFormat_, frameLayout_, settings); !created) {
             return fail("post-processing shaders failed to reload: {}", created.error().message);
         }
     }
@@ -471,7 +477,7 @@ void ForwardRenderer::ensureDepthTarget(Extent2D extent) {
     desc.width = extent.width;
     desc.height = extent.height;
     desc.format = depthFormat_;
-    desc.usage = rhi::TextureUsage::DepthStencilAttachment;
+    desc.usage = rhi::TextureUsage::DepthStencilAttachment | rhi::TextureUsage::Sampled;
     desc.debugName = "depth target";
     depthTarget_ = device_.createTexture(desc);
     depthExtent_ = extent;
@@ -723,7 +729,7 @@ void ForwardRenderer::renderScene(rhi::ICommandList& commands, rhi::TextureHandl
          {clearColor_.r, clearColor_.g, clearColor_.b, clearColor_.a}},
     }};
     const rhi::DepthAttachment depthAttachment{depthTarget_, rhi::LoadOp::Clear,
-                                               rhi::StoreOp::DontCare, 1.0f};
+                                               rhi::StoreOp::Store, 1.0f};
 
     commands.beginDebugGroup("scene");  // around the pass: timings include clears
     commands.beginRendering({colorAttachments, &depthAttachment});
@@ -806,9 +812,11 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
                 activeWorld != nullptr
                     ? render::blendPostProcessVolumes(*activeWorld, camera.position, postProcess_.settings().defaults)
                     : postProcess_.settings().defaults;
-            renderScene(commands, postProcess_.sceneTarget(device_, extent_, postSettings.bloomIntensity > 0.0f),
-                        extent_, activeWorld, camera, time);
-            postProcess_.prepare(commands, postSettings);
+            const rhi::TextureHandle hdrTarget = postProcess_.sceneTarget(
+                device_, extent_, depthTarget_, postSettings.bloomIntensity > 0.0f,
+                postSettings.ssaoIntensity > 0.0f);
+            renderScene(commands, hdrTarget, extent_, activeWorld, camera, time);
+            postProcess_.prepare(commands, frameBindGroups_[device_.frameSlot()], postSettings);
             postProcess_.apply(commands, target, extent_, postSettings);
             if (extraCapture) {
                 postProcess_.apply(commands, captureTarget_, extent_, postSettings);
