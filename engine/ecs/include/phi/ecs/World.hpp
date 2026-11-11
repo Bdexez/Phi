@@ -37,6 +37,7 @@ class View;
 class World {
 public:
     World() = default;
+    ~World();
     World(const World&) = delete;
     World& operator=(const World&) = delete;
 
@@ -172,6 +173,57 @@ public:
         return Entity{index, generations_[index]};
     }
 
+    // --- World Subsystems (UE5 UWorldSubsystem-inspired singletons) ----------
+
+    /// Attaches (or replaces) a per-world singleton subsystem keyed by typeId<T>().
+    template <class T, class... Args>
+    T& emplaceSubsystem(Args&&... args) {
+        using Stored = std::remove_cvref_t<T>;
+        const TypeId id = typeId<Stored>();
+        auto instance = std::make_shared<Stored>(std::forward<Args>(args)...);
+        Stored& ref = *instance;
+        setSubsystem(id, std::move(instance));
+        return ref;
+    }
+
+    template <class T>
+    [[nodiscard]] T& subsystem() {
+        T* ptr = trySubsystem<T>();
+        PHI_ASSERT(ptr != nullptr, "world does not have this subsystem");
+        return *ptr;
+    }
+
+    template <class T>
+    [[nodiscard]] const T& subsystem() const {
+        const T* ptr = trySubsystem<T>();
+        PHI_ASSERT(ptr != nullptr, "world does not have this subsystem");
+        return *ptr;
+    }
+
+    template <class T>
+    [[nodiscard]] T* trySubsystem() {
+        return const_cast<T*>(std::as_const(*this).trySubsystem<T>());
+    }
+
+    template <class T>
+    [[nodiscard]] const T* trySubsystem() const {
+        using Stored = std::remove_cvref_t<T>;
+        return static_cast<const Stored*>(findSubsystem(typeId<Stored>()));
+    }
+
+    template <class T>
+    [[nodiscard]] bool hasSubsystem() const {
+        return findSubsystem(typeId<std::remove_cvref_t<T>>()) != nullptr;
+    }
+
+    template <class T>
+    void removeSubsystem() {
+        removeSubsystemById(typeId<std::remove_cvref_t<T>>());
+    }
+
+    /// Destroys every world subsystem in reverse registration order.
+    void clearSubsystems();
+
 private:
     enum class HookKind : u8 { Add, Remove };
     struct Hook {
@@ -184,6 +236,9 @@ private:
     HookId addHook(TypeId type, HookKind kind, ComponentHook hook);
     void notify(TypeId type, HookKind kind, Entity entity);
     [[nodiscard]] bool hasHook(TypeId type, HookKind kind) const;
+    void setSubsystem(TypeId type, std::shared_ptr<void> instance);
+    [[nodiscard]] const void* findSubsystem(TypeId type) const;
+    void removeSubsystemById(TypeId type);
 
     template <class T>
     [[nodiscard]] const ComponentPool<std::remove_cvref_t<T>>* findPool() const {
@@ -223,6 +278,7 @@ private:
     std::vector<Hook> hooks_;
     HookId nextHookId_ = 1;
     std::vector<u32> dying_;  ///< Entities whose destroy() is running hooks.
+    std::vector<std::pair<TypeId, std::shared_ptr<void>>> subsystems_;
 };
 
 /// Result of World::view<...>(). Cheap to create; holds direct references to

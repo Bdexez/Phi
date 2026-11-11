@@ -373,3 +373,40 @@ TEST(World, CloneCopiesWhatCanBeCopied) {
     EXPECT_FALSE(world.alive(world.clone(source)));
     EXPECT_EQ(world.entityCount(), 1u);
 }
+
+TEST(World, SubsystemsLivePerWorldAndDestroyInReverseOrder) {
+    std::vector<std::string> destroyed;
+    struct First {
+        std::vector<std::string>* log;
+        int score = 0;
+        ~First() { log->push_back("first"); }
+    };
+    struct Second {
+        std::vector<std::string>* log;
+        std::string name;
+        ~Second() { log->push_back("second"); }
+    };
+
+    {
+        World world;
+        EXPECT_FALSE(world.hasSubsystem<First>());
+        EXPECT_EQ(world.trySubsystem<First>(), nullptr);
+
+        First& f = world.emplaceSubsystem<First>(&destroyed, 42);
+        Second& s = world.emplaceSubsystem<Second>(&destroyed, "nav");
+        EXPECT_TRUE(world.hasSubsystem<First>());
+        EXPECT_EQ(world.subsystem<First>().score, 42);
+        EXPECT_EQ(std::as_const(world).subsystem<Second>().name, "nav");
+
+        f.score = 100;
+        EXPECT_EQ(world.subsystem<First>().score, 100);
+        (void)s;
+
+        // Clearing entities does not remove world subsystems.
+        const Entity e = world.create();
+        world.emplace<Position>(e, 1.0f, 2.0f);
+        world.clear();
+        EXPECT_TRUE(world.hasSubsystem<First>());
+    }
+    EXPECT_EQ(destroyed, (std::vector<std::string>{"second", "first"}));
+}

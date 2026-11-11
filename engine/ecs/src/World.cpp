@@ -6,6 +6,10 @@
 
 namespace phi::ecs {
 
+World::~World() {
+    clearSubsystems();
+}
+
 Entity World::create() {
     u32 index;
     if (!freeSlots_.empty()) {
@@ -138,6 +142,35 @@ void World::notify(TypeId type, HookKind kind, Entity entity) {
     }
     for (const auto& hook : matching) {
         (*hook)(*this, entity);
+    }
+}
+
+void World::setSubsystem(TypeId type, std::shared_ptr<void> instance) {
+    for (auto& [id, existing] : subsystems_) {
+        if (id == type) {
+            existing = std::move(instance);
+            return;
+        }
+    }
+    subsystems_.emplace_back(type, std::move(instance));
+}
+
+const void* World::findSubsystem(TypeId type) const {
+    for (const auto& [id, existing] : subsystems_) {
+        if (id == type) {
+            return existing.get();
+        }
+    }
+    return nullptr;
+}
+
+void World::removeSubsystemById(TypeId type) {
+    std::erase_if(subsystems_, [type](const auto& entry) { return entry.first == type; });
+}
+
+void World::clearSubsystems() {
+    while (!subsystems_.empty()) {
+        subsystems_.pop_back();  // reverse registration order
     }
 }
 
