@@ -1,3 +1,4 @@
+#include <phi/ui/Inspector.hpp>
 #include <phi/ui/Ui.hpp>
 
 #include <gtest/gtest.h>
@@ -98,4 +99,51 @@ TEST(Ui, PanelsDrawTheirBackgroundUnderTheirWidgets) {
     EXPECT_EQ(background[0].position, Vec3(10.0f, 10.0f, 0.0f));
     EXPECT_EQ(background[2].position, Vec3(210.0f, 10.0f + 20.0f + 6.0f + 3.0f * 26.0f, 0.0f));
     EXPECT_FALSE(panel.draw.overlayVertices().empty());  // text
+}
+
+TEST(Ui, InspectorEditsReflectedPropertiesAndCyclesEnums) {
+    enum class Mode : u8 { Fast, Quality };
+    struct Target {
+        bool enabled = false;
+        f32 exposure = 1.0f;
+        Mode mode = Mode::Fast;
+    };
+
+    reflect::TypeRegistry registry;
+    registry.registerType<Target>("Target")
+        .property("enabled", &Target::enabled)
+        .property("exposure", &Target::exposure)
+        .range(0.0, 4.0)
+        .property("mode", &Target::mode)
+        .enumValue("Fast", Mode::Fast)
+        .enumValue("Quality", Mode::Quality);
+
+    ui::Context ctx;
+    render::DebugDraw draw;
+    Target target;
+
+    const auto runFrame = [&](const ui::Input& input) {
+        draw.clear();
+        ctx.begin(input, draw);
+        ctx.panel("Details", Vec2(10.0f), 200.0f);
+        const bool dirty = ui::inspect(ctx, registry, target);
+        ctx.endPanel();
+        ctx.end();
+        return dirty;
+    };
+
+    // Row 0 (y 36-56): checkbox "enabled"
+    EXPECT_FALSE(runFrame(at(30, 46, true, true)));
+    EXPECT_TRUE(runFrame(at(30, 46, false, false, true)));
+    EXPECT_TRUE(target.enabled);
+
+    // Row 1 (y 62-82): slider "exposure" in [0, 4]; halfway across x 16-204 -> 2.0
+    EXPECT_TRUE(runFrame(at(16.0f + 188.0f * 0.5f, 72, true, true)));
+    EXPECT_NEAR(target.exposure, 2.0f, 1e-3f);
+    EXPECT_FALSE(runFrame(at(16.0f + 188.0f * 0.5f, 72, false, false, true)));
+
+    // Row 2 (y 88-108): enum cycle button "mode: Fast" -> clicks to Quality
+    EXPECT_FALSE(runFrame(at(100, 98, true, true)));
+    EXPECT_TRUE(runFrame(at(100, 98, false, false, true)));
+    EXPECT_EQ(target.mode, Mode::Quality);
 }
