@@ -44,6 +44,7 @@ add_executable(phi_tests
     render/PostProcessTests.cpp
     render/RenderGraphTests.cpp
     rhi/RhiTests.cpp
+    scene/BvhTests.cpp
     scene/SceneTests.cpp
     ui/UiTests.cpp
     robustness/MutationTests.cpp
