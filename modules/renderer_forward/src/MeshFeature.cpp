@@ -278,6 +278,7 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
     };
 
     const render::Frustum frustum(context.camera.viewProjection);
+    const auto* lods = context.world->storage<render::LodGroup>();
     const std::span<const u32> entities = renderers->entities();
     const std::span<const render::MeshRenderer> items = renderers->values();
     const usize count = entities.size();
@@ -304,9 +305,10 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
                 if (transform == nullptr) {
                     continue;
                 }
+                render::MeshHandle meshHandle = renderable.mesh;
                 const GpuMesh* mesh =
-                    renderable.mesh == lastMeshHandle ? lastMesh : renderer_->mesh(renderable.mesh);
-                lastMeshHandle = renderable.mesh;
+                    meshHandle == lastMeshHandle ? lastMesh : renderer_->mesh(meshHandle);
+                lastMeshHandle = meshHandle;
                 lastMesh = mesh;
                 if (mesh == nullptr) {
                     continue;
@@ -314,6 +316,18 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
                 const render::BoundingSphere bounds = render::transformSphere(mesh->bounds, transform->matrix);
                 if (!frustum.intersects(bounds)) {
                     continue;
+                }
+                if (lods != nullptr) {
+                    if (const render::LodGroup* lodGroup = lods->tryGet(entities[i])) {
+                        const render::MeshHandle lodHandle =
+                            render::selectLodMesh(*lodGroup, bounds, context.camera, meshHandle);
+                        if (lodHandle != meshHandle) {
+                            if (const GpuMesh* lodMesh = renderer_->mesh(lodHandle)) {
+                                meshHandle = lodHandle;
+                                mesh = lodMesh;
+                            }
+                        }
+                    }
                 }
                 const GpuMaterial& material =
                     (lastMat != nullptr && renderable.material == lastMatHandle)
@@ -327,7 +341,7 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
                     chunk.transparent.push_back({~u64{std::bit_cast<u32>(distanceSquared)}, material.bindGroup, mesh,
                                                  &material, &transform->matrix, material.desc.doubleSided});
                 } else {
-                    chunk.opaque.push_back({opaqueKey(material, renderable.mesh), mesh, &material, &transform->matrix});
+                    chunk.opaque.push_back({opaqueKey(material, meshHandle), mesh, &material, &transform->matrix});
                 }
             }
         });
@@ -354,9 +368,10 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
             if (transform == nullptr) {
                 continue;
             }
+            render::MeshHandle meshHandle = renderable.mesh;
             const GpuMesh* mesh =
-                renderable.mesh == lastMeshHandle ? lastMesh : renderer_->mesh(renderable.mesh);
-            lastMeshHandle = renderable.mesh;
+                meshHandle == lastMeshHandle ? lastMesh : renderer_->mesh(meshHandle);
+            lastMeshHandle = meshHandle;
             lastMesh = mesh;
             if (mesh == nullptr) {
                 continue;  // destroyed or never assigned
@@ -364,6 +379,18 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
             const render::BoundingSphere bounds = render::transformSphere(mesh->bounds, transform->matrix);
             if (!frustum.intersects(bounds)) {
                 continue;  // outside the view
+            }
+            if (lods != nullptr) {
+                if (const render::LodGroup* lodGroup = lods->tryGet(entities[i])) {
+                    const render::MeshHandle lodHandle =
+                        render::selectLodMesh(*lodGroup, bounds, context.camera, meshHandle);
+                    if (lodHandle != meshHandle) {
+                        if (const GpuMesh* lodMesh = renderer_->mesh(lodHandle)) {
+                            meshHandle = lodHandle;
+                            mesh = lodMesh;
+                        }
+                    }
+                }
             }
             const GpuMaterial& material =
                 (lastMat != nullptr && renderable.material == lastMatHandle)
@@ -380,7 +407,7 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
                 transparent_.push_back({~u64{std::bit_cast<u32>(distanceSquared)}, material.bindGroup, mesh,
                                         &material, &transform->matrix, material.desc.doubleSided});
             } else {
-                addOpaque(opaqueKey(material, renderable.mesh), mesh, material, &transform->matrix);
+                addOpaque(opaqueKey(material, meshHandle), mesh, material, &transform->matrix);
             }
         }
     }
@@ -527,7 +554,20 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
 
         const auto* renderers = context.world->storage<render::MeshRenderer>();
         const auto* transforms = context.world->storage<scene::WorldTransform>();
+        const auto* lods = context.world->storage<render::LodGroup>();
         if (renderers != nullptr && transforms != nullptr && renderers->size() > 0) {
+            const auto shadowMeshHandleOf = [&](u32 entityIndex, render::MeshHandle fallback) {
+                if (lods != nullptr) {
+                    if (const render::LodGroup* group = lods->tryGet(entityIndex)) {
+                        if (group->shadowLod >= 0 &&
+                            static_cast<usize>(group->shadowLod) < group->levels.size() &&
+                            group->levels[static_cast<usize>(group->shadowLod)].mesh.valid()) {
+                            return group->levels[static_cast<usize>(group->shadowLod)].mesh;
+                        }
+                    }
+                }
+                return fallback;
+            };
             const std::span<const u32> entities = renderers->entities();
             const std::span<const render::MeshRenderer> items = renderers->values();
             const usize count = entities.size();
@@ -583,9 +623,10 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
                             shadowGather_[i].mesh = nullptr;
                             continue;
                         }
+                        const render::MeshHandle shadowMesh = shadowMeshHandleOf(entities[i], renderable.mesh);
                         const GpuMesh* mesh =
-                            renderable.mesh == lastMeshHandle ? lastMesh : renderer_->mesh(renderable.mesh);
-                        lastMeshHandle = renderable.mesh;
+                            shadowMesh == lastMeshHandle ? lastMesh : renderer_->mesh(shadowMesh);
+                        lastMeshHandle = shadowMesh;
                         lastMesh = mesh;
                         if (mesh == nullptr) {
                             shadowGather_[i].mesh = nullptr;
@@ -601,7 +642,7 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
                             shadowGather_[i].mesh = nullptr;
                             continue;
                         }
-                        shadowGather_[i] = {shadowKey(material, renderable.mesh), mesh, &material,
+                        shadowGather_[i] = {shadowKey(material, shadowMesh), mesh, &material,
                                             &transform->matrix,
                                             render::transformSphere(mesh->bounds, transform->matrix)};
                     }
@@ -627,9 +668,10 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
                     if (transform == nullptr) {
                         continue;
                     }
+                    const render::MeshHandle shadowMesh = shadowMeshHandleOf(entities[i], renderable.mesh);
                     const GpuMesh* mesh =
-                        renderable.mesh == lastMeshHandle ? lastMesh : renderer_->mesh(renderable.mesh);
-                    lastMeshHandle = renderable.mesh;
+                        shadowMesh == lastMeshHandle ? lastMesh : renderer_->mesh(shadowMesh);
+                    lastMeshHandle = shadowMesh;
                     lastMesh = mesh;
                     if (mesh == nullptr) {
                         continue;
@@ -643,7 +685,7 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
                     if (material.desc.alphaMode == render::AlphaMode::Blend) {
                         continue;
                     }
-                    addShadow(shadowKey(material, renderable.mesh), mesh, material, &transform->matrix,
+                    addShadow(shadowKey(material, shadowMesh), mesh, material, &transform->matrix,
                               render::transformSphere(mesh->bounds, transform->matrix));
                 }
             }

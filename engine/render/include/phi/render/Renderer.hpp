@@ -28,6 +28,34 @@ struct CameraData {
 [[nodiscard]] CameraData makeCameraData(const Mat4& cameraWorld, const Camera& camera,
                                         f32 aspectRatio);
 
+/// Apparent vertical screen fraction of a bounding sphere (UE5 ComputeBoundsScreenSize).
+[[nodiscard]] inline f32 projectedScreenSize(const BoundingSphere& bounds, const CameraData& camera) {
+    const f32 dist = std::max(glm::length(bounds.center - camera.position), 1e-4f);
+    const f32 projY = std::abs(camera.projection[1][1]);
+    return (bounds.radius * projY) / dist;
+}
+
+/// Picks the finest valid LOD mesh in `group` matching the projected screen size,
+/// falling back to the coarsest valid level (or `fallback` if `group` has no valid mesh).
+[[nodiscard]] inline MeshHandle selectLodMesh(const LodGroup& group, const BoundingSphere& bounds,
+                                              const CameraData& camera, MeshHandle fallback) {
+    if (group.levels.empty()) {
+        return fallback;
+    }
+    const f32 screenSize = projectedScreenSize(bounds, camera) * std::max(group.lodBias, 0.0f);
+    MeshHandle chosen = fallback;
+    for (const LodLevel& level : group.levels) {
+        if (!level.mesh.valid()) {
+            continue;
+        }
+        chosen = level.mesh;
+        if (screenSize >= level.minScreenSize) {
+            return chosen;
+        }
+    }
+    return chosen;
+}
+
 /// Per-frame constants bound as set 0, binding 0 for every render feature
 /// (std140 compatible: only vec4 / mat4 members, and arrays of vec4).
 /// Mirrored by engine/render/shaders/phi/frame_uniforms.glsl.

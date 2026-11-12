@@ -3,6 +3,8 @@
 #include <phi/core/Handle.hpp>
 #include <phi/core/Math.hpp>
 
+#include <vector>
+
 namespace phi::render {
 
 // Handles to resources owned by the renderer service.
@@ -29,6 +31,25 @@ struct MeshRenderer {
     MeshHandle mesh;
     MaterialHandle material;
     bool visible = true;
+};
+
+/// One detail level inside a LodGroup (UE5 StaticMesh LOD screen size).
+struct LodLevel {
+    MeshHandle mesh;
+    /// Minimum projected screen height fraction in [0, 1+] to select this level.
+    f32 minScreenSize = 0.0f;
+};
+
+/// Multi-LOD mesh list attached alongside MeshRenderer. Levels are ordered
+/// finest-to-coarsest (descending `minScreenSize`). When present, the renderer
+/// selects the finest valid level whose `minScreenSize <= screenSize * lodBias`,
+/// falling back to the coarsest valid level at great distance.
+struct LodGroup {
+    std::vector<LodLevel> levels;
+    /// Multiplies computed screen size (> 1 prefers higher detail, < 1 lower).
+    f32 lodBias = 1.0f;
+    /// Optional explicit LOD index used for shadow passes (-1 uses MeshRenderer::mesh).
+    i32 shadowLod = -1;
 };
 
 /// Omnidirectional light at the entity's WorldTransform position. It fades

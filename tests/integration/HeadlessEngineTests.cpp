@@ -428,6 +428,41 @@ TEST(HeadlessEngine, MeshesOutsideTheViewAreNotDrawn) {
     EXPECT_EQ(test.device().lastFrameStats().instances, 2u);
 }
 
+TEST(HeadlessEngine, LodGroupSwitchesMeshByScreenSize) {
+    Config config;
+    config.set("renderer.hdr", "false");
+    config.set("renderer.shadows", "false");
+    TestEngine test(kNullStack, config);
+    ASSERT_TRUE(test.ready()) << test.loadError << test.initError;
+    test.populate(0);  // camera at z = 6 looking down -Z
+
+    const assets::MeshData highPoly = assets::makeSphere(0.5f, 32, 16);
+    const assets::MeshData lowPoly = assets::makeCube(1.0f);
+    const render::MeshHandle lod0 = test.renderer().createMesh(highPoly);
+    const render::MeshHandle lod1 = test.renderer().createMesh(lowPoly);
+    const render::MaterialHandle mat = test.renderer().createMaterial({});
+
+    const ecs::Entity entity = test.scene().createEntity("prop");
+    test.world().emplace<render::MeshRenderer>(entity, lod0, mat);
+    test.world().emplace<render::LodGroup>(
+        entity, render::LodGroup{.levels = {{lod0, 0.15f}, {lod1, 0.0f}}, .lodBias = 1.0f});
+
+    // Close to camera (z = 2, dist = 4): high screen coverage -> LOD0 (sphere).
+    test.world().get<scene::Transform>(entity).position = Vec3(0.0f, 0.0f, 2.0f);
+    test.engine->tick();
+    EXPECT_EQ(test.device().lastFrameStats().triangles, highPoly.triangleCount());
+
+    // Far from camera (z = -60, dist = 66): tiny screen coverage -> LOD1 (cube).
+    test.world().get<scene::Transform>(entity).position = Vec3(0.0f, 0.0f, -60.0f);
+    test.engine->tick();
+    EXPECT_EQ(test.device().lastFrameStats().triangles, lowPoly.triangleCount());
+
+    // Increasing lodBias pulls LOD0 back in at the same distance.
+    test.world().get<render::LodGroup>(entity).lodBias = 20.0f;
+    test.engine->tick();
+    EXPECT_EQ(test.device().lastFrameStats().triangles, highPoly.triangleCount());
+}
+
 TEST(HeadlessEngine, OpaqueMeshesCastShadowsFromTheSun) {
     Config config;
     config.set("renderer.shadows", "true");
