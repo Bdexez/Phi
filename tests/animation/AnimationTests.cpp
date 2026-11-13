@@ -154,3 +154,65 @@ TEST(Animation, PlayersRoundTripThroughSceneFilesByClipName) {
     EXPECT_EQ(clips.find("door/open"), other);
     EXPECT_EQ(clips.nameOf(door.swing.get()), "");
 }
+
+TEST(Animation, CrossfadeBlendsPosesAndStateMachineFiresNotifies) {
+    Door door;
+    // Second clip holding the door high at y = 4.0 and rotated 0.
+    auto highClip = std::make_shared<assets::ModelAnimation>();
+    highClip->name = "high";
+    highClip->duration = 1.0f;
+    assets::AnimationChannel holdHigh;
+    holdHigh.node = 1;
+    holdHigh.property = assets::AnimatedProperty::Translation;
+    holdHigh.times = {0.0f, 1.0f};
+    holdHigh.values = {Vec4(1, 4, 0, 0), Vec4(1, 4, 0, 0)};
+    highClip->channels = {holdHigh};
+
+    // Low clip holding y = 0.0.
+    auto lowClip = std::make_shared<assets::ModelAnimation>();
+    lowClip->name = "low";
+    lowClip->duration = 1.0f;
+    assets::AnimationChannel holdLow;
+    holdLow.node = 1;
+    holdLow.property = assets::AnimatedProperty::Translation;
+    holdLow.times = {0.0f, 1.0f};
+    holdLow.values = {Vec4(1, 0, 0, 0), Vec4(1, 0, 0, 0)};
+    lowClip->channels = {holdLow};
+
+    scene::Scene level("level");
+    ecs::World& world = level.world();
+    const ecs::Entity root = render::instantiateModel(level, door.model, render::ModelResources{}, "Door");
+    const ecs::Entity panel = doorOf(world, root);
+
+    AnimationStateMachine sm;
+    sm.addState("Low", lowClip, true, 1.0f);
+    sm.addState("High", highClip, true, 1.0f, {{0.4f, "ReachedTop"}});
+    sm.addTransition(
+        "Low", "High", 0.5f,
+        [](const AnimParameters& p) { return p.getFloat("speed") > 0.5f || p.hasTrigger("jump"); }, "jump");
+    sm.addTransition("High", "Low", 0.5f, [](const AnimParameters& p) { return p.getFloat("speed") <= 0.1f; });
+    world.emplace<AnimationStateMachine>(root, std::move(sm));
+
+    // Starts in Low (y = 0).
+    updateAnimations(world, 0.0f);
+    EXPECT_EQ(world.get<AnimationStateMachine>(root).currentState, "Low");
+    EXPECT_NEAR(world.get<scene::Transform>(panel).position.y, 0.0f, 1e-5f);
+
+    // Trigger transition into High with 0.5 s crossfade -> at 0.25 s, y is halfway (2.0).
+    world.get<AnimationStateMachine>(root).parameters.setFloat("speed", 1.0f);
+    std::vector<AnimNotifyEvent> events;
+    updateAnimations(world, 0.25f, &events);
+    EXPECT_EQ(world.get<AnimationStateMachine>(root).currentState, "High");
+    EXPECT_TRUE(world.get<AnimationPlayer>(root).isBlending());
+    EXPECT_NEAR(world.get<scene::Transform>(panel).position.y, 2.0f, 1e-4f);
+    EXPECT_TRUE(events.empty());  // notify is at 0.4 s
+
+    // Advance another 0.25 s -> blend completes (y = 4.0) and "ReachedTop" notify fires at 0.4 s!
+    updateAnimations(world, 0.25f, &events);
+    EXPECT_FALSE(world.get<AnimationPlayer>(root).isBlending());
+    EXPECT_NEAR(world.get<scene::Transform>(panel).position.y, 4.0f, 1e-4f);
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(events[0].entity, root);
+    EXPECT_EQ(events[0].name, "ReachedTop");
+    EXPECT_FLOAT_EQ(events[0].time, 0.4f);
+}
