@@ -21,6 +21,7 @@ add_executable(phi_tests
     core/EventBusTests.cpp
     core/FileSystemTests.cpp
     core/FileWatcherTests.cpp
+    core/GameplayTagTests.cpp
     core/HandleTests.cpp
     core/JobSystemTests.cpp
     core/LogTests.cpp
