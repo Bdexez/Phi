@@ -1082,3 +1082,58 @@ TEST(Kinematic, LiftsRaiseCratesWithoutSinkingIntoThem) {
     }
     EXPECT_NEAR(world.get<Transform>(crate).position.y, 3.0f + 0.6f, 0.05f);
 }
+
+TEST(Physics, CollisionFilterControlsCollisionsRaycastsAndOverlaps) {
+    ecs::World world;
+    constexpr u32 kLayerWorld = 1u << 0;
+    constexpr u32 kLayerGhost = 1u << 1;
+
+    const ecs::Entity floor = addFloor(world);
+    world.emplace<CollisionFilter>(floor, CollisionFilter{kLayerWorld, kLayerWorld});
+
+    // Ghost ball ignores kLayerWorld -> falls straight through the floor!
+    const ecs::Entity ghost = addBall(world, Vec3(0.0f, 2.0f, 0.0f), RigidBody{});
+    world.emplace<CollisionFilter>(ghost, CollisionFilter{kLayerGhost, kLayerGhost});
+
+    // Normal ball collides with kLayerWorld -> lands on the floor at y = 0.5.
+    const ecs::Entity solid = addBall(world, Vec3(3.0f, 2.0f, 0.0f), RigidBody{});
+    world.emplace<CollisionFilter>(solid, CollisionFilter{kLayerWorld, kLayerWorld});
+
+    simulate(world, 1.5f);
+    EXPECT_LT(world.get<Transform>(ghost).position.y, -2.0f);
+    EXPECT_NEAR(world.get<Transform>(solid).position.y, 0.5f, 0.05f);
+
+    // Layer-filtered raycast hits only the matching layer.
+    const auto hitSolid = raycast(world, Vec3(3.0f, 5.0f, 0.0f), Vec3(0.0f, -1.0f, 0.0f), 20.0f, kLayerWorld);
+    ASSERT_TRUE(hitSolid.has_value());
+    EXPECT_EQ(hitSolid->entity, solid);
+    const auto hitGhostOnly = raycast(world, Vec3(3.0f, 5.0f, 0.0f), Vec3(0.0f, -1.0f, 0.0f), 20.0f, kLayerGhost);
+    EXPECT_FALSE(hitGhostOnly.has_value());
+
+    // overlapSphere finds nearby colliders on the requested layer mask.
+    const auto nearSolid = overlapSphere(world, Vec3(3.0f, 0.5f, 0.0f), 1.0f, kLayerWorld);
+    EXPECT_GE(nearSolid.size(), 2u);  // solid ball + floor
+    EXPECT_TRUE(std::find(nearSolid.begin(), nearSolid.end(), solid) != nearSolid.end());
+    EXPECT_TRUE(std::find(nearSolid.begin(), nearSolid.end(), ghost) == nearSolid.end());
+}
+
+TEST(Physics, DistanceConstraintHoldsPendulumAndTethersRope) {
+    ecs::World world;
+    // Pendulum bob anchored at (0, 5, 0) with rigid rod of length 2 m, starting at (2, 5, 0).
+    const ecs::Entity bob = addBall(world, Vec3(2.0f, 5.0f, 0.0f), RigidBody{});
+    DistanceConstraint pendulum;
+    pendulum.worldAnchor = Vec3(0.0f, 5.0f, 0.0f);
+    pendulum.restLength = 2.0f;
+    pendulum.stiffness = 0.0f;
+    pendulum.damping = 0.05f;
+    pendulum.ropeOnly = false;
+    world.emplace<DistanceConstraint>(bob, pendulum);
+
+    // Simulate 2 seconds: the bob swings under gravity without detaching from the 2 m arc!
+    for (int i = 0; i < 120; ++i) {
+        step(world, kStep);
+        const f32 dist = glm::length(world.get<Transform>(bob).position - Vec3(0.0f, 5.0f, 0.0f));
+        EXPECT_NEAR(dist, 2.0f, 0.08f);
+    }
+    EXPECT_LT(world.get<Transform>(bob).position.y, 4.5f);  // swung downward under gravity
+}

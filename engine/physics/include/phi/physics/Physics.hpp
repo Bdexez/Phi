@@ -64,6 +64,31 @@ struct BoxCollider {
     Vec3 halfExtents{0.5f};
 };
 
+/// Bitmask collision filtering (UE5 Collision Channels). Entities without a
+/// CollisionFilter default to layer 1 and collide with all layers (0xFFFFFFFF).
+struct CollisionFilter {
+    u32 layer = 1u;          ///< Layer bit(s) this entity belongs to.
+    u32 mask = 0xFFFFFFFFu;  ///< Layer bits this entity collides with.
+};
+
+[[nodiscard]] inline bool filtersMatch(const CollisionFilter& a, const CollisionFilter& b) {
+    return (a.layer & b.mask) != 0u && (b.layer & a.mask) != 0u;
+}
+
+/// Connects an entity's RigidBody to another entity (or to `worldAnchor` when
+/// `target` is invalid) with a rigid rod, rope, or damped spring (UE5 PhysicsConstraint).
+struct DistanceConstraint {
+    ecs::Entity target;       ///< Second entity, or invalid to pin to `worldAnchor`.
+    Vec3 worldAnchor{0.0f};   ///< Used when `target` is invalid.
+    f32 restLength = 1.0f;
+    /// 0 = rigid rod/rope constraint; > 0 = soft spring stiffness (N/m).
+    f32 stiffness = 0.0f;
+    /// Damping coefficient along the constraint axis.
+    f32 damping = 0.2f;
+    /// When true, acts as a flexible rope: only pulls when stretched past `restLength`.
+    bool ropeOnly = false;
+};
+
 /// Turns a static collider (box or sphere, without RigidBody) into a zone
 /// that bodies pass through, reporting when they enter and leave it:
 /// finish lines, damage zones, checkpoints.
@@ -167,7 +192,13 @@ struct RayHit {
 /// distance 0. Of colliders hit at the same distance, the one with the
 /// lowest entity index is reported.
 [[nodiscard]] std::optional<RayHit> raycast(const ecs::World& world, const Vec3& origin,
-                                            const Vec3& direction, f32 maxDistance = 1e30f);
+                                            const Vec3& direction, f32 maxDistance = 1e30f,
+                                            u32 layerMask = 0xFFFFFFFFu);
+
+/// Returns every entity whose SphereCollider or BoxCollider overlaps the sphere
+/// at `center` with `radius` and matches `layerMask`, sorted by entity index.
+[[nodiscard]] std::vector<ecs::Entity> overlapSphere(const ecs::World& world, const Vec3& center,
+                                                     f32 radius, u32 layerMask = 0xFFFFFFFFu);
 
 struct MoveSettings {
     /// Steepest slope walked on, in radians; steeper ones act as walls.

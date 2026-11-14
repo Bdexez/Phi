@@ -17,12 +17,22 @@ namespace {
 using scene::Transform;
 using namespace detail;
 
+CollisionFilter filterOf(const ecs::ComponentPool<CollisionFilter>* pool, u32 entityIndex) {
+    if (pool != nullptr) {
+        if (const CollisionFilter* f = pool->tryGet(entityIndex)) {
+            return *f;
+        }
+    }
+    return CollisionFilter{};
+}
+
 struct Sphere {
     ecs::Entity entity;
     Vec3 center;
     f32 radius;
     RigidBody* body;  ///< Null for static spheres.
     Transform* transform;  ///< Stable during a step: nothing is added to the world.
+    CollisionFilter filter;
 };
 
 /// One side of a contact: its body (null for static colliders) and the arm
@@ -134,11 +144,13 @@ void step(ecs::World& world, f32 dt, const Settings& settings, std::vector<Conta
     // Gather: dynamic and static spheres, static boxes.
     auto* rigidBodies = world.storage<RigidBody>();
     const auto* kinematics = world.storage<Kinematic>();
+    const auto* filters = world.storage<CollisionFilter>();
     std::vector<Sphere> spheres;
     world.view<Transform, const SphereCollider>().exclude<Trigger>().each(
         [&](ecs::Entity entity, Transform& transform, const SphereCollider& collider) {
             spheres.push_back({entity, transform.position, collider.radius * largestScale(transform),
-                               rigidBodies != nullptr ? rigidBodies->tryGet(entity.index) : nullptr, &transform});
+                               rigidBodies != nullptr ? rigidBodies->tryGet(entity.index) : nullptr, &transform,
+                               filterOf(filters, entity.index)});
         });
     std::vector<Box> boxes;
     // Kinematic colliders: their velocity is how they moved since last step.
@@ -314,6 +326,9 @@ void step(ecs::World& world, f32 dt, const Settings& settings, std::vector<Conta
                 f32 nearest = length;
                 for (const u32 boxIndex : candidates) {
                     const Box& box = boxes[boxIndex];
+                    if (!filtersMatch(sphere.filter, filterOf(filters, box.entity.index))) {
+                        continue;
+                    }
                     // The box grown by the radius is a little larger than the
                     // swept sphere's true reach at edges and corners, hence the
                     // check of an actual contact where the path enters it. Paths
@@ -333,6 +348,9 @@ void step(ecs::World& world, f32 dt, const Settings& settings, std::vector<Conta
 
             for (const u32 boxIndex : candidates) {
                 const Box& box = boxes[boxIndex];
+                if (!filtersMatch(sphere.filter, filterOf(filters, box.entity.index))) {
+                    continue;
+                }
                 const auto contact = sphereBoxContact(box, sphere.center, sphere.radius);
                 if (!contact) {
                     continue;
@@ -367,6 +385,9 @@ void step(ecs::World& world, f32 dt, const Settings& settings, std::vector<Conta
             const bool aMoves = a.body != nullptr && !a.body->asleep;
             const bool bMoves = b.body != nullptr && !b.body->asleep;
             if (!aMoves && !bMoves) {
+                continue;
+            }
+            if (!filtersMatch(a.filter, b.filter)) {
                 continue;
             }
             const Vec3 offset = b.center - a.center;
@@ -506,10 +527,78 @@ void step(ecs::World& world, f32 dt, const Settings& settings, std::vector<Conta
             transform.rotation = glm::normalize(glm::angleAxis(rate * dt, spin / rate) * transform.rotation);
         }
     }
+
+    // Distance constraints (rods, ropes, and damped springs).
+    if (const auto* constraintPool = world.storage<DistanceConstraint>();
+        constraintPool != nullptr && constraintPool->size() > 0 && dt > 0.0f) {
+        world.view<Transform, RigidBody, const DistanceConstraint>().each(
+            [&](ecs::Entity entityA, Transform& transformA, RigidBody& bodyA, const DistanceConstraint& c) {
+                if (!std::isfinite(c.restLength) || c.restLength < 0.0f || bodyA.mass <= 0.0f) {
+                    return;
+                }
+                const bool hasTarget = c.target.valid() && world.alive(c.target) && c.target != entityA;
+                Transform* transformB = hasTarget ? world.tryGet<Transform>(c.target) : nullptr;
+                RigidBody* bodyB = (transformB != nullptr) ? world.tryGet<RigidBody>(c.target) : nullptr;
+                if (hasTarget && transformB == nullptr) {
+                    return;
+                }
+                const Vec3 posB = transformB != nullptr ? transformB->position : c.worldAnchor;
+                const Vec3 delta = posB - transformA.position;
+                const f32 dist = glm::length(delta);
+                if (dist <= 1e-6f) {
+                    return;
+                }
+                const f32 error = dist - c.restLength;
+                if (c.ropeOnly && error <= 0.0f) {
+                    return;
+                }
+                const Vec3 dir = delta / dist;
+                const f32 invMassA = 1.0f / bodyA.mass;
+                const f32 invMassB = (bodyB != nullptr && bodyB->mass > 0.0f) ? (1.0f / bodyB->mass) : 0.0f;
+                const f32 invMassSum = invMassA + invMassB;
+                if (invMassSum <= 0.0f) {
+                    return;
+                }
+                if (std::abs(error) > 1e-4f) {
+                    wake(bodyA);
+                    if (bodyB != nullptr) {
+                        wake(*bodyB);
+                    }
+                }
+                const Vec3 velB = bodyB != nullptr ? bodyB->velocity : Vec3(0.0f);
+                const f32 relVel = glm::dot(velB - bodyA.velocity, dir);
+
+                if (c.stiffness > 0.0f) {
+                    // Soft spring-damper force (Hooke's law + viscous damping).
+                    const f32 force = c.stiffness * error + std::max(c.damping, 0.0f) * relVel;
+                    const Vec3 impulse = dir * (force * dt);
+                    bodyA.velocity += impulse * invMassA;
+                    if (bodyB != nullptr) {
+                        bodyB->velocity -= impulse * invMassB;
+                    }
+                } else {
+                    // Rigid rod/rope: positional projection + velocity impulse along constraint axis.
+                    const f32 correction = error / invMassSum;
+                    transformA.position += dir * (correction * invMassA);
+                    if (bodyB != nullptr && transformB != nullptr) {
+                        transformB->position -= dir * (correction * invMassB);
+                    }
+                    const f32 dampingRatio = std::clamp(c.damping, 0.0f, 1.0f);
+                    const f32 velImpulse = (relVel + (error / dt) * 0.1f * (1.0f - dampingRatio)) / invMassSum;
+                    if (!c.ropeOnly || relVel > 0.0f) {
+                        bodyA.velocity += dir * (velImpulse * invMassA);
+                        if (bodyB != nullptr) {
+                            bodyB->velocity -= dir * (velImpulse * invMassB);
+                        }
+                    }
+                }
+            });
+    }
 }
 
 std::optional<RayHit> raycast(const ecs::World& world, const Vec3& origin, const Vec3& direction,
-                              f32 maxDistance) {
+                              f32 maxDistance, u32 layerMask) {
+    const auto* filters = world.storage<CollisionFilter>();
     std::optional<RayHit> nearest;
     const auto consider = [&](ecs::Entity entity, f32 distance, const Vec3& normal) {
         // Ties go to the lowest entity index, whatever order colliders are visited in.
@@ -522,6 +611,9 @@ std::optional<RayHit> raycast(const ecs::World& world, const Vec3& origin, const
 
     world.view<const SphereCollider, const Transform>().each(
         [&](ecs::Entity entity, const SphereCollider& sphere, const Transform& transform) {
+            if ((filterOf(filters, entity.index).layer & layerMask) == 0u) {
+                return;
+            }
             const f32 radius = sphere.radius * largestScale(transform);
             if (!finite(transform.position) || !std::isfinite(radius)) {
                 return;  // as in step(): broken colliders are left out
@@ -543,6 +635,9 @@ std::optional<RayHit> raycast(const ecs::World& world, const Vec3& origin, const
 
     world.view<const BoxCollider, const Transform>().each(
         [&](ecs::Entity entity, const BoxCollider& collider, const Transform& transform) {
+            if ((filterOf(filters, entity.index).layer & layerMask) == 0u) {
+                return;
+            }
             const Box box = makeBox(entity, transform, collider);
             if (!finite(box.boundsMin) || !finite(box.boundsMax)) {
                 return;  // NaN fails every slab comparison: it would be hit at distance 0
@@ -552,6 +647,47 @@ std::optional<RayHit> raycast(const ecs::World& world, const Vec3& origin, const
             }
         });
     return nearest;
+}
+
+std::vector<ecs::Entity> overlapSphere(const ecs::World& world, const Vec3& center, f32 radius,
+                                       u32 layerMask) {
+    std::vector<ecs::Entity> hits;
+    if (!finite(center) || !std::isfinite(radius) || radius < 0.0f) {
+        return hits;
+    }
+    const auto* filters = world.storage<CollisionFilter>();
+    world.view<const SphereCollider, const Transform>().each(
+        [&](ecs::Entity entity, const SphereCollider& sphere, const Transform& transform) {
+            if ((filterOf(filters, entity.index).layer & layerMask) == 0u) {
+                return;
+            }
+            const f32 r = sphere.radius * largestScale(transform);
+            if (!finite(transform.position) || !std::isfinite(r) || r < 0.0f) {
+                return;
+            }
+            const Vec3 delta = transform.position - center;
+            const f32 reach = radius + r;
+            if (glm::dot(delta, delta) <= reach * reach) {
+                hits.push_back(entity);
+            }
+        });
+    world.view<const BoxCollider, const Transform>().each(
+        [&](ecs::Entity entity, const BoxCollider& collider, const Transform& transform) {
+            if ((filterOf(filters, entity.index).layer & layerMask) == 0u) {
+                return;
+            }
+            const Box box = makeBox(entity, transform, collider);
+            if (!finite(box.boundsMin) || !finite(box.boundsMax)) {
+                return;
+            }
+            if (sphereBoxContact(box, center, radius).has_value()) {
+                hits.push_back(entity);
+            }
+        });
+    std::sort(hits.begin(), hits.end(),
+              [](ecs::Entity a, ecs::Entity b) { return a.index < b.index; });
+    hits.erase(std::unique(hits.begin(), hits.end()), hits.end());
+    return hits;
 }
 
 MoveResult moveAndSlide(ecs::World& world, ecs::Entity entity, const Vec3& displacement,
@@ -739,6 +875,50 @@ void addComponentSerializers(scene::ComponentSerializers& serializers) {
         "BoxCollider",
         [](const BoxCollider& box, Fields& out, const EntityRefs&) { out["half_extents"] = formatField(box.halfExtents); },
         [](BoxCollider& box, const Fields& in, const EntityRefs&) { return parseField(in, "half_extents", box.halfExtents); });
+    serializers.add<CollisionFilter>(
+        "CollisionFilter",
+        [](const CollisionFilter& filter, Fields& out, const EntityRefs&) {
+            out["layer"] = formatField(filter.layer);
+            out["mask"] = formatField(filter.mask);
+        },
+        [](CollisionFilter& filter, const Fields& in, const EntityRefs&) -> Result<> {
+            for (auto parsed : {parseField(in, "layer", filter.layer), parseField(in, "mask", filter.mask)}) {
+                if (!parsed) {
+                    return parsed;
+                }
+            }
+            return {};
+        });
+    serializers.add<DistanceConstraint>(
+        "DistanceConstraint",
+        [](const DistanceConstraint& c, Fields& out, const EntityRefs& refs) {
+            if (const std::string id = refs.save(c.target); !id.empty()) {
+                out["target"] = id;
+            }
+            out["world_anchor"] = formatField(c.worldAnchor);
+            out["rest_length"] = formatField(c.restLength);
+            out["stiffness"] = formatField(c.stiffness);
+            out["damping"] = formatField(c.damping);
+            out["rope_only"] = formatField(c.ropeOnly);
+        },
+        [](DistanceConstraint& c, const Fields& in, const EntityRefs& refs) -> Result<> {
+            if (const auto it = in.find("target"); it != in.end() && !it->second.empty()) {
+                c.target = refs.load(it->second);
+                if (!c.target.valid()) {
+                    return fail("unknown target entity '{}'", it->second);
+                }
+            }
+            for (auto parsed : {parseField(in, "world_anchor", c.worldAnchor),
+                                parseField(in, "rest_length", c.restLength),
+                                parseField(in, "stiffness", c.stiffness),
+                                parseField(in, "damping", c.damping),
+                                parseField(in, "rope_only", c.ropeOnly)}) {
+                if (!parsed) {
+                    return parsed;
+                }
+            }
+            return {};
+        });
 }
 
 }  // namespace phi::physics
