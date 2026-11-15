@@ -1,5 +1,6 @@
 #include <phi/core/EventBus.hpp>
 #include <phi/platform/Actions.hpp>
+#include <phi/platform/EnhancedInput.hpp>
 #include <phi/platform/Events.hpp>
 #include <phi/platform/Input.hpp>
 
@@ -236,4 +237,82 @@ TEST(InputActions, ReadGamepadButtonsAndSticks) {
     events.publish(GamepadConnected{2, false});
     EXPECT_FLOAT_EQ(actions.value("forward"), 0.0f);
     EXPECT_TRUE(actions.released("jump"));
+}
+
+TEST(EnhancedInput, Evaluates2DAxesContextPriorityHoldTapAndChordTriggers) {
+    EventBus events;
+    InputState input(events);
+    EnhancedInput enhanced;
+
+    // Gameplay context: WASD -> 2D Move axis, Hold E to Interact, Tap Q to Dodge, Shift+F Chord for HeavyAttack.
+    InputMappingContext gameplay{"Gameplay", {}};
+    gameplay.mapKey("Move", Key::D);
+    gameplay.mapKey("Move", Key::A, {InputModifier::negate()});
+    gameplay.mapKey("Move", Key::W, {InputModifier::swizzleYX()});
+    gameplay.mapKey("Move", Key::S, {InputModifier::swizzleYX(), InputModifier::negate()});
+    gameplay.mapKey("Jump", Key::Space, {}, InputTrigger::pressed());
+    gameplay.mapKey("Interact", Key::E, {}, InputTrigger::hold(0.3f, true));
+    gameplay.mapKey("Dodge", Key::Q, {}, InputTrigger::tap(0.2f));
+    gameplay.mapKey("ModifierShift", Key::LeftShift, {}, InputTrigger::down());
+    gameplay.mapKey("HeavyAttack", Key::F, {}, InputTrigger::chord("ModifierShift"));
+    enhanced.addContext(std::move(gameplay), 0);
+
+    int interactCount = 0;
+    enhanced.bindAction("Interact", TriggerEvent::Triggered, [&](const ActionState&) { ++interactCount; });
+
+    // 1) Composite 2D movement (W + D -> (1, 1)).
+    input.beginFrame();
+    events.publish(KeyEvent{Key::W, KeyAction::Press});
+    events.publish(KeyEvent{Key::D, KeyAction::Press});
+    enhanced.update(input, 0.016f);
+    EXPECT_EQ(enhanced.axis2D("Move"), Vec2(1.0f, 1.0f));
+    EXPECT_TRUE(enhanced.triggered("Move"));
+
+    // 2) Hold trigger: ongoing at 0.15 s, triggered once at 0.35 s, then completed.
+    input.beginFrame();
+    events.publish(KeyEvent{Key::E, KeyAction::Press});
+    enhanced.update(input, 0.15f);
+    EXPECT_TRUE(enhanced.ongoing("Interact"));
+    EXPECT_EQ(interactCount, 0);
+
+    input.beginFrame();
+    enhanced.update(input, 0.20f);
+    EXPECT_TRUE(enhanced.triggered("Interact"));
+    EXPECT_EQ(interactCount, 1);
+
+    input.beginFrame();
+    enhanced.update(input, 0.10f);
+    EXPECT_FALSE(enhanced.triggered("Interact"));  // oneShot: only fired once
+    EXPECT_EQ(interactCount, 1);
+
+    // 3) Tap trigger: quick press + release within 0.2 s triggers on release.
+    input.beginFrame();
+    events.publish(KeyEvent{Key::Q, KeyAction::Press});
+    enhanced.update(input, 0.05f);
+    EXPECT_EQ(enhanced.state("Dodge").event, TriggerEvent::Started);
+    input.beginFrame();
+    events.publish(KeyEvent{Key::Q, KeyAction::Release});
+    enhanced.update(input, 0.05f);
+    EXPECT_TRUE(enhanced.triggered("Dodge"));
+
+    // 4) Chord trigger: F alone does NOT trigger; Shift + F DOES trigger!
+    input.beginFrame();
+    events.publish(KeyEvent{Key::F, KeyAction::Press});
+    enhanced.update(input, 0.016f);
+    EXPECT_FALSE(enhanced.triggered("HeavyAttack"));
+    input.beginFrame();
+    events.publish(KeyEvent{Key::LeftShift, KeyAction::Press});
+    enhanced.update(input, 0.016f);
+    EXPECT_TRUE(enhanced.triggered("HeavyAttack"));
+
+    // 5) Higher-priority Menu context consumes Space so Gameplay Jump does NOT fire.
+    InputMappingContext menu{"Menu", {}};
+    menu.mapKey("Confirm", Key::Space, {}, InputTrigger::pressed());
+    enhanced.addContext(std::move(menu), 100);
+
+    input.beginFrame();
+    events.publish(KeyEvent{Key::Space, KeyAction::Press});
+    enhanced.update(input, 0.016f);
+    EXPECT_TRUE(enhanced.triggered("Confirm"));
+    EXPECT_FALSE(enhanced.triggered("Jump"));
 }
