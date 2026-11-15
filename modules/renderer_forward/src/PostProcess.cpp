@@ -29,8 +29,10 @@ Result<> PostProcess::create(rhi::IDevice& device, assets::AssetManager& assets,
     const auto ssao = loadShader(device, assets, rhi::ShaderStage::Fragment, "ssao.frag");
     const auto ssaoBlur = loadShader(device, assets, rhi::ShaderStage::Fragment, "ssao_blur.frag");
     const auto fxaa = loadShader(device, assets, rhi::ShaderStage::Fragment, "fxaa.frag");
-    const std::array<const Result<rhi::ShaderHandle>*, 7> loaded = {
-        &fullscreen, &toneMap, &down, &up, &ssao, &ssaoBlur, &fxaa};
+    const auto histBuild = loadShader(device, assets, rhi::ShaderStage::Compute, "histogram_build.comp");
+    const auto histAdapt = loadShader(device, assets, rhi::ShaderStage::Compute, "histogram_adapt.comp");
+    const std::array<const Result<rhi::ShaderHandle>*, 9> loaded = {
+        &fullscreen, &toneMap, &down, &up, &ssao, &ssaoBlur, &fxaa, &histBuild, &histAdapt};
     for (const auto* shader : loaded) {
         if (!*shader) {
             for (const auto* other : loaded) {
@@ -54,9 +56,52 @@ Result<> PostProcess::create(rhi::IDevice& device, assets::AssetManager& assets,
     toneMapLayout_ = device.createBindGroupLayout({
         {{0, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment},
          {1, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment},
-         {2, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment}},
+         {2, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment},
+         {3, rhi::BindingType::StorageBuffer, rhi::ShaderStage::Fragment}},
         "tonemap layout",
     });
+    histogramBuildLayout_ = device.createBindGroupLayout({
+        {{0, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Compute},
+         {1, rhi::BindingType::StorageBuffer, rhi::ShaderStage::Compute}},
+        "histogram build layout",
+    });
+    histogramAdaptLayout_ = device.createBindGroupLayout({
+        {{0, rhi::BindingType::StorageBuffer, rhi::ShaderStage::Compute},
+         {1, rhi::BindingType::StorageBuffer, rhi::ShaderStage::Compute}},
+        "histogram adapt layout",
+    });
+
+    {
+        rhi::BufferDesc histDesc;
+        histDesc.size = 256 * sizeof(u32);
+        histDesc.usage = rhi::BufferUsage::Storage;
+        histDesc.memory = rhi::MemoryUsage::GpuOnly;
+        histDesc.debugName = "auto exposure histogram";
+        histogramBuffer_ = device.createBuffer(histDesc);
+        const std::array<u32, 256> zeros{};
+        device.writeBuffer(histogramBuffer_, rhi::asBytes(zeros));
+
+        rhi::BufferDesc expDesc;
+        expDesc.size = sizeof(Vec4);
+        expDesc.usage = rhi::BufferUsage::Storage;
+        expDesc.memory = rhi::MemoryUsage::GpuOnly;
+        expDesc.debugName = "auto exposure state";
+        exposureBuffer_ = device.createBuffer(expDesc);
+        const Vec4 initialExposure(1.0f, 0.18f, 0.0f, 1.0f);
+        device.writeBuffer(exposureBuffer_, rhi::asBytes(initialExposure));
+
+        rhi::BindGroupDesc adaptGroup;
+        adaptGroup.layout = histogramAdaptLayout_;
+        rhi::BindGroupEntry histEntry;
+        histEntry.binding = 0;
+        histEntry.buffer = histogramBuffer_;
+        rhi::BindGroupEntry expEntry;
+        expEntry.binding = 1;
+        expEntry.buffer = exposureBuffer_;
+        adaptGroup.entries = {histEntry, expEntry};
+        adaptGroup.debugName = "histogram adapt inputs";
+        histogramAdaptInputs_ = device.createBindGroup(adaptGroup);
+    }
 
     rhi::SamplerDesc samplerDesc;
     samplerDesc.addressMode = rhi::AddressMode::ClampToEdge;
@@ -114,7 +159,24 @@ Result<> PostProcess::create(rhi::IDevice& device, assets::AssetManager& assets,
     desc.debugName = "bloom up";
     upPipeline_ = device.createGraphicsPipeline(desc);
 
-    for (const rhi::ShaderHandle shader : {*fullscreen, *toneMap, *down, *up, *ssao, *ssaoBlur, *fxaa}) {
+    {
+        rhi::ComputePipelineDesc buildDesc;
+        buildDesc.computeShader = *histBuild;
+        buildDesc.bindGroupLayouts = {histogramBuildLayout_};
+        buildDesc.pushConstantSize = sizeof(Vec4);
+        buildDesc.debugName = "auto exposure histogram build";
+        histogramBuildPipeline_ = device.createComputePipeline(buildDesc);
+
+        rhi::ComputePipelineDesc adaptDesc;
+        adaptDesc.computeShader = *histAdapt;
+        adaptDesc.bindGroupLayouts = {histogramAdaptLayout_};
+        adaptDesc.pushConstantSize = sizeof(Vec4) * 2;
+        adaptDesc.debugName = "auto exposure histogram adapt";
+        histogramAdaptPipeline_ = device.createComputePipeline(adaptDesc);
+    }
+
+    for (const rhi::ShaderHandle shader :
+         {*fullscreen, *toneMap, *down, *up, *ssao, *ssaoBlur, *fxaa, *histBuild, *histAdapt}) {
         device.destroyShader(shader);
     }
     return {};
@@ -122,6 +184,7 @@ Result<> PostProcess::create(rhi::IDevice& device, assets::AssetManager& assets,
 
 void PostProcess::releaseTargets(rhi::IDevice& device) {
     // Releases are deferred by the device until in-flight frames are done.
+    device.destroyBindGroup(histogramBuildInputs_);
     device.destroyBindGroup(toneMapInputs_);
     device.destroyBindGroup(toneMappedSource_);
     device.destroyTexture(toneMapped_);
@@ -141,6 +204,11 @@ void PostProcess::releaseTargets(rhi::IDevice& device) {
 
 void PostProcess::destroy(rhi::IDevice& device) {
     releaseTargets(device);
+    device.destroyBindGroup(histogramAdaptInputs_);
+    device.destroyBuffer(exposureBuffer_);
+    device.destroyBuffer(histogramBuffer_);
+    device.destroyPipeline(histogramBuildPipeline_);
+    device.destroyPipeline(histogramAdaptPipeline_);
     device.destroyPipeline(toneMapPipeline_);
     device.destroyPipeline(fxaaPipeline_);
     device.destroyPipeline(ssaoPipeline_);
@@ -149,6 +217,8 @@ void PostProcess::destroy(rhi::IDevice& device) {
     device.destroyPipeline(upPipeline_);
     device.destroySampler(sampler_);
     device.destroySampler(depthSampler_);
+    device.destroyBindGroupLayout(histogramBuildLayout_);
+    device.destroyBindGroupLayout(histogramAdaptLayout_);
     device.destroyBindGroupLayout(sourceLayout_);
     device.destroyBindGroupLayout(ssaoBlurLayout_);
     device.destroyBindGroupLayout(toneMapLayout_);
@@ -250,9 +320,21 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
     rhi::BindGroupEntry ssaoEntry = sceneEntry;
     ssaoEntry.binding = 2;
     ssaoEntry.texture = ssaoBlurred_.valid() ? ssaoBlurred_ : scene_;
-    inputs.entries = {sceneEntry, bloomEntry, ssaoEntry};
+    rhi::BindGroupEntry exposureEntry;
+    exposureEntry.binding = 3;
+    exposureEntry.buffer = exposureBuffer_;
+    inputs.entries = {sceneEntry, bloomEntry, ssaoEntry, exposureEntry};
     inputs.debugName = "tonemap inputs";
     toneMapInputs_ = device.createBindGroup(inputs);
+
+    rhi::BindGroupDesc histBuildGroup;
+    histBuildGroup.layout = histogramBuildLayout_;
+    rhi::BindGroupEntry histBufferEntry;
+    histBufferEntry.binding = 1;
+    histBufferEntry.buffer = histogramBuffer_;
+    histBuildGroup.entries = {sceneEntry, histBufferEntry};
+    histBuildGroup.debugName = "histogram build inputs";
+    histogramBuildInputs_ = device.createBindGroup(histBuildGroup);
     return scene_;
 }
 
@@ -276,7 +358,38 @@ void PostProcess::filter(rhi::ICommandList& commands, rhi::PipelineHandle pipeli
 }
 
 void PostProcess::prepare(rhi::ICommandList& commands, rhi::BindGroupHandle frameBindGroup,
-                          const render::PostProcessSettings& active) const {
+                          const render::PostProcessSettings& active, f32 deltaSeconds) const {
+    if (active.autoExposure && histogramBuildPipeline_.valid() && histogramAdaptPipeline_.valid() &&
+        histogramBuildInputs_.valid() && histogramAdaptInputs_.valid()) {
+        constexpr f32 kMinLogLum = -8.0f;
+        constexpr f32 kLogLumRange = 16.0f;
+        commands.beginDebugGroup("auto_exposure");
+        commands.bindPipeline(histogramBuildPipeline_);
+        commands.bindBindGroup(0, histogramBuildInputs_);
+        const Vec4 histParams(kMinLogLum, 1.0f / kLogLumRange, static_cast<f32>(sceneExtent_.width),
+                              static_cast<f32>(sceneExtent_.height));
+        commands.pushConstants(0, rhi::asBytes(histParams));
+        commands.dispatch((sceneExtent_.width + 15u) / 16u, (sceneExtent_.height + 15u) / 16u, 1u);
+        commands.computeBarrier();
+
+        struct AdaptPush {
+            Vec4 timing;
+            Vec4 limits;
+        };
+        const AdaptPush adaptPush{
+            Vec4(kMinLogLum, kLogLumRange, std::max(deltaSeconds, 0.0f),
+                 std::max(active.exposureAdaptationSpeed, 0.0f)),
+            Vec4(std::max(active.minExposure, 0.01f), std::max(active.maxExposure, 0.01f),
+                 std::clamp(active.autoExposureKey, 0.01f, 1.0f), 0.0f),
+        };
+        commands.bindPipeline(histogramAdaptPipeline_);
+        commands.bindBindGroup(0, histogramAdaptInputs_);
+        commands.pushConstants(0, rhi::asBytes(adaptPush));
+        commands.dispatch(1u, 1u, 1u);
+        commands.computeBarrier();
+        commands.endDebugGroup();
+    }
+
     if (active.ssaoIntensity > 0.0f && ssaoRaw_.valid()) {
         commands.beginDebugGroup("ssao");
         // Raw half-resolution hemisphere AO pass.
@@ -385,7 +498,8 @@ void PostProcess::toneMap(rhi::ICommandList& commands, rhi::TextureHandle output
         Vec4(std::clamp(active.saturation, 0.0f, 3.0f), std::clamp(active.contrast, 0.0f, 3.0f),
              std::clamp(active.temperature, -1.0f, 1.0f), std::clamp(active.tint, -1.0f, 1.0f)),
         Vec4(active.colorFilter, std::clamp(active.chromaticAberration, 0.0f, 0.1f)),
-        Vec4(ssaoBlurred_.valid() ? std::clamp(active.ssaoIntensity, 0.0f, 1.0f) : 0.0f, 0.0f, 0.0f, 0.0f),
+        Vec4(ssaoBlurred_.valid() ? std::clamp(active.ssaoIntensity, 0.0f, 1.0f) : 0.0f,
+             active.autoExposure ? 1.0f : 0.0f, 0.0f, 0.0f),
     };
     commands.pushConstants(0, rhi::asBytes(push));
     commands.draw(3);

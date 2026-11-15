@@ -95,8 +95,19 @@ PostProcessSettings blendPostProcessVolumes(const ecs::World& world, const Vec3&
             lerp(result.ssaoIntensity, std::clamp(safe(s.ssaoIntensity, result.ssaoIntensity), 0.0f, 1.0f), weight);
         result.ssaoRadius =
             lerp(result.ssaoRadius, std::clamp(safe(s.ssaoRadius, result.ssaoRadius), 0.05f, 5.0f), weight);
+        result.minExposure =
+            lerp(result.minExposure, std::clamp(safe(s.minExposure, result.minExposure), 0.01f, 100.0f), weight);
+        result.maxExposure =
+            lerp(result.maxExposure, std::clamp(safe(s.maxExposure, result.maxExposure), 0.01f, 100.0f), weight);
+        result.exposureAdaptationSpeed =
+            lerp(result.exposureAdaptationSpeed,
+                 std::clamp(safe(s.exposureAdaptationSpeed, result.exposureAdaptationSpeed), 0.0f, 50.0f), weight);
+        result.autoExposureKey =
+            lerp(result.autoExposureKey, std::clamp(safe(s.autoExposureKey, result.autoExposureKey), 0.01f, 1.0f),
+                 weight);
         if (weight >= 0.5f) {
             result.toneMapper = s.toneMapper;
+            result.autoExposure = s.autoExposure;
         }
     }
     return result;

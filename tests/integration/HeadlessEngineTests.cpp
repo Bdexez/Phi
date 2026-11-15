@@ -2314,3 +2314,79 @@ TEST(VulkanHeadless, SsaoDarkensCrevicesComparedToOpenSurfaces) {
     EXPECT_LT(creaseOn + 20, openOn);         // with SSAO, crease is measurably darker than open floor
     EXPECT_LT(creaseOn + 20, creaseOff);      // and darker than without SSAO
 }
+
+TEST(VulkanHeadless, AutoExposureHistogramAdaptsBrightAndDimScenes) {
+    const auto captureCenter = [](f32 emissiveLevel, bool autoExposure, f32 adaptSpeed, u32 warmupTicks) -> int {
+        Config config;
+        config.set("rhi.validation", "true");
+        config.set("renderer.hdr", "true");
+        config.set("renderer.antialiasing", "none");
+        config.set("renderer.shadows", "false");
+        log::setLevel(log::Level::Warn);
+        TestEngine test({"window_null", "rhi_vulkan", "renderer_forward"}, config);
+        log::setLevel(log::Level::Info);
+        if (!test.ready()) {
+            return -1;
+        }
+        test.renderer().setClearColor(Vec4(0.0f, 0.0f, 0.0f, 1.0f));
+        test.populate(0);  // camera at z = 6 looking down -Z
+
+        const ecs::Entity vol = test.scene().createEntity("autoexp");
+        render::PostProcessVolume pp;
+        pp.unbound = true;
+        pp.settings.toneMapper = render::ToneMapper::None;
+        pp.settings.bloomIntensity = 0.0f;
+        pp.settings.exposure = 1.0f;
+        pp.settings.autoExposure = autoExposure;
+        pp.settings.minExposure = 0.05f;
+        pp.settings.maxExposure = 10.0f;
+        pp.settings.exposureAdaptationSpeed = adaptSpeed;
+        pp.settings.autoExposureKey = 0.18f;
+        test.world().emplace<render::PostProcessVolume>(vol, pp);
+
+        render::MaterialDesc mat;
+        mat.baseColor = Vec4(0.0f, 0.0f, 0.0f, 1.0f);
+        mat.emissive = Vec3(emissiveLevel);
+        mat.specular = 0.0f;
+        const ecs::Entity card = test.scene().createEntity("card");
+        test.world().get<scene::Transform>(card).rotation = glm::angleAxis(glm::radians(90.0f), Vec3(1.0f, 0.0f, 0.0f));
+        test.world().emplace<render::MeshRenderer>(
+            card, test.renderer().createMesh(assets::makePlane(20.0f)), test.renderer().createMaterial(mat));
+
+        for (u32 i = 0; i < warmupTicks; ++i) {
+            test.engine->tick();
+        }
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "phi_tests_auto_exposure.png";
+        test.renderer().requestScreenshot(path);
+        test.engine->tick();
+        const auto png = fs::readBinaryFile(path);
+        std::filesystem::remove(path);
+        const auto image = png ? assets::decodePng(*png) : Result<assets::ImageData>{};
+        if (!image || test.device().validationErrorCount() != 0) {
+            return -2;
+        }
+        return static_cast<int>(image->pixels[((image->height / 2) * image->width + image->width / 2) * 4]);
+    };
+
+    const int brightManual = captureCenter(4.0f, false, 0.0f, 1);
+    if (brightManual == -1) {
+        GTEST_SKIP() << "Vulkan is not available here";
+    }
+    ASSERT_GE(brightManual, 0) << "capture failed or validation errors";
+    const int brightAuto = captureCenter(4.0f, true, 0.0f, 1);
+    ASSERT_GE(brightAuto, 0) << "capture failed or validation errors";
+    const int dimManual = captureCenter(0.03f, false, 0.0f, 1);
+    ASSERT_GE(dimManual, 0) << "capture failed or validation errors";
+    const int dimAuto = captureCenter(0.03f, true, 0.0f, 1);
+    ASSERT_GE(dimAuto, 0) << "capture failed or validation errors";
+
+    // Overbright HDR (4.0) clips to 255 manually, but auto-exposure brings it down toward ~18% mid-gray (~115-130 sRGB).
+    EXPECT_EQ(brightManual, 255);
+    EXPECT_LT(brightAuto, 160);
+    EXPECT_GT(brightAuto, 90);
+
+    // Dim HDR (0.03) is very dark manually, but auto-exposure boosts it up toward ~18% mid-gray (~115 sRGB).
+    EXPECT_LT(dimManual, 65);
+    EXPECT_GT(dimAuto, dimManual + 40);
+    EXPECT_NEAR(dimAuto, 117, 25);
+}

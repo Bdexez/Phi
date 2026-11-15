@@ -35,9 +35,10 @@ public:
     [[nodiscard]] rhi::TextureHandle sceneTarget(rhi::IDevice& device, Extent2D extent,
                                                  rhi::TextureHandle depthTarget, bool wantBloom,
                                                  bool wantSsao);
-    /// Builds bloom and SSAO from the scene/depth targets; once per frame after the scene pass.
+    /// Builds bloom, SSAO, and optional auto-exposure histogram from the scene/depth targets;
+    /// once per frame after the scene pass.
     void prepare(rhi::ICommandList& commands, rhi::BindGroupHandle frameBindGroup,
-                 const render::PostProcessSettings& active) const;
+                 const render::PostProcessSettings& active, f32 deltaSeconds) const;
     /// Tone maps and grades the scene target into `output`, which has the same extent.
     void apply(rhi::ICommandList& commands, rhi::TextureHandle output, Extent2D extent,
                const render::PostProcessSettings& active) const;
@@ -72,8 +73,16 @@ private:
     rhi::BindGroupHandle ssaoBlurInputs_;
     rhi::BindGroupLayoutHandle sourceLayout_;    ///< One sampled texture.
     rhi::BindGroupLayoutHandle ssaoBlurLayout_;  ///< Raw SSAO + depth.
-    rhi::BindGroupLayoutHandle toneMapLayout_;   ///< Scene, bloom, and SSAO.
+    rhi::BindGroupLayoutHandle toneMapLayout_;   ///< Scene, bloom, SSAO, and auto-exposure buffer.
     rhi::BindGroupHandle toneMapInputs_;
+    rhi::BindGroupLayoutHandle histogramBuildLayout_;  ///< HDR scene + histogram SSBO.
+    rhi::BindGroupLayoutHandle histogramAdaptLayout_;  ///< Histogram SSBO + exposure SSBO.
+    rhi::BufferHandle histogramBuffer_;
+    rhi::BufferHandle exposureBuffer_;
+    rhi::BindGroupHandle histogramBuildInputs_;
+    rhi::BindGroupHandle histogramAdaptInputs_;
+    rhi::PipelineHandle histogramBuildPipeline_;
+    rhi::PipelineHandle histogramAdaptPipeline_;
     rhi::Format outputFormat_ = rhi::Format::Undefined;
     rhi::TextureHandle toneMapped_;  ///< FXAA input, in the output format.
     rhi::BindGroupHandle toneMappedSource_;

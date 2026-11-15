@@ -90,6 +90,11 @@ TEST(PostProcessVolumes, RoundTripsThroughSceneFiles) {
     vol.settings.temperature = 0.3f;
     vol.settings.tint = -0.15f;
     vol.settings.colorFilter = Vec3(1.0f, 0.9f, 0.85f);
+    vol.settings.autoExposure = true;
+    vol.settings.minExposure = 0.2f;
+    vol.settings.maxExposure = 6.0f;
+    vol.settings.exposureAdaptationSpeed = 4.5f;
+    vol.settings.autoExposureKey = 0.22f;
     vol.extents = Vec3(5.0f, 3.0f, 7.0f);
     vol.blendRadius = 3.5f;
     vol.priority = 4.0f;
@@ -109,6 +114,11 @@ TEST(PostProcessVolumes, RoundTripsThroughSceneFiles) {
     EXPECT_FLOAT_EQ(out.settings.temperature, 0.3f);
     EXPECT_FLOAT_EQ(out.settings.tint, -0.15f);
     EXPECT_EQ(out.settings.colorFilter, Vec3(1.0f, 0.9f, 0.85f));
+    EXPECT_TRUE(out.settings.autoExposure);
+    EXPECT_FLOAT_EQ(out.settings.minExposure, 0.2f);
+    EXPECT_FLOAT_EQ(out.settings.maxExposure, 6.0f);
+    EXPECT_FLOAT_EQ(out.settings.exposureAdaptationSpeed, 4.5f);
+    EXPECT_FLOAT_EQ(out.settings.autoExposureKey, 0.22f);
     EXPECT_EQ(out.extents, Vec3(5.0f, 3.0f, 7.0f));
     EXPECT_FLOAT_EQ(out.blendRadius, 3.5f);
     EXPECT_FLOAT_EQ(out.priority, 4.0f);

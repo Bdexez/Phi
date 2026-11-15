@@ -38,5 +38,7 @@ phi_compile_shaders(phi_renderer_forward_shaders
         shaders/bloom_up.frag
         shaders/ssao.frag
         shaders/ssao_blur.frag
+        shaders/histogram_build.comp
+        shaders/histogram_adapt.comp
         shaders/fxaa.frag)
 add_dependencies(phi_module_renderer_forward phi_renderer_forward_shaders)

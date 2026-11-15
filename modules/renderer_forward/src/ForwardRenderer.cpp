@@ -816,7 +816,8 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
                 device_, extent_, depthTarget_, postSettings.bloomIntensity > 0.0f,
                 postSettings.ssaoIntensity > 0.0f);
             renderScene(commands, hdrTarget, extent_, activeWorld, camera, time);
-            postProcess_.prepare(commands, frameBindGroups_[device_.frameSlot()], postSettings);
+            postProcess_.prepare(commands, frameBindGroups_[device_.frameSlot()], postSettings,
+                                 static_cast<f32>(time.delta));
             postProcess_.apply(commands, target, extent_, postSettings);
             if (extraCapture) {
                 postProcess_.apply(commands, captureTarget_, extent_, postSettings);

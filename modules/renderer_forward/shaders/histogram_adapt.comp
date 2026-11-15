@@ -1,0 +1,72 @@
+#version 450
+
+// Reduces the 256-bin log2 luminance histogram to average scene luminance,
+// clears the histogram bins for the next frame, and smoothly adapts exposure
+// over time (UE5 histogram eye adaptation).
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, set = 0, binding = 0) buffer HistogramBuffer {
+    uint bins[256];
+} histogram;
+
+layout(std430, set = 0, binding = 1) buffer ExposureBuffer {
+    vec4 state;  // x: adaptedExposure, y: averageLuminance, z: initialized (0/1), w: targetExposure
+} exposure;
+
+layout(push_constant) uniform AdaptParams {
+    vec4 timing;  // x: minLogLum, y: logLumRange, z: dt, w: adaptSpeed
+    vec4 limits;  // x: minExposure, y: maxExposure, z: keyValue, w: unused
+} pc;
+
+shared float sharedWeighted[256];
+shared float sharedCount[256];
+
+void main() {
+    uint idx = gl_LocalInvocationIndex;
+    uint count = histogram.bins[idx];
+    // Reset histogram bin for the next frame.
+    histogram.bins[idx] = 0u;
+
+    // Bin 0 holds near-black pixels; excluding it keeps dark backgrounds from
+    // pulling the average luminance toward zero.
+    sharedWeighted[idx] = float(count) * float(idx);
+    sharedCount[idx] = idx > 0u ? float(count) : 0.0;
+    barrier();
+
+    for (uint stride = 128u; stride > 0u; stride >>= 1u) {
+        if (idx < stride) {
+            sharedWeighted[idx] += sharedWeighted[idx + stride];
+            sharedCount[idx] += sharedCount[idx + stride];
+        }
+        barrier();
+    }
+
+    if (idx == 0u) {
+        float totalNonBlack = sharedCount[0];
+        float avgLum;
+        if (totalNonBlack > 0.5) {
+            float weightedBin = sharedWeighted[0] / totalNonBlack;
+            float avgLogLum = pc.timing.x + ((weightedBin - 1.0) / 254.0) * pc.timing.y;
+            avgLum = exp2(avgLogLum);
+        } else {
+            avgLum = exp2(pc.timing.x);
+        }
+
+        float minExp = min(pc.limits.x, pc.limits.y);
+        float maxExp = max(pc.limits.x, pc.limits.y);
+        float targetExp = clamp(pc.limits.z / max(avgLum, 1e-4), minExp, maxExp);
+
+        float dt = max(pc.timing.z, 0.0);
+        float speed = max(pc.timing.w, 0.0);
+        float prevExp = exposure.state.x;
+        float adapted;
+        if (speed <= 1e-4 || (exposure.state.z < 0.5 && dt <= 1e-6)) {
+            adapted = targetExp;
+        } else {
+            float prev = exposure.state.z < 0.5 ? 1.0 : prevExp;
+            float alpha = 1.0 - exp(-dt * speed);
+            adapted = prev + (targetExp - prev) * alpha;
+        }
+        exposure.state = vec4(adapted, avgLum, 1.0, targetExp);
+    }
+}

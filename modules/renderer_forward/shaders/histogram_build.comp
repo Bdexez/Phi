@@ -1,0 +1,44 @@
+#version 450
+
+// Builds a 256-bin log2 luminance histogram from the HDR scene color buffer
+// using workgroup shared memory to minimize global atomic contention.
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D hdrScene;
+layout(std430, set = 0, binding = 1) buffer HistogramBuffer {
+    uint bins[256];
+} histogram;
+
+layout(push_constant) uniform HistogramParams {
+    vec4 params;  // x: minLogLum, y: invLogLumRange, z: width, w: height
+} pc;
+
+shared uint localBins[256];
+
+uint colorToBin(vec3 hdrColor, float minLogLum, float invLogLumRange) {
+    float lum = dot(hdrColor, vec3(0.2126, 0.7152, 0.0722));
+    if (lum < 1e-4) {
+        return 0u;
+    }
+    float logLum = clamp((log2(lum) - minLogLum) * invLogLumRange, 0.0, 1.0);
+    return uint(logLum * 254.0 + 1.0);
+}
+
+void main() {
+    uint localIdx = gl_LocalInvocationIndex;
+    localBins[localIdx] = 0u;
+    barrier();
+
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    if (coord.x < int(pc.params.z) && coord.y < int(pc.params.w)) {
+        vec3 rgb = texelFetch(hdrScene, coord, 0).rgb;
+        uint bin = colorToBin(rgb, pc.params.x, pc.params.y);
+        atomicAdd(localBins[bin], 1u);
+    }
+    barrier();
+
+    uint count = localBins[localIdx];
+    if (count > 0u) {
+        atomicAdd(histogram.bins[localIdx], count);
+    }
+}

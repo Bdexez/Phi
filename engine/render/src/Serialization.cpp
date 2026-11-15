@@ -142,6 +142,11 @@ void addComponentSerializers(scene::ComponentSerializers& serializers) {
             out["color_filter"] = formatField(vol.settings.colorFilter);
             out["ssao_intensity"] = formatField(vol.settings.ssaoIntensity);
             out["ssao_radius"] = formatField(vol.settings.ssaoRadius);
+            out["auto_exposure"] = formatField(vol.settings.autoExposure);
+            out["min_exposure"] = formatField(vol.settings.minExposure);
+            out["max_exposure"] = formatField(vol.settings.maxExposure);
+            out["exposure_adaptation_speed"] = formatField(vol.settings.exposureAdaptationSpeed);
+            out["auto_exposure_key"] = formatField(vol.settings.autoExposureKey);
             out["extents"] = formatField(vol.extents);
             out["blend_radius"] = formatField(vol.blendRadius);
             out["blend_weight"] = formatField(vol.blendWeight);
@@ -164,6 +169,11 @@ void addComponentSerializers(scene::ComponentSerializers& serializers) {
                 [&] { return parseField(in, "color_filter", vol.settings.colorFilter); },
                 [&] { return parseField(in, "ssao_intensity", vol.settings.ssaoIntensity); },
                 [&] { return parseField(in, "ssao_radius", vol.settings.ssaoRadius); },
+                [&] { return parseField(in, "auto_exposure", vol.settings.autoExposure); },
+                [&] { return parseField(in, "min_exposure", vol.settings.minExposure); },
+                [&] { return parseField(in, "max_exposure", vol.settings.maxExposure); },
+                [&] { return parseField(in, "exposure_adaptation_speed", vol.settings.exposureAdaptationSpeed); },
+                [&] { return parseField(in, "auto_exposure_key", vol.settings.autoExposureKey); },
                 [&] { return parseField(in, "extents", vol.extents); },
                 [&] { return parseField(in, "blend_radius", vol.blendRadius); },
                 [&] { return parseField(in, "blend_weight", vol.blendWeight); },

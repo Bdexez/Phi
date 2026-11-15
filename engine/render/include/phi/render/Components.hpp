@@ -151,6 +151,16 @@ struct PostProcessSettings {
     f32 ssaoIntensity = 0.0f;
     /// Screen-space ambient occlusion sampling radius in world meters.
     f32 ssaoRadius = 0.5f;
+    /// Compute-shader luminance histogram eye adaptation (UE5 Auto Exposure).
+    bool autoExposure = false;
+    /// Minimum linear exposure multiplier when autoExposure is enabled.
+    f32 minExposure = 0.25f;
+    /// Maximum linear exposure multiplier when autoExposure is enabled.
+    f32 maxExposure = 4.0f;
+    /// Temporal adaptation speed (rate per second; <= 0 snaps immediately).
+    f32 exposureAdaptationSpeed = 3.0f;
+    /// Target middle-gray key value (default 0.18 = 18% gray).
+    f32 autoExposureKey = 0.18f;
 };
 
 /// UE5-style post-processing volume. Unbound volumes apply everywhere; bounded
