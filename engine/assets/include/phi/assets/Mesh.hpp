@@ -4,6 +4,7 @@
 #include <phi/core/Result.hpp>
 #include <phi/core/Types.hpp>
 
+#include <array>
 #include <string_view>
 #include <vector>
 
@@ -20,13 +21,23 @@ struct Vertex {
     Vec4 tangent{1.0f, 0.0f, 0.0f, 1.0f};
 };
 
+/// Per-vertex linear blend skinning influences (up to 4 bone joints per vertex).
+struct VertexSkinning {
+    std::array<u32, 4> joints{0, 0, 0, 0};
+    Vec4 weights{0.0f, 0.0f, 0.0f, 0.0f};
+};
+
 /// CPU-side triangle mesh (counter-clockwise front faces). Renderer-agnostic:
 /// a renderer uploads it and hands back its own handle.
 struct MeshData {
     std::vector<Vertex> vertices;
     std::vector<u32> indices;
+    /// Optional per-vertex skinning stream (empty for rigid meshes; when
+    /// present, matches `vertices.size()`).
+    std::vector<VertexSkinning> skinning;
 
     [[nodiscard]] usize triangleCount() const { return indices.size() / 3; }
+    [[nodiscard]] bool skinned() const { return !skinning.empty() && skinning.size() == vertices.size(); }
 };
 
 /// Fills Vertex::tangent from positions, normals and UVs (per-triangle

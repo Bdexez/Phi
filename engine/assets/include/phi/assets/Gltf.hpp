@@ -53,7 +53,17 @@ struct ModelNode {
     Quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
     Vec3 scale{1.0f};
     i32 mesh = -1;  ///< Index into ModelData::meshes, or -1.
+    i32 skin = -1;  ///< Index into ModelData::skins, or -1.
     std::vector<u32> children;
+};
+
+/// A glTF 2.0 skeleton skin binding vertex JOINTS_0 indices to model nodes.
+struct ModelSkin {
+    std::string name;
+    i32 skeletonRoot = -1;  ///< Optional skeleton root node index, or -1.
+    std::vector<u32> joints;  ///< Joint index -> index into ModelData::nodes.
+    /// Inverse bind matrix for each joint (identity when omitted in the file).
+    std::vector<Mat4> inverseBindMatrices;
 };
 
 enum class AnimatedProperty : u8 { Translation, Rotation, Scale };
@@ -92,6 +102,7 @@ struct ModelData {
     /// Decoded images; an image the engine cannot decode (JPEG...) is left
     /// empty (not valid()) and named in `warnings`.
     std::vector<ImageData> images;
+    std::vector<ModelSkin> skins;
     std::vector<ModelAnimation> animations;
     std::vector<std::string> warnings;
 };

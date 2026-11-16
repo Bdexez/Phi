@@ -152,6 +152,44 @@ public:
         return values;
     }
 
+    Result<std::vector<std::array<u32, 4>>> uvec4(u64 index) const {
+        const json::Value& accessor = root_["accessors"][static_cast<usize>(index)];
+        auto layout = this->layout(accessor, index);
+        if (!layout) {
+            return std::unexpected(layout.error());
+        }
+        if (layout->components != 4 || (layout->type != 5121 && layout->type != 5123 && layout->type != 5125)) {
+            return fail("gltf: accessor {} is not unsigned VEC4", index);
+        }
+        std::vector<std::array<u32, 4>> values(static_cast<usize>(layout->count));
+        for (u64 element = 0; element < layout->count; ++element) {
+            const u8* at = layout->bytes.data() + element * layout->stride;
+            for (u32 c = 0; c < 4; ++c) {
+                const u8* comp = at + c * layout->componentSize;
+                u32 value = comp[0];
+                if (layout->type == 5123) value = static_cast<u32>(comp[0] | comp[1] << 8);
+                if (layout->type == 5125) value = readU32(std::span<const u8>(comp, 4), 0);
+                values[static_cast<usize>(element)][c] = value;
+            }
+        }
+        return values;
+    }
+
+    Result<std::vector<Mat4>> mat4(u64 index) const {
+        auto raw = floats(index, 16);
+        if (!raw) {
+            return std::unexpected(raw.error());
+        }
+        const usize count = raw->size() / 16;
+        std::vector<Mat4> out(count, Mat4(1.0f));
+        for (usize m = 0; m < count; ++m) {
+            for (int i = 0; i < 16; ++i) {
+                out[m][i / 4][i % 4] = (*raw)[m * 16 + static_cast<usize>(i)];
+            }
+        }
+        return out;
+    }
+
 private:
     struct Layout {
         std::span<const u8> bytes;  ///< From the first element.
@@ -178,7 +216,12 @@ private:
         }
         layout.count = *count;
         layout.type = static_cast<u32>(*type);
-        layout.components = shape == "SCALAR" ? 1 : shape == "VEC2" ? 2 : shape == "VEC3" ? 3 : shape == "VEC4" ? 4 : 0;
+        layout.components = shape == "SCALAR" ? 1
+                            : shape == "VEC2" ? 2
+                            : shape == "VEC3" ? 3
+                            : shape == "VEC4" ? 4
+                            : shape == "MAT4" ? 16
+                                              : 0;
         switch (layout.type) {
             case 5120: case 5121: layout.componentSize = 1; break;
             case 5122: case 5123: layout.componentSize = 2; break;
@@ -456,10 +499,22 @@ Result<ModelData> decodeGltf(std::span<const u8> bytes, const UriReader& readUri
             auto normals = attribute("NORMAL", 3);
             auto uvs = attribute("TEXCOORD_0", 2);
             auto tangents = attribute("TANGENT", 4);
-            for (const auto* values : {&normals, &uvs, &tangents}) {
+            auto weights = attribute("WEIGHTS_0", 4);
+            for (const auto* values : {&normals, &uvs, &tangents, &weights}) {
                 if (!*values) {
                     return std::unexpected(values->error());
                 }
+            }
+            std::vector<std::array<u32, 4>> joints;
+            if (const auto jointsIndex = integer(attributes["JOINTS_0"])) {
+                auto decodedJoints = decoder.uvec4(*jointsIndex);
+                if (!decodedJoints) {
+                    return std::unexpected(decodedJoints.error());
+                }
+                if (decodedJoints->size() != vertexCount) {
+                    return fail("gltf: mesh {}: JOINTS_0 has a different count than POSITION", m);
+                }
+                joints = std::move(*decodedJoints);
             }
             for (usize v = 0; v < vertexCount; ++v) {
                 Vertex& vertex = part.mesh.vertices[v];
@@ -468,6 +523,17 @@ Result<ModelData> decodeGltf(std::span<const u8> bytes, const UriReader& readUri
                 if (!tangents->empty()) {
                     vertex.tangent = Vec4((*tangents)[v * 4], (*tangents)[v * 4 + 1], (*tangents)[v * 4 + 2],
                                           (*tangents)[v * 4 + 3] < 0.0f ? -1.0f : 1.0f);
+                }
+            }
+            if (!joints.empty() && !weights->empty()) {
+                part.mesh.skinning.resize(vertexCount);
+                for (usize v = 0; v < vertexCount; ++v) {
+                    VertexSkinning& skin = part.mesh.skinning[v];
+                    skin.joints = joints[v];
+                    Vec4 w(std::max((*weights)[v * 4], 0.0f), std::max((*weights)[v * 4 + 1], 0.0f),
+                           std::max((*weights)[v * 4 + 2], 0.0f), std::max((*weights)[v * 4 + 3], 0.0f));
+                    const f32 sum = w.x + w.y + w.z + w.w;
+                    skin.weights = sum > 1e-6f ? (w / sum) : Vec4(1.0f, 0.0f, 0.0f, 0.0f);
                 }
             }
             if (const auto indexAccessor = integer(primitive["indices"])) {
@@ -527,6 +593,9 @@ Result<ModelData> decodeGltf(std::span<const u8> bytes, const UriReader& readUri
         if (const auto mesh = integer(node["mesh"]); mesh && *mesh < model.meshes.size()) {
             out.mesh = static_cast<i32>(*mesh);
         }
+        if (const auto skin = integer(node["skin"]); skin && *skin < root["skins"].size()) {
+            out.skin = static_cast<i32>(*skin);
+        }
         for (const json::Value& child : node["children"].asArray()) {
             const auto index = integer(child);
             if (!index || *index >= nodeCount || *index == n || hasParent[static_cast<usize>(*index)] != 0) {
@@ -554,6 +623,37 @@ Result<ModelData> decodeGltf(std::span<const u8> bytes, const UriReader& readUri
             }
         }
     }
+    // Skins: joint node lists + optional inverse bind matrices.
+    for (usize s = 0; s < root["skins"].size(); ++s) {
+        const json::Value& skin = root["skins"][s];
+        ModelSkin out;
+        out.name = std::string(skin["name"].asString());
+        if (const auto skel = integer(skin["skeleton"]); skel && *skel < nodeCount) {
+            out.skeletonRoot = static_cast<i32>(*skel);
+        }
+        for (const json::Value& joint : skin["joints"].asArray()) {
+            const auto index = integer(joint);
+            if (!index || *index >= nodeCount) {
+                return fail("gltf: skin {} references an invalid joint node", s);
+            }
+            out.joints.push_back(static_cast<u32>(*index));
+        }
+        if (const auto ibmAccessor = integer(skin["inverseBindMatrices"])) {
+            auto matrices = decoder.mat4(*ibmAccessor);
+            if (!matrices) {
+                return std::unexpected(matrices.error());
+            }
+            if (matrices->size() != out.joints.size()) {
+                return fail("gltf: skin {}: inverseBindMatrices count ({}) does not match joints ({})", s,
+                            matrices->size(), out.joints.size());
+            }
+            out.inverseBindMatrices = std::move(*matrices);
+        } else {
+            out.inverseBindMatrices.assign(out.joints.size(), Mat4(1.0f));
+        }
+        model.skins.push_back(std::move(out));
+    }
+
     // Animations: each channel samples one property of one node.
     for (usize a = 0; a < root["animations"].size(); ++a) {
         const json::Value& animation = root["animations"][a];

@@ -463,3 +463,88 @@ TEST(Gltf, DecodesPbrTexturesAlphaMaskAndDoubleSided) {
     EXPECT_FALSE(defaults.doubleSided);
     EXPECT_FALSE(defaults.blend);
 }
+
+TEST(Gltf, DecodesSkinsInverseBindMatricesAndVertexJointWeights) {
+    Buffer buffer;
+    // 3 vertices forming one triangle.
+    const std::array<Vec3, 3> positions = {Vec3(0.0f, 0.0f, 0.0f), Vec3(1.0f, 0.0f, 0.0f), Vec3(0.0f, 2.0f, 0.0f)};
+    const std::array<u16, 12> joints = {
+        0, 0, 0, 0,  // vertex 0: joint 0
+        0, 1, 0, 0,  // vertex 1: joint 0 + 1
+        1, 0, 0, 0,  // vertex 2: joint 1
+    };
+    const std::array<Vec4, 3> weights = {
+        Vec4(1.0f, 0.0f, 0.0f, 0.0f),
+        Vec4(0.25f, 0.75f, 0.0f, 0.0f),
+        Vec4(2.0f, 0.0f, 0.0f, 0.0f),  // unnormalized -> normalized to (1,0,0,0)
+    };
+    const std::array<Mat4, 2> ibms = {
+        Mat4(1.0f),
+        glm::translate(Mat4(1.0f), Vec3(0.0f, -1.0f, 0.0f)),
+    };
+
+    const usize posView = buffer.view(positions.data(), sizeof(positions));
+    const usize jntView = buffer.view(joints.data(), sizeof(joints));
+    const usize wgtView = buffer.view(weights.data(), sizeof(weights));
+    const usize ibmView = buffer.view(ibms.data(), sizeof(ibms));
+
+    const json::Object root = {
+        {"asset", json::Object{{"version", "2.0"}}},
+        {"buffers", json::Array{json::Object{{"byteLength", static_cast<f64>(buffer.bytes.size())}}}},
+        {"bufferViews", buffer.views},
+        {"accessors",
+         json::Array{
+             json::Object{{"bufferView", static_cast<f64>(posView)}, {"componentType", 5126}, {"count", 3}, {"type", "VEC3"}},
+             json::Object{{"bufferView", static_cast<f64>(jntView)}, {"componentType", 5123}, {"count", 3}, {"type", "VEC4"}},
+             json::Object{{"bufferView", static_cast<f64>(wgtView)}, {"componentType", 5126}, {"count", 3}, {"type", "VEC4"}},
+             json::Object{{"bufferView", static_cast<f64>(ibmView)}, {"componentType", 5126}, {"count", 2}, {"type", "MAT4"}},
+         }},
+        {"meshes",
+         json::Array{json::Object{
+             {"name", "SkinnedTri"},
+             {"primitives",
+              json::Array{json::Object{
+                  {"attributes", json::Object{{"POSITION", 0}, {"JOINTS_0", 1}, {"WEIGHTS_0", 2}}}}}}}}},
+        {"nodes",
+         json::Array{
+             json::Object{{"name", "MeshNode"}, {"mesh", 0}, {"skin", 0}},
+             json::Object{{"name", "RootBone"}, {"children", json::Array{2}}},
+             json::Object{{"name", "TipBone"}, {"translation", json::Array{0.0, 1.0, 0.0}}},
+         }},
+        {"skins",
+         json::Array{json::Object{
+             {"name", "Armature"},
+             {"skeleton", 1},
+             {"joints", json::Array{1, 2}},
+             {"inverseBindMatrices", 3},
+         }}},
+        {"scenes", json::Array{json::Object{{"nodes", json::Array{0, 1}}}}},
+    };
+
+    const auto model = decodeGltf(glb(json::write(json::Value(root)), buffer.bytes));
+    ASSERT_TRUE(model.has_value()) << model.error().message;
+    ASSERT_EQ(model->skins.size(), 1u);
+    const ModelSkin& skin = model->skins[0];
+    EXPECT_EQ(skin.name, "Armature");
+    EXPECT_EQ(skin.skeletonRoot, 1);
+    ASSERT_EQ(skin.joints.size(), 2u);
+    EXPECT_EQ(skin.joints[0], 1u);
+    EXPECT_EQ(skin.joints[1], 2u);
+    ASSERT_EQ(skin.inverseBindMatrices.size(), 2u);
+    EXPECT_EQ(skin.inverseBindMatrices[0], Mat4(1.0f));
+    EXPECT_EQ(Vec3(skin.inverseBindMatrices[1][3]), Vec3(0.0f, -1.0f, 0.0f));
+
+    ASSERT_EQ(model->nodes.size(), 3u);
+    EXPECT_EQ(model->nodes[0].skin, 0);
+    EXPECT_EQ(model->nodes[1].skin, -1);
+
+    ASSERT_EQ(model->meshes.size(), 1u);
+    const MeshData& mesh = model->meshes[0].primitives[0].mesh;
+    ASSERT_TRUE(mesh.skinned());
+    EXPECT_EQ(mesh.skinning[1].joints[0], 0u);
+    EXPECT_EQ(mesh.skinning[1].joints[1], 1u);
+    EXPECT_FLOAT_EQ(mesh.skinning[1].weights.x, 0.25f);
+    EXPECT_FLOAT_EQ(mesh.skinning[1].weights.y, 0.75f);
+    EXPECT_EQ(mesh.skinning[2].joints[0], 1u);
+    EXPECT_FLOAT_EQ(mesh.skinning[2].weights.x, 1.0f);
+}
