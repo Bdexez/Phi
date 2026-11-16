@@ -7,6 +7,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -85,6 +86,10 @@ public:
     /// Writes every entity owning at least one registered component, apart
     /// from Transient ones; the world is only read.
     [[nodiscard]] std::string save(const ecs::World& world) const;
+    /// Writes only the specified entities (ignoring dead ones or ones with no
+    /// registered components). References between them are preserved.
+    [[nodiscard]] std::string saveEntities(const ecs::World& world,
+                                           std::span<const ecs::Entity> entities) const;
     /// Creates the file's entities in `world`, with their components; the
     /// world's existing entities are kept. Components no serializer knows
     /// are skipped. Returns the created entities, in file order.

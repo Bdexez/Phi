@@ -3,6 +3,7 @@
 #include <phi/core/Config.hpp>
 #include <phi/core/Log.hpp>
 #include <phi/scene/Components.hpp>
+#include <phi/scene/LevelStreaming.hpp>
 #include <phi/scene/Scene.hpp>
 
 #include <algorithm>
@@ -221,34 +222,48 @@ ComponentSerializers ComponentSerializers::withSceneComponents() {
     serializers.add<WorldTransform>(
         "WorldTransform", [](const WorldTransform&, Fields&, const EntityRefs&) {},
         [](WorldTransform&, const Fields&, const EntityRefs&) -> Result<> { return {}; });
+    serializers.add<LevelStreamingVolume>(
+        "LevelStreamingVolume",
+        [](const LevelStreamingVolume& vol, Fields& out, const EntityRefs&) {
+            out["sub_level_name"] = vol.subLevelName;
+            out["asset_path"] = vol.assetPath;
+            out["extents"] = formatField(vol.extents);
+            out["unload_margin"] = formatField(vol.unloadMargin);
+            out["offset"] = formatField(vol.offset);
+            out["enabled"] = formatField(vol.enabled);
+            out["always_loaded"] = formatField(vol.alwaysLoaded);
+        },
+        [](LevelStreamingVolume& vol, const Fields& in, const EntityRefs&) -> Result<> {
+            if (auto r = parseField(in, "sub_level_name", vol.subLevelName); !r) return r;
+            if (auto r = parseField(in, "asset_path", vol.assetPath); !r) return r;
+            if (auto r = parseField(in, "extents", vol.extents); !r) return r;
+            if (auto r = parseField(in, "unload_margin", vol.unloadMargin); !r) return r;
+            if (auto r = parseField(in, "offset", vol.offset); !r) return r;
+            if (auto r = parseField(in, "enabled", vol.enabled); !r) return r;
+            return parseField(in, "always_loaded", vol.alwaysLoaded);
+        });
     return serializers;
 }
 
-std::string ComponentSerializers::save(const ecs::World& world) const {
-    // First number the entities owning a registered component, in slot
-    // order (stable across saves), so references can be written...
+std::string ComponentSerializers::saveEntities(const ecs::World& world,
+                                               std::span<const ecs::Entity> entities) const {
     EntityRefs refs;
     refs.world_ = &world;
-    // Transient entities stay out, with everything below them.
-    std::unordered_set<u32> transient;
-    world.view<const Transient>().each([&](ecs::Entity root, const Transient&) {
-        for (const ecs::Entity part : branch(world, root)) {
-            transient.insert(part.index);
-        }
-    });
     std::vector<ecs::Entity> saved;
-    for (u32 slot = 0; slot < world.slotCount(); ++slot) {
-        const ecs::Entity entity = world.entityAt(slot);
-        const bool known = world.alive(entity) && !transient.contains(slot) &&
-                           std::any_of(entries_.begin(), entries_.end(),
+    saved.reserve(entities.size());
+    std::unordered_set<u32> seenSlots;
+    for (const ecs::Entity entity : entities) {
+        if (!world.alive(entity) || !seenSlots.insert(entity.index).second) {
+            continue;
+        }
+        const bool known = std::any_of(entries_.begin(), entries_.end(),
                                        [&](const Entry& entry) { return entry.has(world, entity); });
         if (known) {
-            refs.fileIdOfSlot_[slot] = static_cast<u32>(saved.size());
+            refs.fileIdOfSlot_[entity.index] = static_cast<u32>(saved.size());
             saved.push_back(entity);
         }
     }
 
-    // ...then write them.
     std::string text = "# phi scene\n";
     for (usize id = 0; id < saved.size(); ++id) {
         text += std::format("\n[entity.{}]\n", id);
@@ -267,6 +282,24 @@ std::string ComponentSerializers::save(const ecs::World& world) const {
         }
     }
     return text;
+}
+
+std::string ComponentSerializers::save(const ecs::World& world) const {
+    // Transient entities stay out, with everything below them.
+    std::unordered_set<u32> transient;
+    world.view<const Transient>().each([&](ecs::Entity root, const Transient&) {
+        for (const ecs::Entity part : branch(world, root)) {
+            transient.insert(part.index);
+        }
+    });
+    std::vector<ecs::Entity> candidates;
+    for (u32 slot = 0; slot < world.slotCount(); ++slot) {
+        const ecs::Entity entity = world.entityAt(slot);
+        if (world.alive(entity) && !transient.contains(slot)) {
+            candidates.push_back(entity);
+        }
+    }
+    return saveEntities(world, candidates);
 }
 
 Result<std::vector<ecs::Entity>> ComponentSerializers::load(ecs::World& world, std::string_view text) const {

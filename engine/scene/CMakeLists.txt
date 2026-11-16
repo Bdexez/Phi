@@ -1,6 +1,8 @@
 phi_add_library(scene
     SOURCES
         src/Bvh.cpp
+        src/LevelStreaming.cpp
+        src/Prefab.cpp
         src/Scene.cpp
         src/Serialization.cpp
     PUBLIC_DEPS

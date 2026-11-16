@@ -47,6 +47,7 @@ add_executable(phi_tests
     rhi/RhiTests.cpp
     scene/BvhTests.cpp
     scene/SceneTests.cpp
+    scene/StreamingTests.cpp
     ui/UiTests.cpp
     robustness/MutationTests.cpp
     integration/HeadlessEngineTests.cpp)
