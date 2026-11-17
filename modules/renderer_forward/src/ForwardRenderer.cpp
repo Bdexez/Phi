@@ -75,13 +75,40 @@ Result<> ForwardRenderer::initialize() {
     shadowSamplerDesc.debugName = "shadow sampler";
     shadowSampler_ = device_.createSampler(shadowSamplerDesc);
 
-    // --- Frame constants and shadow map (set 0) ------------------------------------
+    // --- Frame constants, shadow map, and Forward+ light grid (set 0) ---------------
     frameLayout_ = device_.createBindGroupLayout({
         {{0, rhi::BindingType::UniformBuffer,
           rhi::ShaderStage::Vertex | rhi::ShaderStage::Fragment},
-         {1, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment}},
+         {1, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment},
+         {2, rhi::BindingType::StorageBuffer, rhi::ShaderStage::Fragment},
+         {3, rhi::BindingType::StorageBuffer, rhi::ShaderStage::Fragment},
+         {4, rhi::BindingType::StorageBuffer, rhi::ShaderStage::Fragment}},
         "frame layout",
     });
+    clusterCullLayout_ = device_.createBindGroupLayout({
+        {{0, rhi::BindingType::StorageBuffer, rhi::ShaderStage::Compute},
+         {1, rhi::BindingType::StorageBuffer, rhi::ShaderStage::Compute},
+         {2, rhi::BindingType::StorageBuffer, rhi::ShaderStage::Compute},
+         {3, rhi::BindingType::UniformBuffer, rhi::ShaderStage::Compute}},
+        "cluster cull layout",
+    });
+    {
+        auto& assets = engine_.services().get<assets::AssetManager>();
+        const auto clusterShaderBin =
+            assets.load<assets::ShaderBinary>("engine:/shaders/cluster_cull.comp.spv");
+        if (!clusterShaderBin) {
+            return std::unexpected(clusterShaderBin.error());
+        }
+        const rhi::ShaderHandle clusterShader = device_.createShader(
+            {rhi::ShaderStage::Compute, (*clusterShaderBin)->words, "main", "cluster_cull.comp"});
+        rhi::ComputePipelineDesc cullDesc;
+        cullDesc.computeShader = clusterShader;
+        cullDesc.bindGroupLayouts = {clusterCullLayout_};
+        cullDesc.debugName = "forward.cluster_cull";
+        clusterCullPipeline_ = device_.createComputePipeline(cullDesc);
+        device_.destroyShader(clusterShader);
+    }
+
     for (u32 slot = 0; slot < device_.framesInFlight(); ++slot) {
         rhi::BufferDesc bufferDesc;
         bufferDesc.size = sizeof(render::FrameUniforms);
@@ -90,19 +117,75 @@ Result<> ForwardRenderer::initialize() {
         bufferDesc.debugName = "frame uniforms";
         frameBuffers_.push_back(device_.createBuffer(bufferDesc));
 
+        rhi::BufferDesc lightsDesc;
+        lightsDesc.size = render::FrameUniforms::kMaxClusteredPointLights * sizeof(render::ClusteredPointLight);
+        lightsDesc.usage = rhi::BufferUsage::Storage;
+        lightsDesc.memory = rhi::MemoryUsage::CpuToGpu;
+        lightsDesc.debugName = "clustered point lights";
+        clusteredLightBuffers_.push_back(device_.createBuffer(lightsDesc));
+
+        rhi::BufferDesc countsDesc;
+        countsDesc.size = render::FrameUniforms::kClusterCount * sizeof(u32);
+        countsDesc.usage = rhi::BufferUsage::Storage;
+        countsDesc.memory = rhi::MemoryUsage::GpuOnly;
+        countsDesc.debugName = "cluster light counts";
+        clusterCountBuffers_.push_back(device_.createBuffer(countsDesc));
+
+        rhi::BufferDesc indicesDesc;
+        indicesDesc.size =
+            static_cast<u64>(render::FrameUniforms::kClusterCount) * render::FrameUniforms::kMaxLightsPerCluster *
+            sizeof(u32);
+        indicesDesc.usage = rhi::BufferUsage::Storage;
+        indicesDesc.memory = rhi::MemoryUsage::GpuOnly;
+        indicesDesc.debugName = "cluster light indices";
+        clusterIndexBuffers_.push_back(device_.createBuffer(indicesDesc));
+
+        rhi::BufferDesc cullUniformDesc;
+        cullUniformDesc.size = sizeof(ClusterCullUniforms);
+        cullUniformDesc.usage = rhi::BufferUsage::Uniform;
+        cullUniformDesc.memory = rhi::MemoryUsage::CpuToGpu;
+        cullUniformDesc.debugName = "cluster cull uniforms";
+        clusterCullUniformBuffers_.push_back(device_.createBuffer(cullUniformDesc));
+
         rhi::BindGroupDesc groupDesc;
         groupDesc.layout = frameLayout_;
         rhi::BindGroupEntry uniforms;
         uniforms.binding = 0;
         uniforms.buffer = frameBuffers_.back();
-        groupDesc.entries.push_back(uniforms);
         rhi::BindGroupEntry shadows;
         shadows.binding = 1;
         shadows.texture = shadowMap_;
         shadows.sampler = shadowSampler_;
-        groupDesc.entries.push_back(shadows);
+        rhi::BindGroupEntry lightsEntry;
+        lightsEntry.binding = 2;
+        lightsEntry.buffer = clusteredLightBuffers_.back();
+        rhi::BindGroupEntry countsEntry;
+        countsEntry.binding = 3;
+        countsEntry.buffer = clusterCountBuffers_.back();
+        rhi::BindGroupEntry indicesEntry;
+        indicesEntry.binding = 4;
+        indicesEntry.buffer = clusterIndexBuffers_.back();
+        groupDesc.entries = {uniforms, shadows, lightsEntry, countsEntry, indicesEntry};
         groupDesc.debugName = "frame bind group";
         frameBindGroups_.push_back(device_.createBindGroup(groupDesc));
+
+        rhi::BindGroupDesc cullGroupDesc;
+        cullGroupDesc.layout = clusterCullLayout_;
+        rhi::BindGroupEntry cullLights;
+        cullLights.binding = 0;
+        cullLights.buffer = clusteredLightBuffers_.back();
+        rhi::BindGroupEntry cullCounts;
+        cullCounts.binding = 1;
+        cullCounts.buffer = clusterCountBuffers_.back();
+        rhi::BindGroupEntry cullIndices;
+        cullIndices.binding = 2;
+        cullIndices.buffer = clusterIndexBuffers_.back();
+        rhi::BindGroupEntry cullUniforms;
+        cullUniforms.binding = 3;
+        cullUniforms.buffer = clusterCullUniformBuffers_.back();
+        cullGroupDesc.entries = {cullLights, cullCounts, cullIndices, cullUniforms};
+        cullGroupDesc.debugName = "cluster cull bind group";
+        clusterCullBindGroups_.push_back(device_.createBindGroup(cullGroupDesc));
     }
 
     // --- Material resources (set 1) --------------------------------------------------
@@ -210,6 +293,28 @@ void ForwardRenderer::shutdown() {
     for (const rhi::BufferHandle buffer : frameBuffers_) {
         device_.destroyBuffer(buffer);
     }
+    for (const rhi::BindGroupHandle group : clusterCullBindGroups_) {
+        device_.destroyBindGroup(group);
+    }
+    for (const rhi::BufferHandle buffer : clusteredLightBuffers_) {
+        device_.destroyBuffer(buffer);
+    }
+    for (const rhi::BufferHandle buffer : clusterCountBuffers_) {
+        device_.destroyBuffer(buffer);
+    }
+    for (const rhi::BufferHandle buffer : clusterIndexBuffers_) {
+        device_.destroyBuffer(buffer);
+    }
+    for (const rhi::BufferHandle buffer : clusterCullUniformBuffers_) {
+        device_.destroyBuffer(buffer);
+    }
+    device_.destroyPipeline(clusterCullPipeline_);
+    device_.destroyBindGroupLayout(clusterCullLayout_);
+    clusterCullBindGroups_.clear();
+    clusteredLightBuffers_.clear();
+    clusterCountBuffers_.clear();
+    clusterIndexBuffers_.clear();
+    clusterCullUniformBuffers_.clear();
     frameBindGroups_.clear();
     frameBuffers_.clear();
 
@@ -585,7 +690,7 @@ void ForwardRenderer::renderShadowPass(rhi::ICommandList& commands, ecs::World* 
 }
 
 void ForwardRenderer::updateFrameUniforms(const ecs::World* activeWorld, const render::CameraData& camera,
-                                          Extent2D extent, const FrameTime& time) {
+                                          const render::Camera& lens, Extent2D extent, const FrameTime& time) {
     const render::DirectionalLight& light = sun_;
 
     render::FrameUniforms uniforms;
@@ -616,8 +721,8 @@ void ForwardRenderer::updateFrameUniforms(const ecs::World* activeWorld, const r
         Vec4(static_cast<f32>(time.elapsed), static_cast<f32>(time.delta),
              static_cast<f32>(extent.width), static_cast<f32>(extent.height));
 
-    // Point lights: all of them if they fit, otherwise the closest to the
-    // camera (the light's range counts as closeness).
+    // Point lights: gather up to kMaxClusteredPointLights (1024) for Forward+
+    // clustered culling, keeping the closest to the camera when over budget.
     pointLights_.clear();
     if (activeWorld != nullptr) {
         activeWorld->view<const render::PointLight, const scene::WorldTransform>().each(
@@ -627,19 +732,45 @@ void ForwardRenderer::updateFrameUniforms(const ecs::World* activeWorld, const r
                                         glm::length(position - camera.position) - pointLight.range});
             });
     }
-    constexpr usize kMaxLights = render::FrameUniforms::kMaxPointLights;
-    if (pointLights_.size() > kMaxLights) {
-        std::ranges::nth_element(pointLights_, pointLights_.begin() + kMaxLights, {},
+    constexpr usize kMaxClustered = render::FrameUniforms::kMaxClusteredPointLights;
+    if (pointLights_.size() > kMaxClustered) {
+        std::ranges::nth_element(pointLights_, pointLights_.begin() + kMaxClustered, {},
                                  &PointLightCandidate::distance);
-        pointLights_.resize(kMaxLights);
+        pointLights_.resize(kMaxClustered);
     }
+    clusteredLights_.resize(pointLights_.size());
     for (usize i = 0; i < pointLights_.size(); ++i) {
         const PointLightCandidate& candidate = pointLights_[i];
-        uniforms.pointLightPositions[i] =
+        clusteredLights_[i].positionRange =
             Vec4(candidate.position, std::max(candidate.light->range, 1e-3f));
-        uniforms.pointLightColors[i] = Vec4(candidate.light->color * candidate.light->intensity, 1.0f);
+        clusteredLights_[i].color = Vec4(candidate.light->color * candidate.light->intensity, 1.0f);
     }
-    uniforms.pointLightCount.x = static_cast<f32>(pointLights_.size());
+    clusteredLightCount_ = static_cast<u32>(clusteredLights_.size());
+
+    // Also fill the legacy 16-light uniform array for custom features that read FrameUniforms directly.
+    const usize legacyCount = std::min<usize>(pointLights_.size(), render::FrameUniforms::kMaxPointLights);
+    for (usize i = 0; i < legacyCount; ++i) {
+        uniforms.pointLightPositions[i] = clusteredLights_[i].positionRange;
+        uniforms.pointLightColors[i] = clusteredLights_[i].color;
+    }
+    uniforms.pointLightCount.x = static_cast<f32>(legacyCount);
+
+    const f32 zNear = std::isfinite(lens.nearPlane) ? std::max(lens.nearPlane, 1e-3f) : 0.1f;
+    const f32 zFar = std::isfinite(lens.farPlane) ? std::max(lens.farPlane, zNear + 1.0f) : 500.0f;
+    const f32 clusterScale =
+        static_cast<f32>(render::FrameUniforms::kClusterGridZ) / std::log2(zFar / zNear);
+    uniforms.clusterParams = Vec4(zNear, zFar, static_cast<f32>(clusteredLightCount_), clusterScale);
+
+    const u32 slot = device_.frameSlot();
+    if (!clusteredLights_.empty()) {
+        device_.writeBuffer(clusteredLightBuffers_[slot],
+                            rhi::asBytes(std::span<const render::ClusteredPointLight>(clusteredLights_)));
+        ClusterCullUniforms cullUniforms;
+        cullUniforms.view = camera.view;
+        cullUniforms.inverseProjection = glm::inverse(camera.projection);
+        cullUniforms.params = Vec4(zNear, zFar, static_cast<f32>(clusteredLightCount_), 0.0f);
+        device_.writeBuffer(clusterCullUniformBuffers_[slot], rhi::asBytes(cullUniforms));
+    }
 
     // Spot lights, chosen the same way.
     spotLights_.clear();
@@ -675,15 +806,15 @@ void ForwardRenderer::updateFrameUniforms(const ecs::World* activeWorld, const r
         }
         const Vec3 up = std::abs(candidate.direction.y) > 0.99f ? Vec3(1.0f, 0.0f, 0.0f) : Vec3(0.0f, 1.0f, 0.0f);
         const Mat4 world = glm::inverse(glm::lookAt(candidate.position, candidate.position + candidate.direction, up));
-        render::Camera lens;
-        lens.verticalFov = std::min(2.0f * outer + glm::radians(2.0f), glm::radians(170.0f));
-        lens.nearPlane = std::clamp(spot.range * 0.005f, 0.02f, 0.5f);
-        lens.farPlane = std::max(spot.range, lens.nearPlane * 2.0f);
-        const render::CameraData view = render::makeCameraData(world, lens, 1.0f);
+        render::Camera spotLens;
+        spotLens.verticalFov = std::min(2.0f * outer + glm::radians(2.0f), glm::radians(170.0f));
+        spotLens.nearPlane = std::clamp(spot.range * 0.005f, 0.02f, 0.5f);
+        spotLens.farPlane = std::max(spot.range, spotLens.nearPlane * 2.0f);
+        const render::CameraData view = render::makeCameraData(world, spotLens, 1.0f);
         const auto index = static_cast<u32>(spotShadowViews_.size());
         uniforms.spotShadows[index] = view.viewProjection;
         // One texel spans 2 tan(fov / 2) / size per unit of distance.
-        const f32 texelPerMeter = 2.0f * std::tan(lens.verticalFov * 0.5f) / static_cast<f32>(shadowMapSize_);
+        const f32 texelPerMeter = 2.0f * std::tan(spotLens.verticalFov * 0.5f) / static_cast<f32>(shadowMapSize_);
         uniforms.spotShadowParams[i] = Vec4(static_cast<f32>(index), 2e-4f, 1.5f * texelPerMeter, 0.0f);
         spotShadowViews_.push_back(view);
     }
@@ -734,6 +865,21 @@ void ForwardRenderer::updateFrameUniforms(const ecs::World* activeWorld, const r
     }
 
     device_.writeBuffer(frameBuffers_[device_.frameSlot()], rhi::asBytes(uniforms));
+}
+
+void ForwardRenderer::cullClusteredLights(rhi::ICommandList& commands) {
+    if (clusteredLightCount_ == 0 || !clusterCullPipeline_.valid()) {
+        return;
+    }
+    commands.beginDebugGroup("cluster_cull");
+    commands.bindPipeline(clusterCullPipeline_);
+    commands.bindBindGroup(0, clusterCullBindGroups_[device_.frameSlot()]);
+    // Grid is 16 x 9 x 24, workgroup is 4 x 3 x 4 -> 4 x 3 x 6 groups.
+    commands.dispatch(render::FrameUniforms::kClusterGridX / 4u,
+                      render::FrameUniforms::kClusterGridY / 3u,
+                      render::FrameUniforms::kClusterGridZ / 4u);
+    commands.computeBarrier();
+    commands.endDebugGroup();
 }
 
 void ForwardRenderer::renderScene(rhi::ICommandList& commands, rhi::TextureHandle target,
@@ -797,9 +943,10 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
 
         // Camera: the scene's primary camera, or a default vantage point.
         const f32 aspect = static_cast<f32>(extent_.width) / static_cast<f32>(extent_.height);
+        render::Camera activeLens{};
         render::CameraData camera = render::makeCameraData(
             glm::inverse(glm::lookAt(Vec3(0.0f, 2.0f, 6.0f), Vec3(0.0f), Vec3(0.0f, 1.0f, 0.0f))),
-            render::Camera{}, aspect);
+            activeLens, aspect);
         if (activeWorld != nullptr) {
             // Several primary cameras: the lowest entity slot wins, whatever
             // order the components are stored in.
@@ -809,6 +956,7 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
                     const scene::WorldTransform& transform) {
                     if (candidate.primary && entity.index < chosen) {
                         camera = render::makeCameraData(transform.matrix, candidate, aspect);
+                        activeLens = candidate;
                         chosen = entity.index;
                     }
                 });
@@ -816,8 +964,9 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
 
         sun_ = findSun(activeWorld);
         updateShadowView(camera);
-        updateFrameUniforms(activeWorld, camera, extent_, time);
+        updateFrameUniforms(activeWorld, camera, activeLens, extent_, time);
         renderShadowPass(commands, activeWorld, time);
+        cullClusteredLights(commands);
         // Swapchain images cannot be read back once presented: when rendering
         // to a window, a capture also goes to the capture target, through the
         // post pass with HDR, or by drawing the scene a second time without.

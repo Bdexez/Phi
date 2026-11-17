@@ -102,8 +102,9 @@ private:
     [[nodiscard]] Extent2D targetExtent() const;
     void ensureDepthTarget(Extent2D extent);
     void ensureCaptureTarget(Extent2D extent);
-    void updateFrameUniforms(const ecs::World* activeWorld, const render::CameraData& camera, Extent2D extent,
-                             const FrameTime& time);
+    void updateFrameUniforms(const ecs::World* activeWorld, const render::CameraData& camera,
+                             const render::Camera& lens, Extent2D extent, const FrameTime& time);
+    void cullClusteredLights(rhi::ICommandList& commands);
     [[nodiscard]] static render::DirectionalLight findSun(const ecs::World* activeWorld);
     /// Fits the sun's shadow volume around the camera's nearby view.
     void updateShadowView(const render::CameraData& camera);
@@ -156,6 +157,22 @@ private:
     rhi::BindGroupLayoutHandle frameLayout_;
     std::vector<rhi::BufferHandle> frameBuffers_;
     std::vector<rhi::BindGroupHandle> frameBindGroups_;
+
+    // Forward+ 3D froxel clustered point light culling (16 x 9 x 24 clusters, up to 1024 lights).
+    struct ClusterCullUniforms {
+        Mat4 view{1.0f};
+        Mat4 inverseProjection{1.0f};
+        Vec4 params{0.1f, 500.0f, 0.0f, 0.0f};  // x: zNear, y: zFar, z: lightCount
+    };
+    rhi::BindGroupLayoutHandle clusterCullLayout_;
+    rhi::PipelineHandle clusterCullPipeline_;
+    std::vector<rhi::BufferHandle> clusteredLightBuffers_;
+    std::vector<rhi::BufferHandle> clusterCountBuffers_;
+    std::vector<rhi::BufferHandle> clusterIndexBuffers_;
+    std::vector<rhi::BufferHandle> clusterCullUniformBuffers_;
+    std::vector<rhi::BindGroupHandle> clusterCullBindGroups_;
+    std::vector<render::ClusteredPointLight> clusteredLights_;  ///< Reused across frames.
+    u32 clusteredLightCount_ = 0;
 
     // Scene resources
     rhi::BindGroupLayoutHandle materialLayout_;

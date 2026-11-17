@@ -9,6 +9,11 @@
 #define PHI_FRAME_UNIFORMS_GLSL
 
 #define PHI_MAX_POINT_LIGHTS 16
+#define PHI_MAX_CLUSTERED_POINT_LIGHTS 1024
+#define PHI_CLUSTER_X 16u
+#define PHI_CLUSTER_Y 9u
+#define PHI_CLUSTER_Z 24u
+#define PHI_MAX_LIGHTS_PER_CLUSTER 64u
 #define PHI_SHADOW_CASCADES 4
 #define PHI_MAX_SPOT_LIGHTS 8
 #define PHI_SHADOWED_SPOT_LIGHTS 4
@@ -40,8 +45,14 @@ layout(set = 0, binding = 0) uniform FrameUniforms {
     vec4 skyGround;    // rgb: ground color, w: 1 when SkyLight active, 0 otherwise
     vec4 fogColor;     // rgb: inscattering color, w: density (0 = disabled)
     vec4 fogParams;    // x: heightFalloff, y: fogHeight, z: startDistance, w: maxOpacity
-    vec4 fogSunColor;  // rgb: directional inscattering color * intensity, w: exponent
+    vec4 fogSunColor;    // rgb: directional inscattering color * intensity, w: exponent
+    vec4 clusterParams;  // x: nearPlane, y: farPlane, z: clusteredPointLightCount, w: Z / log2(far/near)
 } frame;
+
+struct PhiClusteredPointLight {
+    vec4 positionRange;  // xyz: world position, w: range
+    vec4 color;          // rgb: color * intensity
+};
 
 // World to clip space of a shadow view: the sun's cascades, then spot
 // lights' shadows.
@@ -53,5 +64,16 @@ mat4 phiShadowView(uint view) {
 // a 4 x 2 atlas, the sun's cascades in the first row, spot lights' in the
 // second.
 layout(set = 0, binding = 1) uniform sampler2DShadow phiShadowMap;
+
+// Forward+ clustered light buffers (filled each frame by cluster_cull.comp).
+layout(std430, set = 0, binding = 2) readonly buffer PhiClusteredLights {
+    PhiClusteredPointLight phiClusteredLights[];
+};
+layout(std430, set = 0, binding = 3) readonly buffer PhiClusterLightCounts {
+    uint phiClusterLightCounts[];
+};
+layout(std430, set = 0, binding = 4) readonly buffer PhiClusterLightIndices {
+    uint phiClusterLightIndices[];
+};
 
 #endif

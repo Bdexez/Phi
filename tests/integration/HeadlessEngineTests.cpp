@@ -2499,3 +2499,92 @@ TEST(VulkanHeadless, SkinnedMeshDeformsByJointTransformsAndCastsShadows) {
     EXPECT_NEAR((*pose3)[0], (*pose3)[1], 5);
     EXPECT_EQ(test.device().validationErrorCount(), 0u);
 }
+
+TEST(VulkanHeadless, ClusteredForwardPlusSupportsManyPointLights) {
+    Config config;
+    config.set("rhi.validation", "true");
+    config.set("renderer.hdr", "false");
+    config.set("renderer.shadows", "false");
+    log::setLevel(log::Level::Warn);
+    TestEngine test({"window_null", "rhi_vulkan", "renderer_forward"}, config);
+    log::setLevel(log::Level::Info);
+    if (!test.ready()) {
+        GTEST_SKIP() << "Vulkan is not available here: " << test.loadError << test.initError;
+    }
+    test.renderer().setClearColor(Vec4(0.0f, 0.0f, 0.0f, 1.0f));
+
+    // Top-down camera viewing a large flat white floor at y = 0.
+    const ecs::Entity camera = test.scene().createEntity("camera");
+    render::Camera lens;
+    test.world().emplace<render::Camera>(camera, lens);
+    auto& camT = test.world().get<scene::Transform>(camera);
+    camT.position = Vec3(0.0f, 18.0f, 0.0f);
+    camT.rotation = glm::angleAxis(glm::radians(-90.0f), Vec3(1.0f, 0.0f, 0.0f));
+
+    // Turn off directional & ambient light so ONLY clustered point lights illuminate the floor.
+    const ecs::Entity sun = test.scene().createEntity("sun");
+    test.world().emplace<render::DirectionalLight>(
+        sun, render::DirectionalLight{.intensity = 0.0f, .ambient = Vec3(0.0f), .castShadows = false});
+
+    render::MaterialDesc whiteMat;
+    whiteMat.baseColor = Vec4(1.0f);
+    whiteMat.specular = 0.0f;
+    const ecs::Entity floor = test.scene().createEntity("floor");
+    test.world().emplace<render::MeshRenderer>(
+        floor, test.renderer().createMesh(assets::makePlane(40.0f)), test.renderer().createMaterial(whiteMat));
+
+    // Place 24 near-camera blue lights around the center (far exceeding the legacy 16-light limit)
+    // PLUS a 25th far green light at (-8, 1, 0) and a 26th far red light at (+8, 1, 0).
+    // Under the old 16-light cap, the far green & red lights would have been dropped!
+    for (int i = 0; i < 24; ++i) {
+        const f32 angle = static_cast<f32>(i) * (6.2831853f / 24.0f);
+        const ecs::Entity l = test.scene().createEntity("near_light");
+        test.world().get<scene::Transform>(l).position = Vec3(std::cos(angle) * 2.5f, 1.0f, std::sin(angle) * 2.5f);
+        test.world().emplace<render::PointLight>(
+            l, render::PointLight{.color = Vec3(0.0f, 0.0f, 1.0f), .intensity = 2.0f, .range = 3.5f});
+    }
+    const ecs::Entity farGreen = test.scene().createEntity("far_green");
+    test.world().get<scene::Transform>(farGreen).position = Vec3(-8.0f, 1.0f, 0.0f);
+    test.world().emplace<render::PointLight>(
+        farGreen, render::PointLight{.color = Vec3(0.0f, 1.0f, 0.0f), .intensity = 8.0f, .range = 4.0f});
+
+    const ecs::Entity farRed = test.scene().createEntity("far_red");
+    test.world().get<scene::Transform>(farRed).position = Vec3(8.0f, 1.0f, 0.0f);
+    test.world().emplace<render::PointLight>(
+        farRed, render::PointLight{.color = Vec3(1.0f, 0.0f, 0.0f), .intensity = 8.0f, .range = 4.0f});
+
+    const std::filesystem::path path = std::filesystem::temp_directory_path() / "phi_tests_clustered_lights.png";
+    test.engine->tick();
+    test.renderer().requestScreenshot(path);
+    test.engine->tick();
+    const auto png = fs::readBinaryFile(path);
+    std::filesystem::remove(path);
+    ASSERT_TRUE(png.has_value());
+    const auto image = assets::decodePng(*png);
+    ASSERT_TRUE(image.has_value());
+
+    const render::CameraData view = render::makeCameraData(
+        test.world().get<scene::WorldTransform>(camera).matrix, lens,
+        static_cast<f32>(image->width) / static_cast<f32>(image->height));
+    const auto sampleWorld = [&](const Vec3& worldPos) {
+        const Vec4 clip = view.viewProjection * Vec4(worldPos, 1.0f);
+        const u32 x = static_cast<u32>((clip.x / clip.w * 0.5f + 0.5f) * static_cast<f32>(image->width));
+        const u32 y = static_cast<u32>((clip.y / clip.w * 0.5f + 0.5f) * static_cast<f32>(image->height));
+        const u8* px = image->pixels.data() + (y * image->width + x) * 4;
+        return std::array<u8, 3>{px[0], px[1], px[2]};
+    };
+
+    const auto greenSpot = sampleWorld(Vec3(-8.0f, 0.0f, 0.0f));
+    const auto redSpot = sampleWorld(Vec3(8.0f, 0.0f, 0.0f));
+    const auto blueRing = sampleWorld(Vec3(0.0f, 0.0f, 2.5f));
+    const auto darkCorner = sampleWorld(Vec3(0.0f, 0.0f, -9.0f));
+
+    // All 26 lights (including the distant #25 green and #26 red beyond the legacy 16-light cap) work!
+    EXPECT_GT(greenSpot[1], 180);
+    EXPECT_LT(greenSpot[0], 10);
+    EXPECT_GT(redSpot[0], 180);
+    EXPECT_LT(redSpot[1], 10);
+    EXPECT_GT(blueRing[2], 150);
+    EXPECT_LT(darkCorner[0] + darkCorner[1] + darkCorner[2], 10);
+    EXPECT_EQ(test.device().validationErrorCount(), 0u);
+}

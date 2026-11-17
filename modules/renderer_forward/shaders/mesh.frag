@@ -113,14 +113,27 @@ void main() {
     color += shadePbr(diffuseColor, f0, a2, normal, toCamera, normalize(-frame.lightDirection.xyz),
                       frame.lightColor.rgb * phiSunShadow(inWorldPosition, geometric));
 
-    // Point lights.
-    int pointLights = int(frame.pointLightCount.x);
-    for (int i = 0; i < pointLights; ++i) {
-        vec3 toLight = frame.pointLightPositions[i].xyz - inWorldPosition;
-        float attenuation = distanceFalloff(toLight, frame.pointLightPositions[i].w);
-        if (attenuation > 0.0) {
-            color += shadePbr(diffuseColor, f0, a2, normal, toCamera, normalize(toLight),
-                              frame.pointLightColors[i].rgb * attenuation);
+    // Point lights via Forward+ 3D froxel cluster grid (up to 1024 dynamic lights).
+    if (frame.clusterParams.z > 0.5) {
+        float viewDepth = max(-(frame.view * vec4(inWorldPosition, 1.0)).z, frame.clusterParams.x);
+        uint xTile = clamp(uint(gl_FragCoord.x / max(frame.timeAndExtent.z, 1.0) * float(PHI_CLUSTER_X)),
+                           0u, PHI_CLUSTER_X - 1u);
+        uint yTile = clamp(uint(gl_FragCoord.y / max(frame.timeAndExtent.w, 1.0) * float(PHI_CLUSTER_Y)),
+                           0u, PHI_CLUSTER_Y - 1u);
+        uint zSlice = clamp(uint(log2(viewDepth / frame.clusterParams.x) * frame.clusterParams.w),
+                            0u, PHI_CLUSTER_Z - 1u);
+        uint clusterIdx = (zSlice * PHI_CLUSTER_Y + yTile) * PHI_CLUSTER_X + xTile;
+        uint count = min(phiClusterLightCounts[clusterIdx], PHI_MAX_LIGHTS_PER_CLUSTER);
+        uint baseOffset = clusterIdx * PHI_MAX_LIGHTS_PER_CLUSTER;
+        for (uint k = 0u; k < count; ++k) {
+            uint lightIdx = phiClusterLightIndices[baseOffset + k];
+            vec4 posRange = phiClusteredLights[lightIdx].positionRange;
+            vec3 toLight = posRange.xyz - inWorldPosition;
+            float attenuation = distanceFalloff(toLight, posRange.w);
+            if (attenuation > 0.0) {
+                color += shadePbr(diffuseColor, f0, a2, normal, toCamera, normalize(toLight),
+                                  phiClusteredLights[lightIdx].color.rgb * attenuation);
+            }
         }
     }
 

@@ -63,6 +63,13 @@ struct FrameUniforms {
     /// Point lights beyond this count are dropped, farthest from the camera
     /// first.
     static constexpr u32 kMaxPointLights = 16;
+    /// Maximum dynamic point lights culled by the Forward+ 3D froxel cluster grid.
+    static constexpr u32 kMaxClusteredPointLights = 1024;
+    static constexpr u32 kClusterGridX = 16;
+    static constexpr u32 kClusterGridY = 9;
+    static constexpr u32 kClusterGridZ = 24;
+    static constexpr u32 kClusterCount = kClusterGridX * kClusterGridY * kClusterGridZ;
+    static constexpr u32 kMaxLightsPerCluster = 64;
     /// The same for spot lights.
     static constexpr u32 kMaxSpotLights = 8;
     /// Cascades of the sun's shadow map: the first row of a 4 x 2 atlas.
@@ -113,6 +120,15 @@ struct FrameUniforms {
     Vec4 fogParams{0.0f};
     /// ExponentialHeightFog: rgb = directionalInscatteringColor * intensity, w = exponent.
     Vec4 fogSunColor{0.0f};
+    /// Forward+ cluster grid: x = nearPlane, y = farPlane, z = clusteredPointLightCount,
+    /// w = kClusterGridZ / log2(farPlane / nearPlane).
+    Vec4 clusterParams{0.0f};
+};
+
+/// One point light entry in the Forward+ clustered light storage buffer (set 0, binding 2).
+struct ClusteredPointLight {
+    Vec4 positionRange{0.0f};  ///< xyz: world position, w: range
+    Vec4 color{0.0f};          ///< rgb: color * intensity
 };
 
 /// How a texture's values are stored: color images are authored in sRGB and

@@ -1,0 +1,96 @@
+#version 450
+
+// Forward+ 3D froxel cluster light culling (UE5 Light Grid pattern).
+// Divides the camera frustum into 16 x 9 x 24 clusters with logarithmic depth
+// slices and culls up to 1024 dynamic point lights into per-cluster index lists.
+layout(local_size_x = 4, local_size_y = 3, local_size_z = 4) in;
+
+const uvec3 kGridDims = uvec3(16u, 9u, 24u);
+const uint kMaxLightsPerCluster = 64u;
+
+struct ClusteredPointLight {
+    vec4 positionRange;  // xyz: world position, w: range
+    vec4 color;          // rgb: color * intensity, w: unused
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer LightBuffer {
+    ClusteredPointLight lights[];
+};
+
+layout(std430, set = 0, binding = 1) writeonly buffer ClusterCounts {
+    uint counts[];
+};
+
+layout(std430, set = 0, binding = 2) writeonly buffer ClusterIndices {
+    uint indices[];
+};
+
+layout(std140, set = 0, binding = 3) uniform ClusterCullUniforms {
+    mat4 view;
+    mat4 inverseProjection;
+    vec4 params;  // x: zNear, y: zFar, z: lightCount, w: unused
+} cull;
+
+vec3 screenToView(vec2 ndc) {
+    vec4 viewPos = cull.inverseProjection * vec4(ndc, 1.0, 1.0);
+    return viewPos.xyz / viewPos.w;
+}
+
+vec3 rayAtDepth(vec3 rayPoint, float depth) {
+    return rayPoint * (-depth / rayPoint.z);
+}
+
+void main() {
+    uvec3 tile = gl_GlobalInvocationID;
+    if (tile.x >= kGridDims.x || tile.y >= kGridDims.y || tile.z >= kGridDims.z) {
+        return;
+    }
+
+    float zNear = max(cull.params.x, 1e-3);
+    float zFar = max(cull.params.y, zNear + 1.0);
+    float sliceRatio = zFar / zNear;
+    float sliceNear = zNear * pow(sliceRatio, float(tile.z) / float(kGridDims.z));
+    float sliceFar = zNear * pow(sliceRatio, float(tile.z + 1u) / float(kGridDims.z));
+
+    vec2 uvMin = vec2(tile.xy) / vec2(kGridDims.xy);
+    vec2 uvMax = vec2(tile.xy + uvec2(1u)) / vec2(kGridDims.xy);
+    vec2 ndcMin = uvMin * 2.0 - 1.0;
+    vec2 ndcMax = uvMax * 2.0 - 1.0;
+
+    vec3 ray00 = screenToView(vec2(ndcMin.x, ndcMin.y));
+    vec3 ray10 = screenToView(vec2(ndcMax.x, ndcMin.y));
+    vec3 ray01 = screenToView(vec2(ndcMin.x, ndcMax.y));
+    vec3 ray11 = screenToView(vec2(ndcMax.x, ndcMax.y));
+
+    vec3 p0 = rayAtDepth(ray00, sliceNear);
+    vec3 p1 = rayAtDepth(ray10, sliceNear);
+    vec3 p2 = rayAtDepth(ray01, sliceNear);
+    vec3 p3 = rayAtDepth(ray11, sliceNear);
+    vec3 p4 = rayAtDepth(ray00, sliceFar);
+    vec3 p5 = rayAtDepth(ray10, sliceFar);
+    vec3 p6 = rayAtDepth(ray01, sliceFar);
+    vec3 p7 = rayAtDepth(ray11, sliceFar);
+
+    vec3 aabbMin = min(min(min(p0, p1), min(p2, p3)), min(min(p4, p5), min(p6, p7)));
+    vec3 aabbMax = max(max(max(p0, p1), max(p2, p3)), max(max(p4, p5), max(p6, p7)));
+
+    uint clusterIndex = (tile.z * kGridDims.y + tile.y) * kGridDims.x + tile.x;
+    uint baseOffset = clusterIndex * kMaxLightsPerCluster;
+    uint lightCount = uint(cull.params.z + 0.5);
+    uint visible = 0u;
+
+    for (uint i = 0u; i < lightCount; ++i) {
+        vec4 posRange = lights[i].positionRange;
+        vec3 centerView = (cull.view * vec4(posRange.xyz, 1.0)).xyz;
+        float radius = posRange.w;
+        vec3 closest = clamp(centerView, aabbMin, aabbMax);
+        vec3 diff = centerView - closest;
+        if (dot(diff, diff) <= radius * radius) {
+            if (visible < kMaxLightsPerCluster) {
+                indices[baseOffset + visible] = i;
+                ++visible;
+            }
+        }
+    }
+    counts[clusterIndex] = visible;
+}
