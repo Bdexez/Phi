@@ -182,7 +182,7 @@ struct BindGroupDesc {
 
 // --- Pipelines -----------------------------------------------------------------
 
-enum class VertexFormat : u8 { Float, Float2, Float3, Float4, UByte4Norm };
+enum class VertexFormat : u8 { Float, Float2, Float3, Float4, UByte4Norm, UInt4 };
 
 struct VertexAttribute {
     u32 location = 0;

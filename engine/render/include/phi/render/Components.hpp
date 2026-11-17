@@ -2,6 +2,7 @@
 
 #include <phi/core/Handle.hpp>
 #include <phi/core/Math.hpp>
+#include <phi/ecs/Entity.hpp>
 
 #include <vector>
 
@@ -31,6 +32,20 @@ struct MeshRenderer {
     MeshHandle mesh;
     MaterialHandle material;
     bool visible = true;
+};
+
+/// Skeletal skinning state attached alongside MeshRenderer on a skinned entity
+/// (UE5 USkeletalMeshComponent skinning palette).
+struct SkinnedMesh {
+    /// Joint index -> ECS joint entity driving that bone's WorldTransform.
+    std::vector<ecs::Entity> joints;
+    /// Mesh-to-joint-bind inverse bind matrices (one per joint).
+    std::vector<Mat4> inverseBindMatrices;
+    /// Skinning matrix palette uploaded to the GPU each frame:
+    ///   inverse(meshWorld) * jointWorld[j] * inverseBindMatrices[j].
+    /// Updated automatically by updateSkinnedMeshes(world) when `joints` is
+    /// non-empty, or populated directly for procedural skeletons.
+    std::vector<Mat4> boneMatrices;
 };
 
 /// One detail level inside a LodGroup (UE5 StaticMesh LOD screen size).

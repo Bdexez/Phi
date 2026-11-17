@@ -127,6 +127,8 @@ ecs::Entity instantiateModel(scene::Scene& scene, const assets::ModelData& model
     // Depth-first from the scene's roots. ModelData from decodeGltf is a
     // forest; the visited marks keep hand-made ones from looping.
     std::vector<u8> visited(model.nodes.size(), 0);
+    std::vector<ecs::Entity> nodeEntities(model.nodes.size());
+    std::vector<std::pair<ecs::Entity, u32>> skinnedHolders;
     std::vector<std::pair<u32, ecs::Entity>> pending;
     for (auto it = model.roots.rbegin(); it != model.roots.rend(); ++it) {
         pending.emplace_back(*it, root);
@@ -141,6 +143,7 @@ ecs::Entity instantiateModel(scene::Scene& scene, const assets::ModelData& model
         const assets::ModelNode& node = model.nodes[index];
         const ecs::Entity entity =
             scene.createEntity(node.name.empty() ? std::format("node {}", index) : node.name);
+        nodeEntities[index] = entity;
         scene::Transform& transform = world.get<scene::Transform>(entity);
         transform.position = node.translation;
         transform.rotation = node.rotation;
@@ -158,13 +161,56 @@ ecs::Entity instantiateModel(scene::Scene& scene, const assets::ModelData& model
                     world.emplace<scene::Parent>(holder, entity);
                 }
                 world.emplace<MeshRenderer>(holder, parts[part], materialOf(primitives[part].material));
+                if (node.skin >= 0 && static_cast<usize>(node.skin) < model.skins.size() &&
+                    primitives[part].mesh.skinned()) {
+                    skinnedHolders.emplace_back(holder, static_cast<u32>(node.skin));
+                }
             }
         }
         for (auto child = node.children.rbegin(); child != node.children.rend(); ++child) {
             pending.emplace_back(*child, entity);
         }
     }
+
+    for (const auto& [holder, skinIndex] : skinnedHolders) {
+        const assets::ModelSkin& srcSkin = model.skins[skinIndex];
+        SkinnedMesh skin;
+        skin.joints.reserve(srcSkin.joints.size());
+        for (const u32 jointNode : srcSkin.joints) {
+            skin.joints.push_back(jointNode < nodeEntities.size() ? nodeEntities[jointNode] : ecs::Entity{});
+        }
+        skin.inverseBindMatrices = srcSkin.inverseBindMatrices;
+        skin.boneMatrices.assign(srcSkin.joints.size(), Mat4(1.0f));
+        world.emplace<SkinnedMesh>(holder, std::move(skin));
+    }
     return root;
+}
+
+void updateSkinnedMeshes(ecs::World& world) {
+    world.view<SkinnedMesh>().each([&](ecs::Entity entity, SkinnedMesh& skin) {
+        if (skin.joints.empty()) {
+            return;
+        }
+        Mat4 invMeshWorld(1.0f);
+        if (const scene::WorldTransform* meshWorld = world.tryGet<scene::WorldTransform>(entity)) {
+            invMeshWorld = glm::inverse(meshWorld->matrix);
+        }
+        skin.boneMatrices.resize(skin.joints.size(), Mat4(1.0f));
+        for (usize j = 0; j < skin.joints.size(); ++j) {
+            const ecs::Entity joint = skin.joints[j];
+            if (!world.alive(joint)) {
+                skin.boneMatrices[j] = Mat4(1.0f);
+                continue;
+            }
+            const scene::WorldTransform* jointWorld = world.tryGet<scene::WorldTransform>(joint);
+            if (jointWorld == nullptr) {
+                skin.boneMatrices[j] = Mat4(1.0f);
+                continue;
+            }
+            const Mat4 ibm = j < skin.inverseBindMatrices.size() ? skin.inverseBindMatrices[j] : Mat4(1.0f);
+            skin.boneMatrices[j] = invMeshWorld * jointWorld->matrix * ibm;
+        }
+    });
 }
 
 }  // namespace phi::render

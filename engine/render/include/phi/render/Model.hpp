@@ -39,4 +39,9 @@ void releaseModel(IRenderer& renderer, ModelResources& resources);
 ecs::Entity instantiateModel(scene::Scene& scene, const assets::ModelData& model, const ModelResources& resources,
                              std::string_view name = "Model");
 
+/// Recomputes `SkinnedMesh::boneMatrices` for every skinned entity whose
+/// `joints` list is non-empty, from the current `WorldTransform`s of the mesh
+/// and its joint entities.
+void updateSkinnedMeshes(ecs::World& world);
+
 }  // namespace phi::render

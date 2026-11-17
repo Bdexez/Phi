@@ -23,8 +23,10 @@ phi_compile_shaders(phi_renderer_forward_shaders
     SOURCES
         shaders/mesh.vert
         shaders/mesh.frag
+        shaders/skinned_mesh.vert
         shaders/shadow.vert
         shaders/shadow.frag
+        shaders/skinned_shadow.vert
         shaders/shadow_masked.vert
         shaders/shadow_masked.frag
         shaders/fullscreen.vert

@@ -17,11 +17,18 @@
 
 namespace phi::forward {
 
+struct GpuSkinnedVertex {
+    assets::Vertex base;
+    std::array<u32, 4> joints{0, 0, 0, 0};
+    Vec4 weights{0.0f, 0.0f, 0.0f, 0.0f};
+};
+
 struct GpuMesh {
     rhi::BufferHandle vertexBuffer;
     rhi::BufferHandle indexBuffer;
     u32 indexCount = 0;
     render::BoundingSphere bounds;  ///< In mesh space, for culling.
+    bool skinned = false;
 };
 
 struct GpuMaterial {

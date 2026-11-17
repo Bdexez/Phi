@@ -125,6 +125,7 @@ VkFormat toVkVertexFormat(rhi::VertexFormat format) {
         case rhi::VertexFormat::Float3: return VK_FORMAT_R32G32B32_SFLOAT;
         case rhi::VertexFormat::Float4: return VK_FORMAT_R32G32B32A32_SFLOAT;
         case rhi::VertexFormat::UByte4Norm: return VK_FORMAT_R8G8B8A8_UNORM;
+        case rhi::VertexFormat::UInt4: return VK_FORMAT_R32G32B32A32_UINT;
     }
     return VK_FORMAT_UNDEFINED;
 }

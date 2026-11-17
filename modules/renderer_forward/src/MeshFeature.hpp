@@ -54,14 +54,17 @@ private:
         Vec4 emissiveAo{0.0f};
         Vec4 alphaParams{-1.0f, 0.0f, 0.0f, 0.0f};
         bool doubleSided = false;
+        bool skinned = false;
         u32 instanceOffset = 0;
         std::vector<const Mat4*> models;
+        std::vector<const render::SkinnedMesh*> skins;  ///< Populated only when skinned is true.
     };
     struct OpaqueRef {
         u64 key = 0;
         const GpuMesh* mesh = nullptr;
         const GpuMaterial* material = nullptr;
         const Mat4* model = nullptr;
+        const render::SkinnedMesh* skin = nullptr;
     };
     struct TransparentItem {
         u64 key = 0;
@@ -69,11 +72,17 @@ private:
         const GpuMesh* mesh = nullptr;
         const GpuMaterial* gpuMaterial = nullptr;
         const Mat4* model = nullptr;
+        const render::SkinnedMesh* skin = nullptr;
         bool doubleSided = false;
+        bool skinned = false;
     };
     struct CullChunk {
         std::vector<OpaqueRef> opaque;
         std::vector<TransparentItem> transparent;
+    };
+    struct SkinSpan {
+        u32 offset = 0;
+        u32 count = 0;
     };
     /// Shadow-casting instances sharing cull mode and mesh (or material+mesh
     /// when alpha-masked), stored SoA so per-cascade frustum culling scans only
@@ -86,14 +95,17 @@ private:
         f32 alphaCutoff = -1.0f;
         bool doubleSided = false;
         bool alphaMasked = false;
+        bool skinned = false;
         std::vector<render::BoundingSphere> bounds;
         std::vector<const Mat4*> models;
+        std::vector<SkinSpan> skinSpans;  ///< Populated only when skinned is true.
     };
     struct ShadowCandidate {
         u64 key = 0;
         const GpuMesh* mesh = nullptr;
         const GpuMaterial* material = nullptr;
         const Mat4* model = nullptr;
+        const render::SkinnedMesh* skin = nullptr;
         render::BoundingSphere bounds;
     };
     struct ShadowBatch {
@@ -101,17 +113,21 @@ private:
         rhi::BindGroupHandle material;
         bool doubleSided = false;
         bool alphaMasked = false;
+        bool skinned = false;
         u32 firstInstance = 0;
         u32 instanceCount = 0;
     };
     /// Per frame in flight, so the CPU never rewrites what the GPU reads.
     struct ObjectBuffer {
         rhi::BufferHandle buffer;
+        rhi::BufferHandle boneBuffer;
         rhi::BindGroupHandle bindGroup;
-        usize capacity = 0;  ///< In objects.
+        usize capacity = 0;      ///< In objects.
+        usize boneCapacity = 0;  ///< In bone matrices.
     };
 
-    void ensureObjectCapacity(rhi::IDevice& device, ObjectBuffer& slot, usize count);
+    void ensureObjectCapacity(rhi::IDevice& device, ObjectBuffer& slot, usize objectCount,
+                              usize boneCount);
 
     const ForwardRenderer* renderer_;
     JobSystem* jobs_ = nullptr;
@@ -119,9 +135,15 @@ private:
     rhi::PipelineHandle opaqueDoubleSidedPipeline_;
     rhi::PipelineHandle transparentPipeline_;
     rhi::PipelineHandle transparentDoubleSidedPipeline_;
+    rhi::PipelineHandle skinnedOpaquePipeline_;
+    rhi::PipelineHandle skinnedOpaqueDoubleSidedPipeline_;
+    rhi::PipelineHandle skinnedTransparentPipeline_;
+    rhi::PipelineHandle skinnedTransparentDoubleSidedPipeline_;
     rhi::PipelineHandle shadowPipeline_;
     rhi::PipelineHandle shadowDoubleSidedPipeline_;
     rhi::PipelineHandle shadowMaskedPipeline_;
+    rhi::PipelineHandle skinnedShadowPipeline_;
+    rhi::PipelineHandle skinnedShadowDoubleSidedPipeline_;
     rhi::BindGroupLayoutHandle objectLayout_;
     std::vector<ObjectBuffer> objectBuffers_;
     std::vector<ObjectBuffer> shadowObjectBuffers_;  ///< The shadow pass's own.
@@ -140,7 +162,10 @@ private:
     std::vector<ShadowBatch> shadowBatches_;
 
     std::vector<ObjectData> objects_;
+    std::vector<Mat4> bones_;
+    std::vector<Mat4> shadowBones_;
     usize shadowObjectsUsed_ = 0;  ///< This frame's, across shadow cascades.
+    bool shadowBonesUploaded_ = false;
 };
 
 }  // namespace phi::forward

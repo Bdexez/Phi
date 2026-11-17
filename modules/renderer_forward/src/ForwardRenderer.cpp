@@ -8,6 +8,7 @@
 #include <phi/assets/AssetManager.hpp>
 #include <phi/assets/Image.hpp>
 #include <phi/core/Log.hpp>
+#include <phi/render/Model.hpp>
 #include <phi/render/PostProcess.hpp>
 #include <phi/render/Shadows.hpp>
 #include <phi/scene/Scene.hpp>
@@ -246,13 +247,27 @@ render::MeshHandle ForwardRenderer::createMesh(const assets::MeshData& mesh) {
     GpuMesh gpuMesh;
     gpuMesh.indexCount = static_cast<u32>(mesh.indices.size());
     gpuMesh.bounds = render::computeBoundingSphere(mesh);
+    gpuMesh.skinned = mesh.skinned();
 
     rhi::BufferDesc vertexDesc;
-    vertexDesc.size = mesh.vertices.size() * sizeof(assets::Vertex);
     vertexDesc.usage = rhi::BufferUsage::Vertex;
-    vertexDesc.debugName = "mesh vertices";
-    gpuMesh.vertexBuffer = device_.createBuffer(vertexDesc);
-    device_.writeBuffer(gpuMesh.vertexBuffer, rhi::asBytes(mesh.vertices));
+    if (gpuMesh.skinned) {
+        std::vector<GpuSkinnedVertex> skinnedVertices(mesh.vertices.size());
+        for (usize i = 0; i < mesh.vertices.size(); ++i) {
+            skinnedVertices[i].base = mesh.vertices[i];
+            skinnedVertices[i].joints = mesh.skinning[i].joints;
+            skinnedVertices[i].weights = mesh.skinning[i].weights;
+        }
+        vertexDesc.size = skinnedVertices.size() * sizeof(GpuSkinnedVertex);
+        vertexDesc.debugName = "skinned mesh vertices";
+        gpuMesh.vertexBuffer = device_.createBuffer(vertexDesc);
+        device_.writeBuffer(gpuMesh.vertexBuffer, rhi::asBytes(std::span<const GpuSkinnedVertex>(skinnedVertices)));
+    } else {
+        vertexDesc.size = mesh.vertices.size() * sizeof(assets::Vertex);
+        vertexDesc.debugName = "mesh vertices";
+        gpuMesh.vertexBuffer = device_.createBuffer(vertexDesc);
+        device_.writeBuffer(gpuMesh.vertexBuffer, rhi::asBytes(mesh.vertices));
+    }
 
     rhi::BufferDesc indexDesc;
     indexDesc.size = mesh.indices.size() * sizeof(u32);
@@ -776,6 +791,9 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
         auto* scenes = engine_.services().tryGet<scene::SceneManager>();
         ecs::World* activeWorld =
             scenes != nullptr && scenes->active() != nullptr ? &scenes->active()->world() : nullptr;
+        if (activeWorld != nullptr) {
+            render::updateSkinnedMeshes(*activeWorld);
+        }
 
         // Camera: the scene's primary camera, or a default vantage point.
         const f32 aspect = static_cast<f32>(extent_.width) / static_cast<f32>(extent_.height);

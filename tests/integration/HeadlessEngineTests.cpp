@@ -2390,3 +2390,112 @@ TEST(VulkanHeadless, AutoExposureHistogramAdaptsBrightAndDimScenes) {
     EXPECT_GT(dimAuto, dimManual + 40);
     EXPECT_NEAR(dimAuto, 117, 25);
 }
+
+TEST(VulkanHeadless, SkinnedMeshDeformsByJointTransformsAndCastsShadows) {
+    Config config;
+    config.set("rhi.validation", "true");
+    config.set("renderer.hdr", "false");
+    config.set("renderer.shadows", "true");
+    log::setLevel(log::Level::Warn);
+    TestEngine test({"window_null", "rhi_vulkan", "renderer_forward"}, config);
+    log::setLevel(log::Level::Info);
+    if (!test.ready()) {
+        GTEST_SKIP() << "Vulkan is not available here: " << test.loadError << test.initError;
+    }
+    test.renderer().setClearColor(Vec4(0.0f, 0.0f, 0.0f, 1.0f));
+
+    // Camera looking straight down -Y at a white floor at y = 0.
+    const ecs::Entity camera = test.scene().createEntity("camera");
+    render::Camera lens;
+    test.world().emplace<render::Camera>(camera, lens);
+    auto& camT = test.world().get<scene::Transform>(camera);
+    camT.position = Vec3(0.0f, 10.0f, 0.0f);
+    camT.rotation = glm::angleAxis(glm::radians(-90.0f), Vec3(1.0f, 0.0f, 0.0f));
+
+    // Overhead sun shining straight down -Y.
+    const ecs::Entity sun = test.scene().createEntity("sun");
+    test.world().emplace<render::DirectionalLight>(
+        sun, render::DirectionalLight{.direction = Vec3(0.0f, -1.0f, 0.0f),
+                                      .color = Vec3(1.0f),
+                                      .intensity = 1.0f,
+                                      .ambient = Vec3(0.05f),
+                                      .castShadows = true});
+
+    // White receiver ground plane at y = 0.
+    render::MaterialDesc whiteMat;
+    whiteMat.baseColor = Vec4(1.0f);
+    whiteMat.specular = 0.0f;
+    const ecs::Entity ground = test.scene().createEntity("ground");
+    test.world().emplace<render::MeshRenderer>(
+        ground, test.renderer().createMesh(assets::makePlane(20.0f)), test.renderer().createMaterial(whiteMat));
+
+    // Build a skinned cube mesh bound 100% to bone 1, resting at x = 6 (off-center).
+    assets::MeshData skinnedCube = assets::makeCube(2.0f);
+    skinnedCube.skinning.resize(skinnedCube.vertices.size());
+    for (assets::VertexSkinning& s : skinnedCube.skinning) {
+        s.joints = {1u, 0u, 0u, 0u};
+        s.weights = Vec4(1.0f, 0.0f, 0.0f, 0.0f);
+    }
+    const render::MeshHandle skinnedHandle = test.renderer().createMesh(skinnedCube);
+
+    // Red material for the skinned mesh.
+    render::MaterialDesc redMat;
+    redMat.baseColor = Vec4(1.0f, 0.0f, 0.0f, 1.0f);
+    redMat.specular = 0.0f;
+
+    // Skeleton hierarchy: root bone at origin, movable joint 1 initially at (6, 2, 0).
+    const ecs::Entity rootBone = test.scene().createEntity("RootBone");
+    const ecs::Entity moveBone = test.scene().createEntity("MoveBone");
+    ASSERT_TRUE(scene::setParent(test.world(), moveBone, rootBone).has_value());
+    test.world().get<scene::Transform>(moveBone).position = Vec3(6.0f, 2.0f, 0.0f);
+
+    const ecs::Entity character = test.scene().createEntity("Character");
+    test.world().emplace<render::MeshRenderer>(character, skinnedHandle, test.renderer().createMaterial(redMat));
+    render::SkinnedMesh skin;
+    skin.joints = {rootBone, moveBone};
+    skin.inverseBindMatrices = {Mat4(1.0f), Mat4(1.0f)};
+    test.world().emplace<render::SkinnedMesh>(character, std::move(skin));
+
+    const auto captureCenterPixel = [&]() -> std::optional<std::array<u8, 4>> {
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "phi_tests_skinned.png";
+        test.engine->tick();
+        test.renderer().requestScreenshot(path);
+        test.engine->tick();
+        const auto png = fs::readBinaryFile(path);
+        std::filesystem::remove(path);
+        if (!png) return std::nullopt;
+        const auto image = assets::decodePng(*png);
+        if (!image) return std::nullopt;
+        const u8* px = image->pixels.data() + ((image->height / 2) * image->width + image->width / 2) * 4;
+        return std::array<u8, 4>{px[0], px[1], px[2], px[3]};
+    };
+
+    // Pose 1: bone 1 is at x = 6 (off-center), so center sees the sunlit white ground.
+    const auto pose1 = captureCenterPixel();
+    ASSERT_TRUE(pose1.has_value());
+    EXPECT_GT((*pose1)[0], 200);
+    EXPECT_GT((*pose1)[1], 200);
+    EXPECT_GT((*pose1)[2], 200);
+
+    // Pose 2: animate bone 1 directly to (0, 2, 0) (mesh entity Transform itself stays at origin!).
+    // Center must now show the red skinned cube!
+    test.world().get<scene::Transform>(moveBone).position = Vec3(0.0f, 2.0f, 0.0f);
+    const auto pose2 = captureCenterPixel();
+    ASSERT_TRUE(pose2.has_value());
+    const auto& sk = test.world().get<render::SkinnedMesh>(character);
+    ASSERT_EQ(sk.boneMatrices.size(), 2u);
+    EXPECT_NEAR(sk.boneMatrices[1][3].y, 2.0f, 1e-4f);
+    EXPECT_GT((*pose2)[0], 200);
+    EXPECT_LT((*pose2)[1], 40);
+    EXPECT_LT((*pose2)[2], 40);
+
+    // Pose 3: lift bone 1 above the camera (y = 14) so it is out of camera view,
+    // still directly between the overhead sun and the ground -> casts a shadow at center!
+    test.world().get<scene::Transform>(moveBone).position = Vec3(0.0f, 14.0f, 0.0f);
+    const auto pose3 = captureCenterPixel();
+    ASSERT_TRUE(pose3.has_value());
+    // Center is shadowed white ground (much darker than sunlit pose1, and neutral gray, not red).
+    EXPECT_LT((*pose3)[0] + 60, (*pose1)[0]);
+    EXPECT_NEAR((*pose3)[0], (*pose3)[1], 5);
+    EXPECT_EQ(test.device().validationErrorCount(), 0u);
+}

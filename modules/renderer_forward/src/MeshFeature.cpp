@@ -26,8 +26,9 @@ constexpr usize kCullGrain = 2048;
     return Vec4(desc.emissive, desc.occlusionMap.valid() ? desc.occlusionStrength : 0.0f);
 }
 
-[[nodiscard]] Vec4 alphaParamsOf(const render::MaterialDesc& desc) {
-    return Vec4(desc.alphaMode == render::AlphaMode::Mask ? desc.alphaCutoff : -1.0f, 0.0f, 0.0f, 0.0f);
+[[nodiscard]] Vec4 alphaParamsOf(const render::MaterialDesc& desc, u32 boneOffset = 0, u32 boneCount = 0) {
+    return Vec4(desc.alphaMode == render::AlphaMode::Mask ? desc.alphaCutoff : -1.0f,
+                static_cast<f32>(boneOffset), static_cast<f32>(boneCount), 0.0f);
 }
 
 [[nodiscard]] u64 opaqueKey(const GpuMaterial& material, render::MeshHandle mesh) {
@@ -77,6 +78,16 @@ Result<> MeshFeature::onAttach(const render::RenderSetupContext& context) {
     if (!shadowMaskedFragmentBinary) {
         return std::unexpected(shadowMaskedFragmentBinary.error());
     }
+    const auto skinnedVertexBinary =
+        assets.load<assets::ShaderBinary>("engine:/shaders/skinned_mesh.vert.spv");
+    if (!skinnedVertexBinary) {
+        return std::unexpected(skinnedVertexBinary.error());
+    }
+    const auto skinnedShadowVertexBinary =
+        assets.load<assets::ShaderBinary>("engine:/shaders/skinned_shadow.vert.spv");
+    if (!skinnedShadowVertexBinary) {
+        return std::unexpected(skinnedShadowVertexBinary.error());
+    }
 
     rhi::IDevice& device = context.device;
     const rhi::ShaderHandle vertexShader =
@@ -95,7 +106,8 @@ Result<> MeshFeature::onAttach(const render::RenderSetupContext& context) {
         {3, rhi::VertexFormat::Float4, offsetof(assets::Vertex, tangent)},
     };
     objectLayout_ = device.createBindGroupLayout({
-        {{0, rhi::BindingType::StorageBuffer, rhi::ShaderStage::Vertex}},
+        {{0, rhi::BindingType::StorageBuffer, rhi::ShaderStage::Vertex},
+         {1, rhi::BindingType::StorageBuffer, rhi::ShaderStage::Vertex}},
         "forward.objects layout",
     });
     objectBuffers_.assign(device.framesInFlight(), ObjectBuffer{});
@@ -166,6 +178,61 @@ Result<> MeshFeature::onAttach(const render::RenderSetupContext& context) {
     maskedShadowDesc.debugName = "forward.meshes.shadows.masked";
     shadowMaskedPipeline_ = device.createGraphicsPipeline(maskedShadowDesc);
 
+    // Skinned mesh pipelines (PBR color + shadows) using GpuSkinnedVertex layout.
+    const rhi::ShaderHandle skinnedVertexShader = device.createShader(
+        {rhi::ShaderStage::Vertex, (*skinnedVertexBinary)->words, "main", "skinned_mesh.vert"});
+    const rhi::ShaderHandle skinnedShadowVertexShader = device.createShader(
+        {rhi::ShaderStage::Vertex, (*skinnedShadowVertexBinary)->words, "main", "skinned_shadow.vert"});
+
+    rhi::GraphicsPipelineDesc skinnedDesc = desc;
+    skinnedDesc.vertexShader = skinnedVertexShader;
+    skinnedDesc.fragmentShader = fragmentShader;
+    skinnedDesc.vertexLayout.stride = sizeof(GpuSkinnedVertex);
+    skinnedDesc.vertexLayout.attributes = {
+        {0, rhi::VertexFormat::Float3, offsetof(GpuSkinnedVertex, base) + offsetof(assets::Vertex, position)},
+        {1, rhi::VertexFormat::Float3, offsetof(GpuSkinnedVertex, base) + offsetof(assets::Vertex, normal)},
+        {2, rhi::VertexFormat::Float2, offsetof(GpuSkinnedVertex, base) + offsetof(assets::Vertex, uv)},
+        {3, rhi::VertexFormat::Float4, offsetof(GpuSkinnedVertex, base) + offsetof(assets::Vertex, tangent)},
+        {4, rhi::VertexFormat::UInt4, offsetof(GpuSkinnedVertex, joints)},
+        {5, rhi::VertexFormat::Float4, offsetof(GpuSkinnedVertex, weights)},
+    };
+    skinnedDesc.blend = rhi::BlendMode::Opaque;
+    skinnedDesc.depthWrite = true;
+    skinnedDesc.cullMode = rhi::CullMode::Back;
+    skinnedDesc.debugName = "forward.meshes.skinned";
+    skinnedOpaquePipeline_ = device.createGraphicsPipeline(skinnedDesc);
+
+    skinnedDesc.cullMode = rhi::CullMode::None;
+    skinnedDesc.debugName = "forward.meshes.skinned.double_sided";
+    skinnedOpaqueDoubleSidedPipeline_ = device.createGraphicsPipeline(skinnedDesc);
+
+    skinnedDesc.cullMode = rhi::CullMode::Back;
+    skinnedDesc.blend = rhi::BlendMode::AlphaBlend;
+    skinnedDesc.depthWrite = false;
+    skinnedDesc.debugName = "forward.meshes.skinned.transparent";
+    skinnedTransparentPipeline_ = device.createGraphicsPipeline(skinnedDesc);
+
+    skinnedDesc.cullMode = rhi::CullMode::None;
+    skinnedDesc.debugName = "forward.meshes.skinned.transparent.double_sided";
+    skinnedTransparentDoubleSidedPipeline_ = device.createGraphicsPipeline(skinnedDesc);
+
+    rhi::GraphicsPipelineDesc skinnedShadowDesc = shadowDesc;
+    skinnedShadowDesc.vertexShader = skinnedShadowVertexShader;
+    skinnedShadowDesc.fragmentShader = shadowFragmentShader;
+    skinnedShadowDesc.vertexLayout.stride = sizeof(GpuSkinnedVertex);
+    skinnedShadowDesc.vertexLayout.attributes = {
+        {0, rhi::VertexFormat::Float3, offsetof(GpuSkinnedVertex, base) + offsetof(assets::Vertex, position)},
+        {4, rhi::VertexFormat::UInt4, offsetof(GpuSkinnedVertex, joints)},
+        {5, rhi::VertexFormat::Float4, offsetof(GpuSkinnedVertex, weights)},
+    };
+    skinnedShadowDesc.cullMode = rhi::CullMode::Front;
+    skinnedShadowDesc.debugName = "forward.meshes.skinned.shadows";
+    skinnedShadowPipeline_ = device.createGraphicsPipeline(skinnedShadowDesc);
+
+    skinnedShadowDesc.cullMode = rhi::CullMode::None;
+    skinnedShadowDesc.debugName = "forward.meshes.skinned.shadows.double_sided";
+    skinnedShadowDoubleSidedPipeline_ = device.createGraphicsPipeline(skinnedShadowDesc);
+
     // The pipelines keep what they need from the shader modules.
     device.destroyShader(vertexShader);
     device.destroyShader(fragmentShader);
@@ -173,6 +240,8 @@ Result<> MeshFeature::onAttach(const render::RenderSetupContext& context) {
     device.destroyShader(shadowFragmentShader);
     device.destroyShader(shadowMaskedVertexShader);
     device.destroyShader(shadowMaskedFragmentShader);
+    device.destroyShader(skinnedVertexShader);
+    device.destroyShader(skinnedShadowVertexShader);
     return {};
 }
 
@@ -181,6 +250,7 @@ void MeshFeature::onDetach(rhi::IDevice& device) {
         for (const ObjectBuffer& slot : *buffers) {
             device.destroyBindGroup(slot.bindGroup);
             device.destroyBuffer(slot.buffer);
+            device.destroyBuffer(slot.boneBuffer);
         }
     }
     objectBuffers_.clear();
@@ -190,42 +260,74 @@ void MeshFeature::onDetach(rhi::IDevice& device) {
     device.destroyPipeline(opaqueDoubleSidedPipeline_);
     device.destroyPipeline(transparentPipeline_);
     device.destroyPipeline(transparentDoubleSidedPipeline_);
+    device.destroyPipeline(skinnedOpaquePipeline_);
+    device.destroyPipeline(skinnedOpaqueDoubleSidedPipeline_);
+    device.destroyPipeline(skinnedTransparentPipeline_);
+    device.destroyPipeline(skinnedTransparentDoubleSidedPipeline_);
     device.destroyPipeline(shadowPipeline_);
     device.destroyPipeline(shadowDoubleSidedPipeline_);
     device.destroyPipeline(shadowMaskedPipeline_);
+    device.destroyPipeline(skinnedShadowPipeline_);
+    device.destroyPipeline(skinnedShadowDoubleSidedPipeline_);
     shadowPipeline_ = {};
     shadowDoubleSidedPipeline_ = {};
     shadowMaskedPipeline_ = {};
+    skinnedShadowPipeline_ = {};
+    skinnedShadowDoubleSidedPipeline_ = {};
     objectLayout_ = {};
     opaquePipeline_ = {};
     opaqueDoubleSidedPipeline_ = {};
     transparentPipeline_ = {};
     transparentDoubleSidedPipeline_ = {};
+    skinnedOpaquePipeline_ = {};
+    skinnedOpaqueDoubleSidedPipeline_ = {};
+    skinnedTransparentPipeline_ = {};
+    skinnedTransparentDoubleSidedPipeline_ = {};
     jobs_ = nullptr;
 }
 
-void MeshFeature::ensureObjectCapacity(rhi::IDevice& device, ObjectBuffer& slot, usize count) {
-    if (slot.capacity >= count) {
+void MeshFeature::ensureObjectCapacity(rhi::IDevice& device, ObjectBuffer& slot, usize objectCount,
+                                       usize boneCount) {
+    const usize neededBones = std::max<usize>(boneCount, 1);
+    const bool growObjects = slot.capacity < objectCount;
+    const bool growBones = slot.boneCapacity < neededBones;
+    if (!growObjects && !growBones && slot.bindGroup.valid()) {
         return;
     }
     // Released once the frames using them are done (deferred by the device).
     device.destroyBindGroup(slot.bindGroup);
-    device.destroyBuffer(slot.buffer);
-
-    slot.capacity = std::max<usize>(std::bit_ceil(count), 256);
-    rhi::BufferDesc bufferDesc;
-    bufferDesc.size = slot.capacity * sizeof(ObjectData);
-    bufferDesc.usage = rhi::BufferUsage::Storage;
-    bufferDesc.memory = rhi::MemoryUsage::CpuToGpu;
-    bufferDesc.debugName = "forward.objects";
-    slot.buffer = device.createBuffer(bufferDesc);
+    if (growObjects) {
+        device.destroyBuffer(slot.buffer);
+        slot.capacity = std::max<usize>(std::bit_ceil(objectCount), 256);
+        rhi::BufferDesc bufferDesc;
+        bufferDesc.size = slot.capacity * sizeof(ObjectData);
+        bufferDesc.usage = rhi::BufferUsage::Storage;
+        bufferDesc.memory = rhi::MemoryUsage::CpuToGpu;
+        bufferDesc.debugName = "forward.objects";
+        slot.buffer = device.createBuffer(bufferDesc);
+    }
+    if (growBones) {
+        device.destroyBuffer(slot.boneBuffer);
+        slot.boneCapacity = std::max<usize>(std::bit_ceil(neededBones), 64);
+        rhi::BufferDesc boneDesc;
+        boneDesc.size = slot.boneCapacity * sizeof(Mat4);
+        boneDesc.usage = rhi::BufferUsage::Storage;
+        boneDesc.memory = rhi::MemoryUsage::CpuToGpu;
+        boneDesc.debugName = "forward.bones";
+        slot.boneBuffer = device.createBuffer(boneDesc);
+        const Mat4 identity(1.0f);
+        device.writeBuffer(slot.boneBuffer, rhi::asBytes(identity));
+    }
 
     rhi::BindGroupDesc groupDesc;
     groupDesc.layout = objectLayout_;
-    rhi::BindGroupEntry entry;
-    entry.binding = 0;
-    entry.buffer = slot.buffer;
-    groupDesc.entries.push_back(entry);
+    rhi::BindGroupEntry objEntry;
+    objEntry.binding = 0;
+    objEntry.buffer = slot.buffer;
+    rhi::BindGroupEntry boneEntry;
+    boneEntry.binding = 1;
+    boneEntry.buffer = slot.boneBuffer;
+    groupDesc.entries = {objEntry, boneEntry};
     groupDesc.debugName = "forward.objects";
     slot.bindGroup = device.createBindGroup(groupDesc);
 }
@@ -248,7 +350,8 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
 
     u64 lastKey = ~u64{0};
     u32 lastBucket = 0;
-    const auto addOpaque = [&](u64 key, const GpuMesh* mesh, const GpuMaterial& material, const Mat4* model) {
+    const auto addOpaque = [&](u64 key, const GpuMesh* mesh, const GpuMaterial& material, const Mat4* model,
+                               const render::SkinnedMesh* skin) {
         u32 bucketIndex = lastBucket;
         if (key != lastKey) {
             const auto [it, inserted] = opaqueBucketLookup_.emplace(key, activeBuckets);
@@ -265,7 +368,9 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
                 bucket.emissiveAo = emissiveAoOf(material.desc);
                 bucket.alphaParams = alphaParamsOf(material.desc);
                 bucket.doubleSided = material.desc.doubleSided;
+                bucket.skinned = mesh->skinned;
                 bucket.models.clear();
+                bucket.skins.clear();
                 opaqueBucketOrder_.push_back(activeBuckets);
                 ++activeBuckets;
             }
@@ -273,12 +378,17 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
             lastKey = key;
             lastBucket = bucketIndex;
         }
-        opaqueBuckets_[bucketIndex].models.push_back(model);
+        OpaqueBucket& bucket = opaqueBuckets_[bucketIndex];
+        bucket.models.push_back(model);
+        if (bucket.skinned) {
+            bucket.skins.push_back(skin);
+        }
         ++opaqueCount;
     };
 
     const render::Frustum frustum(context.camera.viewProjection);
     const auto* lods = context.world->storage<render::LodGroup>();
+    const auto* skins = context.world->storage<render::SkinnedMesh>();
     const std::span<const u32> entities = renderers->entities();
     const std::span<const render::MeshRenderer> items = renderers->values();
     const usize count = entities.size();
@@ -314,7 +424,7 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
                     continue;
                 }
                 const render::BoundingSphere bounds = render::transformSphere(mesh->bounds, transform->matrix);
-                if (!frustum.intersects(bounds)) {
+                if (!mesh->skinned && !frustum.intersects(bounds)) {
                     continue;
                 }
                 if (lods != nullptr) {
@@ -329,6 +439,8 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
                         }
                     }
                 }
+                const render::SkinnedMesh* skin =
+                    (mesh->skinned && skins != nullptr) ? skins->tryGet(entities[i]) : nullptr;
                 const GpuMaterial& material =
                     (lastMat != nullptr && renderable.material == lastMatHandle)
                         ? *lastMat
@@ -339,16 +451,17 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
                     const Vec3 offset = bounds.center - context.camera.position;
                     const f32 distanceSquared = glm::dot(offset, offset);
                     chunk.transparent.push_back({~u64{std::bit_cast<u32>(distanceSquared)}, material.bindGroup, mesh,
-                                                 &material, &transform->matrix, material.desc.doubleSided});
+                                                 &material, &transform->matrix, skin, material.desc.doubleSided,
+                                                 mesh->skinned});
                 } else {
-                    chunk.opaque.push_back({opaqueKey(material, meshHandle), mesh, &material, &transform->matrix});
+                    chunk.opaque.push_back({opaqueKey(material, meshHandle), mesh, &material, &transform->matrix, skin});
                 }
             }
         });
         for (usize c = 0; c < chunkCount; ++c) {
             const CullChunk& chunk = cullChunks_[c];
             for (const OpaqueRef& ref : chunk.opaque) {
-                addOpaque(ref.key, ref.mesh, *ref.material, ref.model);
+                addOpaque(ref.key, ref.mesh, *ref.material, ref.model, ref.skin);
             }
             if (!chunk.transparent.empty()) {
                 transparent_.insert(transparent_.end(), chunk.transparent.begin(), chunk.transparent.end());
@@ -377,7 +490,7 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
                 continue;  // destroyed or never assigned
             }
             const render::BoundingSphere bounds = render::transformSphere(mesh->bounds, transform->matrix);
-            if (!frustum.intersects(bounds)) {
+            if (!mesh->skinned && !frustum.intersects(bounds)) {
                 continue;  // outside the view
             }
             if (lods != nullptr) {
@@ -392,6 +505,8 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
                     }
                 }
             }
+            const render::SkinnedMesh* skin =
+                (mesh->skinned && skins != nullptr) ? skins->tryGet(entities[i]) : nullptr;
             const GpuMaterial& material =
                 (lastMat != nullptr && renderable.material == lastMatHandle)
                     ? *lastMat
@@ -405,9 +520,9 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
                 const Vec3 offset = bounds.center - context.camera.position;
                 const f32 distanceSquared = glm::dot(offset, offset);
                 transparent_.push_back({~u64{std::bit_cast<u32>(distanceSquared)}, material.bindGroup, mesh,
-                                        &material, &transform->matrix, material.desc.doubleSided});
+                                        &material, &transform->matrix, skin, material.desc.doubleSided, mesh->skinned});
             } else {
-                addOpaque(opaqueKey(material, meshHandle), mesh, material, &transform->matrix);
+                addOpaque(opaqueKey(material, meshHandle), mesh, material, &transform->matrix, skin);
             }
         }
     }
@@ -429,29 +544,37 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
         offset += static_cast<u32>(opaqueBuckets_[bucketIndex].models.size());
     }
     objects_.resize(opaqueCount + transparent_.size());
+    bones_.clear();
+    const auto appendBones = [&](const render::SkinnedMesh* skin) -> SkinSpan {
+        if (skin == nullptr || skin->boneMatrices.empty()) {
+            return {};
+        }
+        const u32 boneOffset = static_cast<u32>(bones_.size());
+        const u32 boneCount = static_cast<u32>(skin->boneMatrices.size());
+        bones_.insert(bones_.end(), skin->boneMatrices.begin(), skin->boneMatrices.end());
+        return {boneOffset, boneCount};
+    };
+
     ObjectData* out = objects_.data();
-    if (jobs_ != nullptr && opaqueCount >= kParallelThreshold) {
-        for (const u32 bucketIndex : opaqueBucketOrder_) {
-            const OpaqueBucket& bucket = opaqueBuckets_[bucketIndex];
+    for (const u32 bucketIndex : opaqueBucketOrder_) {
+        const OpaqueBucket& bucket = opaqueBuckets_[bucketIndex];
+        ObjectData* dst = out + bucket.instanceOffset;
+        if (bucket.skinned) {
+            for (usize i = 0; i < bucket.models.size(); ++i) {
+                const SkinSpan span = appendBones(bucket.skins[i]);
+                Vec4 alpha = bucket.alphaParams;
+                alpha.y = static_cast<f32>(span.offset);
+                alpha.z = static_cast<f32>(span.count);
+                dst[i] = {*bucket.models[i], bucket.baseColor, bucket.pbrParams, bucket.emissiveAo, alpha};
+            }
+        } else if (jobs_ != nullptr && bucket.models.size() >= kParallelThreshold) {
             const std::span<const Mat4* const> models = bucket.models;
-            ObjectData* dst = out + bucket.instanceOffset;
-            if (models.size() >= kParallelThreshold) {
-                jobs_->parallelFor(models.size(), kCullGrain, [&](usize begin, usize end) {
-                    for (usize i = begin; i < end; ++i) {
-                        dst[i] = {*models[i], bucket.baseColor, bucket.pbrParams, bucket.emissiveAo,
-                                  bucket.alphaParams};
-                    }
-                });
-            } else {
-                for (usize i = 0; i < models.size(); ++i) {
+            jobs_->parallelFor(models.size(), kCullGrain, [&](usize begin, usize end) {
+                for (usize i = begin; i < end; ++i) {
                     dst[i] = {*models[i], bucket.baseColor, bucket.pbrParams, bucket.emissiveAo, bucket.alphaParams};
                 }
-            }
-        }
-    } else {
-        for (const u32 bucketIndex : opaqueBucketOrder_) {
-            const OpaqueBucket& bucket = opaqueBuckets_[bucketIndex];
-            ObjectData* dst = out + bucket.instanceOffset;
+            });
+        } else {
             for (usize i = 0; i < bucket.models.size(); ++i) {
                 dst[i] = {*bucket.models[i], bucket.baseColor, bucket.pbrParams, bucket.emissiveAo,
                           bucket.alphaParams};
@@ -462,12 +585,17 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
     for (usize i = 0; i < transparent_.size(); ++i) {
         const TransparentItem& item = transparent_[i];
         const render::MaterialDesc& desc = item.gpuMaterial->desc;
-        transparentOut[i] = {*item.model, desc.baseColor, pbrParamsOf(desc), emissiveAoOf(desc), alphaParamsOf(desc)};
+        const SkinSpan span = item.skinned ? appendBones(item.skin) : SkinSpan{};
+        transparentOut[i] = {*item.model, desc.baseColor, pbrParamsOf(desc), emissiveAoOf(desc),
+                             alphaParamsOf(desc, span.offset, span.count)};
     }
 
     ObjectBuffer& slot = objectBuffers_[context.device.frameSlot()];
-    ensureObjectCapacity(context.device, slot, objects_.size());
+    ensureObjectCapacity(context.device, slot, objects_.size(), bones_.size());
     context.device.writeBuffer(slot.buffer, rhi::asBytes(std::span<const ObjectData>(objects_)));
+    if (!bones_.empty()) {
+        context.device.writeBuffer(slot.boneBuffer, rhi::asBytes(std::span<const Mat4>(bones_)));
+    }
 
     // Draw opaque and alpha-masked buckets (each bucket is one instanced draw)...
     rhi::ICommandList& commands = context.commands;
@@ -480,7 +608,8 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
             const OpaqueBucket& bucket = opaqueBuckets_[bucketIndex];
             const u32 instanceCount = static_cast<u32>(bucket.models.size());
             const rhi::PipelineHandle targetPipeline =
-                bucket.doubleSided ? opaqueDoubleSidedPipeline_ : opaquePipeline_;
+                bucket.skinned ? (bucket.doubleSided ? skinnedOpaqueDoubleSidedPipeline_ : skinnedOpaquePipeline_)
+                               : (bucket.doubleSided ? opaqueDoubleSidedPipeline_ : opaquePipeline_);
             if (targetPipeline != boundPipeline) {
                 commands.bindPipeline(targetPipeline);
                 commands.bindBindGroup(0, context.frameBindGroup);
@@ -511,11 +640,14 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
             const TransparentItem& first = transparent_[begin];
             usize end = begin + 1;
             while (end < transparent_.size() && transparent_[end].doubleSided == first.doubleSided &&
-                   transparent_[end].material == first.material && transparent_[end].mesh == first.mesh) {
+                   transparent_[end].skinned == first.skinned && transparent_[end].material == first.material &&
+                   transparent_[end].mesh == first.mesh) {
                 ++end;
             }
             const rhi::PipelineHandle targetPipeline =
-                first.doubleSided ? transparentDoubleSidedPipeline_ : transparentPipeline_;
+                first.skinned
+                    ? (first.doubleSided ? skinnedTransparentDoubleSidedPipeline_ : skinnedTransparentPipeline_)
+                    : (first.doubleSided ? transparentDoubleSidedPipeline_ : transparentPipeline_);
             if (targetPipeline != boundPipeline) {
                 commands.bindPipeline(targetPipeline);
                 commands.bindBindGroup(0, context.frameBindGroup);
@@ -548,6 +680,8 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
     // shadow view) and bucketed by (cull mode, [material], mesh)...
     if (context.firstShadowView) {
         shadowObjectsUsed_ = 0;
+        shadowBonesUploaded_ = false;
+        shadowBones_.clear();
         shadowBucketLookup_.clear();
         shadowBucketOrder_.clear();
         u32 activeBuckets = 0;
@@ -555,6 +689,7 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
         const auto* renderers = context.world->storage<render::MeshRenderer>();
         const auto* transforms = context.world->storage<scene::WorldTransform>();
         const auto* lods = context.world->storage<render::LodGroup>();
+        const auto* skins = context.world->storage<render::SkinnedMesh>();
         if (renderers != nullptr && transforms != nullptr && renderers->size() > 0) {
             const auto shadowMeshHandleOf = [&](u32 entityIndex, render::MeshHandle fallback) {
                 if (lods != nullptr) {
@@ -575,7 +710,8 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
             u64 lastKey = ~u64{0};
             u32 lastBucket = 0;
             const auto addShadow = [&](u64 key, const GpuMesh* mesh, const GpuMaterial& material,
-                                       const Mat4* model, const render::BoundingSphere& bounds) {
+                                       const Mat4* model, const render::SkinnedMesh* skin,
+                                       const render::BoundingSphere& bounds) {
                 u32 bucketIndex = lastBucket;
                 if (key != lastKey) {
                     const auto [it, inserted] = shadowBucketLookup_.emplace(key, activeBuckets);
@@ -586,13 +722,15 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
                         ShadowMeshBucket& bucket = shadowBuckets_[activeBuckets];
                         bucket.key = key;
                         bucket.mesh = mesh;
-                        bucket.alphaMasked = material.desc.alphaMode == render::AlphaMode::Mask;
+                        bucket.skinned = mesh->skinned;
+                        bucket.alphaMasked = !mesh->skinned && material.desc.alphaMode == render::AlphaMode::Mask;
                         bucket.doubleSided = material.desc.doubleSided;
                         bucket.material = bucket.alphaMasked ? material.bindGroup : rhi::BindGroupHandle{};
                         bucket.baseAlpha = material.desc.baseColor.a;
                         bucket.alphaCutoff = bucket.alphaMasked ? material.desc.alphaCutoff : -1.0f;
                         bucket.bounds.clear();
                         bucket.models.clear();
+                        bucket.skinSpans.clear();
                         shadowBucketOrder_.push_back(activeBuckets);
                         ++activeBuckets;
                     }
@@ -603,6 +741,15 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
                 ShadowMeshBucket& bucket = shadowBuckets_[bucketIndex];
                 bucket.bounds.push_back(bounds);
                 bucket.models.push_back(model);
+                if (bucket.skinned) {
+                    SkinSpan span{};
+                    if (skin != nullptr && !skin->boneMatrices.empty()) {
+                        span.offset = static_cast<u32>(shadowBones_.size());
+                        span.count = static_cast<u32>(skin->boneMatrices.size());
+                        shadowBones_.insert(shadowBones_.end(), skin->boneMatrices.begin(), skin->boneMatrices.end());
+                    }
+                    bucket.skinSpans.push_back(span);
+                }
             };
 
             if (jobs_ != nullptr && count >= kParallelThreshold) {
@@ -642,8 +789,10 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
                             shadowGather_[i].mesh = nullptr;
                             continue;
                         }
+                        const render::SkinnedMesh* skin =
+                            (mesh->skinned && skins != nullptr) ? skins->tryGet(entities[i]) : nullptr;
                         shadowGather_[i] = {shadowKey(material, shadowMesh), mesh, &material,
-                                            &transform->matrix,
+                                            &transform->matrix, skin,
                                             render::transformSphere(mesh->bounds, transform->matrix)};
                     }
                 });
@@ -651,7 +800,7 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
                     const ShadowCandidate& candidate = shadowGather_[i];
                     if (candidate.mesh != nullptr) {
                         addShadow(candidate.key, candidate.mesh, *candidate.material, candidate.model,
-                                  candidate.bounds);
+                                  candidate.skin, candidate.bounds);
                     }
                 }
             } else {
@@ -685,7 +834,9 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
                     if (material.desc.alphaMode == render::AlphaMode::Blend) {
                         continue;
                     }
-                    addShadow(shadowKey(material, shadowMesh), mesh, material, &transform->matrix,
+                    const render::SkinnedMesh* skin =
+                        (mesh->skinned && skins != nullptr) ? skins->tryGet(entities[i]) : nullptr;
+                    addShadow(shadowKey(material, shadowMesh), mesh, material, &transform->matrix, skin,
                               render::transformSphere(mesh->bounds, transform->matrix));
                 }
             }
@@ -709,15 +860,17 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
         const std::span<const render::BoundingSphere> bounds = bucket.bounds;
         const std::span<const Mat4* const> models = bucket.models;
         const Vec4 baseColor(0.0f, 0.0f, 0.0f, bucket.baseAlpha);
-        const Vec4 alphaParams(bucket.alphaCutoff, 0.0f, 0.0f, 0.0f);
         for (usize i = 0; i < bounds.size(); ++i) {
-            if (lightVolume.intersects(bounds[i])) {
+            if (bucket.skinned || lightVolume.intersects(bounds[i])) {
+                const SkinSpan span = bucket.skinned ? bucket.skinSpans[i] : SkinSpan{};
+                const Vec4 alphaParams(bucket.alphaCutoff, static_cast<f32>(span.offset),
+                                       static_cast<f32>(span.count), 0.0f);
                 objects_.push_back({*models[i], baseColor, Vec4(0.0f), Vec4(0.0f), alphaParams});
             }
         }
         if (objects_.size() > batchStart) {
             shadowBatches_.push_back({bucket.mesh, bucket.material, bucket.doubleSided, bucket.alphaMasked,
-                                      static_cast<u32>(batchStart),
+                                      bucket.skinned, static_cast<u32>(batchStart),
                                       static_cast<u32>(objects_.size() - batchStart)});
         }
     }
@@ -730,9 +883,13 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
     const usize first = shadowObjectsUsed_;
     shadowObjectsUsed_ += objects_.size();
     ObjectBuffer& slot = shadowObjectBuffers_[context.device.frameSlot()];
-    ensureObjectCapacity(context.device, slot, shadowObjectsUsed_);
+    ensureObjectCapacity(context.device, slot, shadowObjectsUsed_, shadowBones_.size());
     context.device.writeBuffer(slot.buffer, rhi::asBytes(std::span<const ObjectData>(objects_)),
                                first * sizeof(ObjectData));
+    if (!shadowBonesUploaded_ && !shadowBones_.empty()) {
+        context.device.writeBuffer(slot.boneBuffer, rhi::asBytes(std::span<const Mat4>(shadowBones_)));
+        shadowBonesUploaded_ = true;
+    }
 
     rhi::ICommandList& commands = context.commands;
     const std::array<u32, 4> cascade = {context.shadowCascade, 0, 0, 0};
@@ -741,8 +898,10 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
     const GpuMesh* boundMesh = nullptr;
     for (const ShadowBatch& batch : shadowBatches_) {
         const rhi::PipelineHandle targetPipeline =
-            batch.alphaMasked ? shadowMaskedPipeline_
-                              : (batch.doubleSided ? shadowDoubleSidedPipeline_ : shadowPipeline_);
+            batch.skinned ? (batch.doubleSided ? skinnedShadowDoubleSidedPipeline_ : skinnedShadowPipeline_)
+                          : (batch.alphaMasked
+                                 ? shadowMaskedPipeline_
+                                 : (batch.doubleSided ? shadowDoubleSidedPipeline_ : shadowPipeline_));
         if (targetPipeline != boundPipeline) {
             commands.bindPipeline(targetPipeline);
             commands.bindBindGroup(0, context.frameBindGroup);
