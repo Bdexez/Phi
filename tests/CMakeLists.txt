@@ -13,6 +13,7 @@ phi_add_module(test_plugin
 target_include_directories(phi_module_test_plugin PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 add_executable(phi_tests
+    ai/AiTests.cpp
     animation/AnimationTests.cpp
     app/ApplicationTests.cpp
     core/ConfigTests.cpp
@@ -66,6 +67,7 @@ target_link_libraries(phi_tests PRIVATE
     phi::render
     phi::app
     phi::physics
+    phi::ai
     GTest::gtest
     GTest::gtest_main)
 phi_configure_target(phi_tests)
