@@ -1137,3 +1137,84 @@ TEST(Physics, DistanceConstraintHoldsPendulumAndTethersRope) {
     }
     EXPECT_LT(world.get<Transform>(bob).position.y, 4.5f);  // swung downward under gravity
 }
+
+TEST(Physics, CapsuleRaycastOverlapAndSerializationWork) {
+    ecs::World world;
+    const ecs::Entity hero = world.create();
+    world.emplace<Transform>(hero).position = Vec3(0.0f, 1.0f, 0.0f);
+    world.emplace<CapsuleCollider>(hero, CapsuleCollider{0.4f, 0.6f});
+
+    // Horizontal ray hits the cylindrical shaft at x = -0.4 (distance 4.6 from x = -5).
+    const auto shaftHit = raycast(world, Vec3(-5.0f, 1.3f, 0.0f), Vec3(1.0f, 0.0f, 0.0f));
+    ASSERT_TRUE(shaftHit.has_value());
+    EXPECT_EQ(shaftHit->entity, hero);
+    EXPECT_NEAR(shaftHit->distance, 4.6f, 1e-4f);
+    EXPECT_NEAR(shaftHit->normal.x, -1.0f, 1e-4f);
+
+    // Top-down ray hits top hemisphere cap at y = 1.0 + 0.6 + 0.4 = 2.0 (distance 3.0 from y = 5).
+    const auto topHit = raycast(world, Vec3(0.0f, 5.0f, 0.0f), Vec3(0.0f, -1.0f, 0.0f));
+    ASSERT_TRUE(topHit.has_value());
+    EXPECT_EQ(topHit->entity, hero);
+    EXPECT_NEAR(topHit->distance, 3.0f, 1e-4f);
+    EXPECT_NEAR(topHit->normal.y, 1.0f, 1e-4f);
+
+    // Ray passing above top cap misses.
+    EXPECT_FALSE(raycast(world, Vec3(-5.0f, 2.2f, 0.0f), Vec3(1.0f, 0.0f, 0.0f)).has_value());
+
+    // overlapSphere hits the capsule along its shaft and misses outside.
+    EXPECT_EQ(overlapSphere(world, Vec3(0.5f, 1.4f, 0.0f), 0.2f).size(), 1u);
+    EXPECT_TRUE(overlapSphere(world, Vec3(1.5f, 1.4f, 0.0f), 0.2f).empty());
+
+    // Round-trip through scene files.
+    scene::ComponentSerializers serializers = scene::ComponentSerializers::withSceneComponents();
+    physics::addComponentSerializers(serializers);
+    ecs::World copy;
+    const auto loaded = serializers.load(copy, serializers.save(world));
+    ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
+    ASSERT_EQ(loaded->size(), 1u);
+    const CapsuleCollider& out = copy.get<CapsuleCollider>((*loaded)[0]);
+    EXPECT_FLOAT_EQ(out.radius, 0.4f);
+    EXPECT_FLOAT_EQ(out.halfHeight, 0.6f);
+}
+
+TEST(Physics, CapsuleMoveAndSlideClimbsStairsAndStopsAtWalls) {
+    ecs::World world;
+    addFloor(world);
+
+    // Low 0.3m stair step at x in [2, 6], y in [0, 0.3].
+    const ecs::Entity stair = world.create();
+    world.emplace<Transform>(stair).position = Vec3(4.0f, 0.15f, 0.0f);
+    world.emplace<BoxCollider>(stair, Vec3(2.0f, 0.15f, 4.0f));
+
+    // Tall 1.5m wall at x in [6, 7], y in [0, 1.5].
+    const ecs::Entity wall = world.create();
+    world.emplace<Transform>(wall).position = Vec3(6.5f, 0.75f, 0.0f);
+    world.emplace<BoxCollider>(wall, Vec3(0.5f, 0.75f, 4.0f));
+
+    // Character capsule: radius 0.35, halfHeight 0.55 -> bottom sits at y - 0.90.
+    const ecs::Entity player = world.create();
+    world.emplace<Transform>(player).position = Vec3(0.0f, 0.905f, 0.0f);
+    world.emplace<CapsuleCollider>(player, CapsuleCollider{0.35f, 0.55f});
+
+    MoveSettings move;
+    move.stepHeight = 0.4f;
+
+    // Walk right onto the 0.3m stair step in small frames.
+    bool climbed = false;
+    for (int i = 0; i < 40; ++i) {
+        const MoveResult res = moveAndSlide(world, player, Vec3(0.1f, -0.05f, 0.0f), move);
+        if (world.get<Transform>(player).position.x > 2.5f && res.grounded) {
+            climbed = true;
+        }
+    }
+    EXPECT_TRUE(climbed);
+    // Standing on top of the 0.3m step -> center y ≈ 0.3 + 0.9 = 1.2m.
+    EXPECT_NEAR(world.get<Transform>(player).position.y, 1.2f, 0.05f);
+
+    // Keep walking into the tall 1.5m wall at x = 6.0: must stop before x = 6.0 - 0.35 = 5.65!
+    for (int i = 0; i < 60; ++i) {
+        moveAndSlide(world, player, Vec3(0.1f, -0.05f, 0.0f), move);
+    }
+    EXPECT_LT(world.get<Transform>(player).position.x, 5.70f);
+    EXPECT_GT(world.get<Transform>(player).position.x, 5.40f);
+}

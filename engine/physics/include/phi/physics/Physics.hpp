@@ -64,6 +64,14 @@ struct BoxCollider {
     Vec3 halfExtents{0.5f};
 };
 
+/// Upright vertical capsule centered on the entity (UE5 UCapsuleComponent).
+/// Hemisphere centers sit at `position +/- (0, halfHeight, 0)`, giving a total
+/// height of `2 * halfHeight + 2 * radius`.
+struct CapsuleCollider {
+    f32 radius = 0.35f;
+    f32 halfHeight = 0.55f;
+};
+
 /// Bitmask collision filtering (UE5 Collision Channels). Entities without a
 /// CollisionFilter default to layer 1 and collide with all layers (0xFFFFFFFF).
 struct CollisionFilter {
@@ -203,6 +211,9 @@ struct RayHit {
 struct MoveSettings {
     /// Steepest slope walked on, in radians; steeper ones act as walls.
     f32 maxSlope = 0.785398f;  // 45 degrees
+    /// Maximum vertical step height the character can automatically climb
+    /// (stairs, curbs; 0 disables step-up).
+    f32 stepHeight = 0.0f;
     /// Gap kept from surfaces, so the next move does not start touching.
     f32 skin = 0.005f;
     /// Slides per move: a corner takes two.
@@ -219,13 +230,13 @@ struct MoveResult {
     bool blocked = false;   ///< Something stopped part of the move.
 };
 
-/// Moves a kinematic sphere (an entity with a SphereCollider and no
-/// RigidBody: a player character) by `displacement`, colliding with boxes
-/// (crates too) and with other spheres and sliding along what it meets: along a
-/// wall, up a gentle slope, but not up a steep one. Falling onto a
-/// surface reports it as ground. Dynamic bodies are obstacles too, and the
-/// step pushes them away from the character as from any static sphere.
-/// Triggers are passed through. Writes the entity's Transform position.
+/// Moves a kinematic character (an entity with a SphereCollider or
+/// CapsuleCollider and no RigidBody) by `displacement`, colliding with boxes
+/// (crates too), spheres, and capsules and sliding along what it meets: along a
+/// wall, up a gentle slope, optionally climbing steps up to `stepHeight`, but
+/// not up a steep wall. Falling onto a surface reports it as ground. Dynamic
+/// bodies are obstacles too, and triggers are passed through. Writes the
+/// entity's Transform position.
 MoveResult moveAndSlide(ecs::World& world, ecs::Entity entity, const Vec3& displacement,
                         const MoveSettings& settings = {});
 

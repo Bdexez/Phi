@@ -26,6 +26,122 @@ CollisionFilter filterOf(const ecs::ComponentPool<CollisionFilter>* pool, u32 en
     return CollisionFilter{};
 }
 
+/// Exact analytical ray vs upright vertical capsule (segment [center - h*Y, center + h*Y], radius r).
+std::optional<std::pair<f32, Vec3>> rayCapsule(const Vec3& origin, const Vec3& direction, f32 maxDistance,
+                                               const Vec3& center, f32 radius, f32 halfHeight) {
+    if (!finite(center) || !std::isfinite(radius) || !std::isfinite(halfHeight) || radius <= 0.0f) {
+        return std::nullopt;
+    }
+    const f32 h = std::max(halfHeight, 0.0f);
+    const Vec3 capBottom = center - Vec3(0.0f, h, 0.0f);
+    const Vec3 capTop = center + Vec3(0.0f, h, 0.0f);
+
+    // Check if ray starts inside the capsule.
+    const Vec3 closestToOrigin(center.x, std::clamp(origin.y, capBottom.y, capTop.y), center.z);
+    if (glm::dot(origin - closestToOrigin, origin - closestToOrigin) <= radius * radius) {
+        return std::pair<f32, Vec3>{0.0f, -direction};
+    }
+
+    f32 bestT = maxDistance + 1.0f;
+    Vec3 bestNormal(0.0f);
+    bool found = false;
+
+    const auto consider = [&](f32 t, const Vec3& n) {
+        if (t >= 0.0f && t <= maxDistance && (!found || t < bestT)) {
+            bestT = t;
+            bestNormal = n;
+            found = true;
+        }
+    };
+
+    // Cylindrical shaft intersection (clamped to [capBottom.y, capTop.y]).
+    if (h > 1e-6f) {
+        const f32 ox = origin.x - center.x;
+        const f32 oz = origin.z - center.z;
+        const f32 dx = direction.x;
+        const f32 dz = direction.z;
+        const f32 a = dx * dx + dz * dz;
+        const f32 b = 2.0f * (ox * dx + oz * dz);
+        const f32 c = ox * ox + oz * oz - radius * radius;
+        const f32 disc = b * b - 4.0f * a * c;
+        if (a > 1e-8f && disc >= 0.0f) {
+            const f32 t = (-b - std::sqrt(disc)) / (2.0f * a);
+            if (t >= 0.0f && t <= maxDistance) {
+                const f32 y = origin.y + direction.y * t;
+                if (y >= capBottom.y && y <= capTop.y) {
+                    const Vec3 n = glm::normalize(Vec3(ox + dx * t, 0.0f, oz + dz * t));
+                    consider(t, n);
+                }
+            }
+        }
+    }
+
+    // Hemisphere caps (top and bottom spheres).
+    for (const Vec3& capCenter : {capBottom, capTop}) {
+        const Vec3 toCenter = capCenter - origin;
+        const f32 along = glm::dot(toCenter, direction);
+        const f32 missSq = glm::dot(toCenter, toCenter) - along * along;
+        if (along >= 0.0f && missSq <= radius * radius) {
+            const f32 t = along - std::sqrt(std::max(radius * radius - missSq, 0.0f));
+            if (t >= 0.0f && t <= maxDistance) {
+                const Vec3 hit = origin + direction * t;
+                consider(t, glm::normalize(hit - capCenter));
+            }
+        }
+    }
+
+    if (!found) {
+        return std::nullopt;
+    }
+    return std::pair<f32, Vec3>{bestT, bestNormal};
+}
+
+/// Closest-point contact between an upright vertical capsule and an OBB.
+/// Returns contact normal pointing from capsule toward box (matching sphereBoxContact).
+std::optional<Penetration> capsuleBoxContact(const Box& box, const Vec3& center, f32 radius,
+                                             f32 halfHeight) {
+    if (halfHeight <= 1e-5f) {
+        return sphereBoxContact(box, center, radius);
+    }
+    const Vec3 a = center - Vec3(0.0f, halfHeight, 0.0f);
+    const Vec3 b = center + Vec3(0.0f, halfHeight, 0.0f);
+    const Quat toLocal = glm::conjugate(box.rotation);
+    const Vec3 localA = toLocal * (a - box.center);
+    const Vec3 localB = toLocal * (b - box.center);
+
+    // Squared distance from segment [localA, localB] to local AABB [-box.half, +box.half].
+    const auto boxDistSq = [&](f32 t) {
+        const Vec3 p = glm::mix(localA, localB, t);
+        const Vec3 clamped = glm::clamp(p, -box.half, box.half);
+        const Vec3 diff = p - clamped;
+        return glm::dot(diff, diff);
+    };
+    // Distance squared to a convex box is unimodal along a segment: ternary search converges rapidly.
+    f32 lo = 0.0f;
+    f32 hi = 1.0f;
+    for (int iter = 0; iter < 14; ++iter) {
+        const f32 m1 = lo + (hi - lo) / 3.0f;
+        const f32 m2 = hi - (hi - lo) / 3.0f;
+        if (boxDistSq(m1) <= boxDistSq(m2)) {
+            hi = m2;
+        } else {
+            lo = m1;
+        }
+    }
+    const f32 bestT = 0.5f * (lo + hi);
+
+    // Evaluate deepest contact among bestT and both hemisphere endpoints.
+    std::optional<Penetration> deepest;
+    for (const f32 t : {bestT, 0.0f, 1.0f}) {
+        if (const auto c = sphereBoxContact(box, glm::mix(a, b, t), radius)) {
+            if (!deepest || c->depth > deepest->depth) {
+                deepest = c;
+            }
+        }
+    }
+    return deepest;
+}
+
 struct Sphere {
     ecs::Entity entity;
     Vec3 center;
@@ -646,6 +762,19 @@ std::optional<RayHit> raycast(const ecs::World& world, const Vec3& origin, const
                 consider(entity, hit->distance, hit->normal);
             }
         });
+
+    world.view<const CapsuleCollider, const Transform>().each(
+        [&](ecs::Entity entity, const CapsuleCollider& capsule, const Transform& transform) {
+            if ((filterOf(filters, entity.index).layer & layerMask) == 0u) {
+                return;
+            }
+            const f32 scaleXZ = std::max(std::abs(transform.scale.x), std::abs(transform.scale.z));
+            const f32 radius = capsule.radius * scaleXZ;
+            const f32 halfHeight = capsule.halfHeight * std::abs(transform.scale.y);
+            if (const auto hit = rayCapsule(origin, direction, maxDistance, transform.position, radius, halfHeight)) {
+                consider(entity, hit->first, hit->second);
+            }
+        });
     return nearest;
 }
 
@@ -684,6 +813,26 @@ std::vector<ecs::Entity> overlapSphere(const ecs::World& world, const Vec3& cent
                 hits.push_back(entity);
             }
         });
+    world.view<const CapsuleCollider, const Transform>().each(
+        [&](ecs::Entity entity, const CapsuleCollider& capsule, const Transform& transform) {
+            if ((filterOf(filters, entity.index).layer & layerMask) == 0u) {
+                return;
+            }
+            const f32 scaleXZ = std::max(std::abs(transform.scale.x), std::abs(transform.scale.z));
+            const f32 r = capsule.radius * scaleXZ;
+            const f32 h = std::max(capsule.halfHeight * std::abs(transform.scale.y), 0.0f);
+            if (!finite(transform.position) || !std::isfinite(r) || !std::isfinite(h) || r < 0.0f) {
+                return;
+            }
+            const Vec3 closest(transform.position.x,
+                               std::clamp(center.y, transform.position.y - h, transform.position.y + h),
+                               transform.position.z);
+            const Vec3 delta = closest - center;
+            const f32 reach = radius + r;
+            if (glm::dot(delta, delta) <= reach * reach) {
+                hits.push_back(entity);
+            }
+        });
     std::sort(hits.begin(), hits.end(),
               [](ecs::Entity a, ecs::Entity b) { return a.index < b.index; });
     hits.erase(std::unique(hits.begin(), hits.end()), hits.end());
@@ -694,124 +843,272 @@ MoveResult moveAndSlide(ecs::World& world, ecs::Entity entity, const Vec3& displ
                         const MoveSettings& settings) {
     MoveResult result;
     Transform* transform = world.tryGet<Transform>(entity);
-    const SphereCollider* body = world.tryGet<SphereCollider>(entity);
-    if (transform == nullptr || body == nullptr || !finite(transform->position) || !finite(displacement)) {
+    const SphereCollider* sphereBody = world.tryGet<SphereCollider>(entity);
+    const CapsuleCollider* capsuleBody = world.tryGet<CapsuleCollider>(entity);
+    if (transform == nullptr || (sphereBody == nullptr && capsuleBody == nullptr) ||
+        !finite(transform->position) || !finite(displacement)) {
         return result;
     }
-    const f32 radius = body->radius * largestScale(*transform);
+
+    f32 radius = 0.0f;
+    f32 halfHeight = 0.0f;
+    if (capsuleBody != nullptr) {
+        const f32 scaleXZ = std::max(std::abs(transform->scale.x), std::abs(transform->scale.z));
+        radius = capsuleBody->radius * scaleXZ;
+        halfHeight = std::max(capsuleBody->halfHeight * std::abs(transform->scale.y), 0.0f);
+    } else {
+        radius = sphereBody->radius * largestScale(*transform);
+    }
+    if (!std::isfinite(radius) || !std::isfinite(halfHeight) || radius <= 0.0f) {
+        return result;
+    }
     const f32 walkable = std::cos(settings.maxSlope);
 
-    // What the character can bump into: boxes, crates as they stand now,
-    // and every other sphere, triggers aside.
+    // What the character can bump into: boxes, spheres, and other capsules (respecting CollisionFilter).
     const auto* kinematics = world.storage<Kinematic>();
+    const auto* filters = world.storage<CollisionFilter>();
+    const CollisionFilter myFilter = filterOf(filters, entity.index);
+
     std::vector<Box> boxes;
     world.view<const Transform, const BoxCollider>().exclude<Trigger>().each(
         [&](ecs::Entity other, const Transform& pose, const BoxCollider& collider) {
+            if (other == entity || !filtersMatch(myFilter, filterOf(filters, other.index))) {
+                return;
+            }
             Box box = makeBox(other, pose, collider,
                               kinematics != nullptr ? kinematics->tryGet(other.index) : nullptr);
             if (finite(box.boundsMin) && finite(box.boundsMax)) {
                 boxes.push_back(box);
             }
         });
-    struct Obstacle {
+    struct RoundObstacle {
         Vec3 center;
-        f32 reach;  ///< Both radii.
+        f32 radius;
+        f32 halfHeight;  ///< 0 for spheres, > 0 for vertical capsules.
     };
-    std::vector<Obstacle> spheres;
+    std::vector<RoundObstacle> rounds;
     world.view<const Transform, const SphereCollider>().exclude<Trigger>().each(
         [&](ecs::Entity other, const Transform& pose, const SphereCollider& collider) {
-            const f32 reach = radius + collider.radius * largestScale(pose);
-            if (other != entity && finite(pose.position) && std::isfinite(reach)) {
-                spheres.push_back({pose.position, reach});
+            if (other == entity || !filtersMatch(myFilter, filterOf(filters, other.index))) {
+                return;
+            }
+            const f32 otherR = collider.radius * largestScale(pose);
+            if (finite(pose.position) && std::isfinite(otherR) && otherR > 0.0f) {
+                rounds.push_back({pose.position, otherR, 0.0f});
+            }
+        });
+    world.view<const Transform, const CapsuleCollider>().exclude<Trigger>().each(
+        [&](ecs::Entity other, const Transform& pose, const CapsuleCollider& collider) {
+            if (other == entity || !filtersMatch(myFilter, filterOf(filters, other.index))) {
+                return;
+            }
+            const f32 scaleXZ = std::max(std::abs(pose.scale.x), std::abs(pose.scale.z));
+            const f32 otherR = collider.radius * scaleXZ;
+            const f32 otherH = std::max(collider.halfHeight * std::abs(pose.scale.y), 0.0f);
+            if (finite(pose.position) && std::isfinite(otherR) && std::isfinite(otherH) && otherR > 0.0f) {
+                rounds.push_back({pose.position, otherR, otherH});
             }
         });
 
-    Vec3 position = transform->position;
-    const Vec3 start = position;
-    const auto touch = [&](const Vec3& normal, const Vec3& surfaceVelocity) {
-        if (normal.y >= walkable) {
-            result.grounded = true;
-            result.groundNormal = normal;
-            result.groundVelocity = surfaceVelocity;
+    const auto shapeBoxContact = [&](const Box& box, const Vec3& pos, f32 r) {
+        return capsuleBoxContact(box, pos, r, halfHeight);
+    };
+    const auto shapeRoundContact = [&](const RoundObstacle& obs, const Vec3& pos, f32 r)
+        -> std::optional<Penetration> {
+        // Closest vertical pair between [pos.y - halfHeight, pos.y + halfHeight] and
+        // [obs.center.y - obs.halfHeight, obs.center.y + obs.halfHeight].
+        const f32 aMin = pos.y - halfHeight;
+        const f32 aMax = pos.y + halfHeight;
+        const f32 bMin = obs.center.y - obs.halfHeight;
+        const f32 bMax = obs.center.y + obs.halfHeight;
+        f32 yA = pos.y;
+        f32 yB = obs.center.y;
+        if (aMax < bMin) {
+            yA = aMax;
+            yB = bMin;
+        } else if (bMax < aMin) {
+            yA = aMin;
+            yB = bMax;
+        } else {
+            const f32 mid = 0.5f * (std::max(aMin, bMin) + std::min(aMax, bMax));
+            yA = mid;
+            yB = mid;
         }
+        const Vec3 diff = Vec3(obs.center.x, yB, obs.center.z) - Vec3(pos.x, yA, pos.z);
+        const f32 dist = glm::length(diff);
+        const f32 reach = r + obs.radius;
+        if (dist >= reach) {
+            return std::nullopt;
+        }
+        const Vec3 normal = dist > 1e-6f ? diff / dist : Vec3(0.0f, 1.0f, 0.0f);
+        return Penetration{normal, reach - dist};
     };
 
-    // Overlapping already (spawned in a wall, a box moved onto us): step out.
-    for (const Box& box : boxes) {
-        if (const auto contact = sphereBoxContact(box, position, radius)) {
-            position -= contact->normal * (contact->depth + settings.skin);
-            touch(-contact->normal, box.velocityAt(position));
-        }
-    }
+    // Runs the core iterative sweep-and-slide from `startPos` by `moveDelta`.
+    const auto runSlide = [&](Vec3 position, const Vec3& moveDelta, u32 maxIters,
+                              bool& hitWallOut) -> std::pair<Vec3, MoveResult> {
+        MoveResult local;
+        const Vec3 start = position;
+        hitWallOut = false;
+        const auto touch = [&](const Vec3& normal, const Vec3& surfaceVelocity) {
+            if (normal.y >= walkable) {
+                local.grounded = true;
+                local.groundNormal = normal;
+                local.groundVelocity = surfaceVelocity;
+            } else {
+                hitWallOut = true;
+            }
+        };
 
-    Vec3 remaining = displacement;
-    for (u32 iteration = 0; iteration < settings.iterations; ++iteration) {
-        const f32 length = glm::length(remaining);
-        if (length < 1e-6f) {
-            break;
-        }
-        const Vec3 direction = remaining / length;
-        // The first surface along the way, and its normal (facing us).
-        f32 nearest = length;
-        Vec3 normal(0.0f);
-        Vec3 surfaceVelocity(0.0f);
+        // Depenetrate any existing overlap.
         for (const Box& box : boxes) {
-            const auto hit = rayBox(box, position, direction, nearest, radius);
-            if (!hit || hit->distance >= nearest) {
-                continue;
-            }
-            // The grown box reaches too far at edges and corners: count the
-            // hit only where the sphere really meets the box.
-            const auto contact =
-                sphereBoxContact(box, position + direction * hit->distance, radius + 2.0f * settings.skin);
-            // Only surfaces moved into: leaving the ground is not hitting it.
-            if (contact && glm::dot(direction, contact->normal) > 0.0f) {
-                nearest = hit->distance;
-                normal = -contact->normal;
-                surfaceVelocity = box.velocityAt(position + direction * hit->distance);
+            if (const auto contact = shapeBoxContact(box, position, radius)) {
+                position -= contact->normal * (contact->depth + settings.skin);
+                touch(-contact->normal, box.velocityAt(position));
             }
         }
-        for (const Obstacle& sphere : spheres) {
-            const Vec3 toCenter = sphere.center - position;
-            const f32 along = glm::dot(toCenter, direction);
-            const f32 missSquared = glm::dot(toCenter, toCenter) - along * along;
-            if (along <= 0.0f || missSquared >= sphere.reach * sphere.reach) {
-                continue;  // behind, or passing by
-            }
-            const f32 distance = std::max(along - std::sqrt(sphere.reach * sphere.reach - missSquared), 0.0f);
-            if (distance < nearest) {
-                nearest = distance;
-                normal = glm::normalize(position + direction * distance - sphere.center);
-                surfaceVelocity = Vec3(0.0f);
+        for (const RoundObstacle& obs : rounds) {
+            if (const auto contact = shapeRoundContact(obs, position, radius)) {
+                position -= contact->normal * (contact->depth + settings.skin);
+                touch(-contact->normal, Vec3(0.0f));
             }
         }
 
-        if (normal == Vec3(0.0f)) {
-            position += remaining;  // a clear path
-            break;
+        Vec3 remaining = moveDelta;
+        for (u32 iteration = 0; iteration < maxIters; ++iteration) {
+            const f32 length = glm::length(remaining);
+            if (length < 1e-6f) {
+                break;
+            }
+            const Vec3 direction = remaining / length;
+            f32 nearest = length;
+            Vec3 normal(0.0f);
+            Vec3 surfaceVelocity(0.0f);
+
+            if (halfHeight <= 1e-5f) {
+                // Fast exact ray-vs-inflated-box path for spheres.
+                for (const Box& box : boxes) {
+                    const auto hit = rayBox(box, position, direction, nearest, radius);
+                    if (!hit || hit->distance >= nearest) {
+                        continue;
+                    }
+                    const auto contact =
+                        sphereBoxContact(box, position + direction * hit->distance, radius + 2.0f * settings.skin);
+                    if (contact && glm::dot(direction, contact->normal) > 0.0f) {
+                        nearest = hit->distance;
+                        normal = -contact->normal;
+                        surfaceVelocity = box.velocityAt(position + direction * hit->distance);
+                    }
+                }
+            } else {
+                // Swept capsule vs OBB: AABB reject + sub-stepped binary search for exact TOI.
+                const Vec3 sweepMin = glm::min(position, position + direction * nearest) -
+                                      Vec3(radius, radius + halfHeight, radius);
+                const Vec3 sweepMax = glm::max(position, position + direction * nearest) +
+                                      Vec3(radius, radius + halfHeight, radius);
+                for (const Box& box : boxes) {
+                    if (box.boundsMax.x < sweepMin.x || box.boundsMin.x > sweepMax.x ||
+                        box.boundsMax.y < sweepMin.y || box.boundsMin.y > sweepMax.y ||
+                        box.boundsMax.z < sweepMin.z || box.boundsMin.z > sweepMax.z) {
+                        continue;
+                    }
+                    const u32 steps = std::clamp<u32>(
+                        static_cast<u32>(std::ceil(nearest / std::max(radius * 0.45f, 0.05f))), 1u, 32u);
+                    f32 prevT = 0.0f;
+                    for (u32 s = 1; s <= steps; ++s) {
+                        const f32 curT = nearest * (static_cast<f32>(s) / static_cast<f32>(steps));
+                        const auto hit = shapeBoxContact(box, position + direction * curT, radius);
+                        if (hit && glm::dot(direction, hit->normal) > 0.0f) {
+                            f32 lo = prevT;
+                            f32 hi = curT;
+                            Penetration refined = *hit;
+                            for (int b = 0; b < 10; ++b) {
+                                const f32 mid = 0.5f * (lo + hi);
+                                if (const auto midHit = shapeBoxContact(box, position + direction * mid, radius)) {
+                                    hi = mid;
+                                    refined = *midHit;
+                                } else {
+                                    lo = mid;
+                                }
+                            }
+                            if (lo < nearest) {
+                                nearest = lo;
+                                normal = -refined.normal;
+                                surfaceVelocity = box.velocityAt(position + direction * lo);
+                            }
+                            break;
+                        }
+                        prevT = curT;
+                    }
+                }
+            }
+
+            // Round obstacles (spheres and other capsules): exact analytical ray-vs-Minkowski-capsule.
+            for (const RoundObstacle& obs : rounds) {
+                const f32 combinedR = radius + obs.radius;
+                const f32 combinedH = halfHeight + obs.halfHeight;
+                if (const auto hit = rayCapsule(position, direction, nearest, obs.center, combinedR, combinedH)) {
+                    if (hit->first < nearest && glm::dot(direction, hit->second) < 0.0f) {
+                        nearest = hit->first;
+                        normal = hit->second;
+                        surfaceVelocity = Vec3(0.0f);
+                    }
+                }
+            }
+
+            if (normal == Vec3(0.0f)) {
+                position += remaining;
+                break;
+            }
+            local.blocked = true;
+            touch(normal, surfaceVelocity);
+            position += direction * nearest + normal * settings.skin;
+            Vec3 slideNormal = normal;
+            if (normal.y < walkable && remaining.y >= 0.0f) {
+                const Vec3 flat(normal.x, 0.0f, normal.z);
+                if (glm::length(flat) > 1e-4f) {
+                    slideNormal = glm::normalize(flat);
+                }
+            }
+            remaining = direction * (length - nearest);
+            remaining -= slideNormal * glm::dot(remaining, slideNormal);
         }
-        result.blocked = true;
-        touch(normal, surfaceVelocity);
-        // Up to the surface, then a skin off it along its normal: backing
-        // off along the move instead would shorten every slide.
-        position += direction * nearest + normal * settings.skin;
-        // Slide: keep the part of the rest of the move along the surface.
-        // A steep one is a wall for anything but falling: sliding up it
-        // would climb it.
-        Vec3 slideNormal = normal;
-        if (normal.y < walkable && remaining.y >= 0.0f) {
-            const Vec3 flat(normal.x, 0.0f, normal.z);
-            if (glm::length(flat) > 1e-4f) {
-                slideNormal = glm::normalize(flat);
+
+        local.moved = position - start;
+        return {position, local};
+    };
+
+    const Vec3 startPos = transform->position;
+    bool hitWall = false;
+    auto [finalPos, finalResult] = runSlide(startPos, displacement, settings.iterations, hitWall);
+
+    // UE5-style stair step-up: when horizontal motion was blocked by a vertical face,
+    // test stepping up by `stepHeight`, advancing horizontally, and settling vertically
+    // (single-iteration settle so the capsule never slides sideways off the step edge).
+    const Vec3 horizDisp(displacement.x, 0.0f, displacement.z);
+    const f32 horizLenSq = glm::dot(horizDisp, horizDisp);
+    if (settings.stepHeight > 1e-4f && hitWall && horizLenSq > 1e-8f) {
+        bool dummyWall = false;
+        const auto [upPos, upRes] = runSlide(startPos, Vec3(0.0f, settings.stepHeight, 0.0f), 1u, dummyWall);
+        const f32 steppedUp = upPos.y - startPos.y;
+        if (steppedUp > 1e-4f) {
+            const auto [fwdPos, fwdRes] = runSlide(upPos, horizDisp, settings.iterations, dummyWall);
+            const f32 dropDist = steppedUp + std::max(-displacement.y, 0.0f) + settings.skin * 2.0f;
+            const auto [downPos, downRes] = runSlide(fwdPos, Vec3(0.0f, -dropDist, 0.0f), 1u, dummyWall);
+            const Vec2 normalHoriz(finalPos.x - startPos.x, finalPos.z - startPos.z);
+            const Vec2 stepHoriz(downPos.x - startPos.x, downPos.z - startPos.z);
+            const bool landedOnStep = downRes.grounded || (downRes.blocked && downPos.y > startPos.y + 1e-3f);
+            if (landedOnStep && glm::dot(stepHoriz, stepHoriz) > glm::dot(normalHoriz, normalHoriz) + 1e-4f) {
+                finalPos = downPos;
+                finalResult = downRes;
+                finalResult.moved = finalPos - startPos;
+                finalResult.blocked = fwdRes.blocked;
             }
         }
-        remaining = direction * (length - nearest);
-        remaining -= slideNormal * glm::dot(remaining, slideNormal);
     }
 
-    result.moved = position - start;
-    transform->position = position;
-    return result;
+    transform->position = finalPos;
+    return finalResult;
 }
 
 void interpolate(ecs::World& world, f32 alpha) {
@@ -875,6 +1172,21 @@ void addComponentSerializers(scene::ComponentSerializers& serializers) {
         "BoxCollider",
         [](const BoxCollider& box, Fields& out, const EntityRefs&) { out["half_extents"] = formatField(box.halfExtents); },
         [](BoxCollider& box, const Fields& in, const EntityRefs&) { return parseField(in, "half_extents", box.halfExtents); });
+    serializers.add<CapsuleCollider>(
+        "CapsuleCollider",
+        [](const CapsuleCollider& capsule, Fields& out, const EntityRefs&) {
+            out["radius"] = formatField(capsule.radius);
+            out["half_height"] = formatField(capsule.halfHeight);
+        },
+        [](CapsuleCollider& capsule, const Fields& in, const EntityRefs&) -> Result<> {
+            for (auto parsed : {parseField(in, "radius", capsule.radius),
+                                parseField(in, "half_height", capsule.halfHeight)}) {
+                if (!parsed) {
+                    return parsed;
+                }
+            }
+            return {};
+        });
     serializers.add<CollisionFilter>(
         "CollisionFilter",
         [](const CollisionFilter& filter, Fields& out, const EntityRefs&) {
