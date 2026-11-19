@@ -348,80 +348,25 @@ void step(ecs::World& world, f32 dt, const Settings& settings, std::vector<Conta
         return !finite(box.boundsMin) || !finite(box.boundsMax) || !finite(box.half);
     });
 
-    // Spheres against static boxes. Boxes go into a grid over the XZ plane
-    // (most worlds are wide rather than tall), except very large ones (a
-    // floor) that every sphere checks; each sphere only visits the boxes
-    // around it, in their original order so results do not depend on the
-    // grid. Skip building the grid when no dynamic sphere is awake.
+    // Spheres against static boxes using a 3D SAH DynamicBvh broadphase.
+    // Candidates are sorted back into their original box order so resolution
+    // remains 100% deterministic.
     const bool anyAwakeSphere =
         !boxes.empty() && std::any_of(spheres.begin(), spheres.end(), [](const Sphere& s) {
             return s.body != nullptr && !s.body->asleep;
         });
     if (anyAwakeSphere) {
-        f32 cell = 1.0f;
-        {
-            // Typical box size, ignoring the large ones that set the maximum.
-            std::vector<f32> sizes;
-            sizes.reserve(boxes.size());
-            for (const Box& box : boxes) {
-                sizes.push_back(std::max(box.boundsMax.x - box.boundsMin.x, box.boundsMax.z - box.boundsMin.z));
-            }
-            if (!sizes.empty()) {
-                std::nth_element(sizes.begin(), sizes.begin() + static_cast<std::ptrdiff_t>(sizes.size() / 2), sizes.end());
-                cell = std::max(sizes[sizes.size() / 2] * 2.0f, 0.5f);
-            }
-        }
-        // Clamped: converting a float beyond i64's range is undefined behavior,
-        // and coordinates this far out are nonsense anyway.
-        const auto cellOf = [cell](f32 coordinate) {
-            return static_cast<i64>(std::clamp(std::floor(static_cast<f64>(coordinate) / cell), -1e15, 1e15));
-        };
-        const auto key = [](i64 x, i64 z) { return (static_cast<u64>(x) << 32) ^ static_cast<u64>(z & 0xffffffff); };
-        std::vector<u32> large;
-        std::unordered_map<u64, std::vector<u32>> grid;
+        scene::DynamicBvh boxBvh(0.0f);
         for (u32 i = 0; i < boxes.size(); ++i) {
-            const Box& box = boxes[i];
-            const i64 x0 = cellOf(box.boundsMin.x);
-            const i64 x1 = cellOf(box.boundsMax.x);
-            const i64 z0 = cellOf(box.boundsMin.z);
-            const i64 z1 = cellOf(box.boundsMax.z);
-            if ((x1 - x0 + 1) * (z1 - z0 + 1) > 16) {
-                large.push_back(i);
-                continue;
-            }
-            for (i64 x = x0; x <= x1; ++x) {
-                for (i64 z = z0; z <= z1; ++z) {
-                    grid[key(x, z)].push_back(i);
-                }
-            }
+            (void)boxBvh.insert(ecs::Entity{i, 0}, scene::Aabb{boxes[i].boundsMin, boxes[i].boundsMax});
         }
-
-        // Boxes whose cells overlap a region of the XZ plane, in order, plus the
-        // large ones; all of them when the region spans more cells than there
-        // are boxes.
         std::vector<u32> candidates;
         const auto gather = [&](const Vec3& low, const Vec3& high) {
-            const i64 x0 = cellOf(low.x);
-            const i64 x1 = cellOf(high.x);
-            const i64 z0 = cellOf(low.z);
-            const i64 z1 = cellOf(high.z);
             candidates.clear();
-            if (static_cast<f64>(x1 - x0 + 1) * static_cast<f64>(z1 - z0 + 1) > static_cast<f64>(boxes.size())) {
-                for (u32 i = 0; i < boxes.size(); ++i) {
-                    candidates.push_back(i);
-                }
-                return;
-            }
-            candidates.assign(large.begin(), large.end());
-            for (i64 x = x0; x <= x1; ++x) {
-                for (i64 z = z0; z <= z1; ++z) {
-                    if (const auto found = grid.find(key(x, z)); found != grid.end()) {
-                        candidates.insert(candidates.end(), found->second.begin(), found->second.end());
-                    }
-                }
-            }
+            boxBvh.queryAabb(scene::Aabb{low, high}, [&](scene::DynamicBvh::ProxyId, ecs::Entity tag) {
+                candidates.push_back(tag.index);
+            });
             std::sort(candidates.begin(), candidates.end());
-            candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
         };
         for (Sphere& sphere : spheres) {
             if (sphere.body == nullptr || sphere.body->asleep) {
@@ -833,6 +778,218 @@ std::vector<ecs::Entity> overlapSphere(const ecs::World& world, const Vec3& cent
                 hits.push_back(entity);
             }
         });
+    std::sort(hits.begin(), hits.end(),
+              [](ecs::Entity a, ecs::Entity b) { return a.index < b.index; });
+    hits.erase(std::unique(hits.begin(), hits.end()), hits.end());
+    return hits;
+}
+
+void SpatialIndex::clear() {
+    bvh_.clear();
+    proxies_.clear();
+}
+
+void SpatialIndex::sync(const ecs::World& world) {
+    struct Entry {
+        ecs::Entity entity;
+        scene::Aabb bounds;
+    };
+    std::unordered_map<u32, Entry> current;
+    const auto mergeBounds = [&](ecs::Entity entity, const scene::Aabb& box) {
+        if (!finite(box.min) || !finite(box.max)) {
+            return;
+        }
+        const auto [it, inserted] = current.emplace(entity.index, Entry{entity, box});
+        if (!inserted) {
+            it->second.bounds.min = glm::min(it->second.bounds.min, box.min);
+            it->second.bounds.max = glm::max(it->second.bounds.max, box.max);
+        }
+    };
+
+    world.view<const SphereCollider, const Transform>().each(
+        [&](ecs::Entity entity, const SphereCollider& sphere, const Transform& transform) {
+            const f32 r = sphere.radius * largestScale(transform);
+            if (finite(transform.position) && std::isfinite(r) && r >= 0.0f) {
+                mergeBounds(entity, {transform.position - Vec3(r), transform.position + Vec3(r)});
+            }
+        });
+    world.view<const BoxCollider, const Transform>().each(
+        [&](ecs::Entity entity, const BoxCollider& collider, const Transform& transform) {
+            const Box box = makeBox(entity, transform, collider);
+            mergeBounds(entity, {box.boundsMin, box.boundsMax});
+        });
+    world.view<const CapsuleCollider, const Transform>().each(
+        [&](ecs::Entity entity, const CapsuleCollider& capsule, const Transform& transform) {
+            const f32 scaleXZ = std::max(std::abs(transform.scale.x), std::abs(transform.scale.z));
+            const f32 r = capsule.radius * scaleXZ;
+            const f32 h = std::max(capsule.halfHeight * std::abs(transform.scale.y), 0.0f);
+            if (finite(transform.position) && std::isfinite(r) && std::isfinite(h) && r >= 0.0f) {
+                const Vec3 ext(r, r + h, r);
+                mergeBounds(entity, {transform.position - ext, transform.position + ext});
+            }
+        });
+
+    // Remove proxies for destroyed, recycled, or collider-less entities.
+    for (auto it = proxies_.begin(); it != proxies_.end();) {
+        const auto cur = current.find(it->first);
+        if (cur == current.end() || bvh_.entityOf(it->second) != cur->second.entity) {
+            bvh_.remove(it->second);
+            it = proxies_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    // Insert or incrementally update moved proxies.
+    for (const auto& [slot, entry] : current) {
+        if (const auto it = proxies_.find(slot); it != proxies_.end()) {
+            bvh_.update(it->second, entry.bounds);
+        } else {
+            proxies_.emplace(slot, bvh_.insert(entry.entity, entry.bounds));
+        }
+    }
+}
+
+std::optional<RayHit> SpatialIndex::raycast(const ecs::World& world, const Vec3& origin,
+                                            const Vec3& direction, f32 maxDistance,
+                                            u32 layerMask) const {
+    const auto* filters = world.storage<CollisionFilter>();
+    const auto* transforms = world.storage<Transform>();
+    const auto* spheres = world.storage<SphereCollider>();
+    const auto* boxes = world.storage<BoxCollider>();
+    const auto* capsules = world.storage<CapsuleCollider>();
+    if (transforms == nullptr) {
+        return std::nullopt;
+    }
+
+    std::optional<RayHit> nearest;
+    const auto consider = [&](ecs::Entity entity, f32 distance, const Vec3& normal) {
+        if (distance <= maxDistance &&
+            (!nearest || distance < nearest->distance ||
+             (distance == nearest->distance && entity.index < nearest->entity.index))) {
+            nearest = RayHit{entity, distance, origin + direction * distance, normal};
+        }
+    };
+
+    bvh_.raycast(origin, direction, maxDistance,
+                 [&](scene::DynamicBvh::ProxyId, ecs::Entity entity, f32) -> f32 {
+                     const f32 currentMax = nearest ? nearest->distance : maxDistance;
+                     if (!world.alive(entity) || (filterOf(filters, entity.index).layer & layerMask) == 0u) {
+                         return currentMax;
+                     }
+                     const u32 slot = entity.index;
+                     const Transform* transform = transforms->tryGet(slot);
+                     if (transform == nullptr) {
+                         return currentMax;
+                     }
+                     if (spheres != nullptr) {
+                         if (const SphereCollider* sphere = spheres->tryGet(slot)) {
+                             const f32 radius = sphere->radius * largestScale(*transform);
+                             if (finite(transform->position) && std::isfinite(radius)) {
+                                 const Vec3 toCenter = transform->position - origin;
+                                 const f32 along = glm::dot(toCenter, direction);
+                                 const f32 missSq = glm::dot(toCenter, toCenter) - along * along;
+                                 if (glm::dot(toCenter, toCenter) <= radius * radius) {
+                                     consider(entity, 0.0f, -direction);
+                                 } else if (along >= 0.0f && missSq <= radius * radius) {
+                                     const f32 d = along - std::sqrt(radius * radius - missSq);
+                                     consider(entity, d, glm::normalize(origin + direction * d - transform->position));
+                                 }
+                             }
+                         }
+                     }
+                     if (boxes != nullptr) {
+                         if (const BoxCollider* collider = boxes->tryGet(slot)) {
+                             const Box box = makeBox(entity, *transform, *collider);
+                             if (finite(box.boundsMin) && finite(box.boundsMax)) {
+                                 if (const auto hit = rayBox(box, origin, direction, currentMax)) {
+                                     consider(entity, hit->distance, hit->normal);
+                                 }
+                             }
+                         }
+                     }
+                     if (capsules != nullptr) {
+                         if (const CapsuleCollider* capsule = capsules->tryGet(slot)) {
+                             const f32 scaleXZ =
+                                 std::max(std::abs(transform->scale.x), std::abs(transform->scale.z));
+                             const f32 radius = capsule->radius * scaleXZ;
+                             const f32 halfHeight = capsule->halfHeight * std::abs(transform->scale.y);
+                             if (const auto hit = rayCapsule(origin, direction, currentMax, transform->position,
+                                                             radius, halfHeight)) {
+                                 consider(entity, hit->first, hit->second);
+                             }
+                         }
+                     }
+                     return nearest ? nearest->distance : maxDistance;
+                 });
+    return nearest;
+}
+
+std::vector<ecs::Entity> SpatialIndex::overlapSphere(const ecs::World& world, const Vec3& center,
+                                                     f32 radius, u32 layerMask) const {
+    std::vector<ecs::Entity> hits;
+    if (!finite(center) || !std::isfinite(radius) || radius < 0.0f) {
+        return hits;
+    }
+    const auto* filters = world.storage<CollisionFilter>();
+    const auto* transforms = world.storage<Transform>();
+    const auto* spheres = world.storage<SphereCollider>();
+    const auto* boxes = world.storage<BoxCollider>();
+    const auto* capsules = world.storage<CapsuleCollider>();
+    if (transforms == nullptr) {
+        return hits;
+    }
+
+    bvh_.querySphere(center, radius, [&](scene::DynamicBvh::ProxyId, ecs::Entity entity) {
+        if (!world.alive(entity) || (filterOf(filters, entity.index).layer & layerMask) == 0u) {
+            return;
+        }
+        const u32 slot = entity.index;
+        const Transform* transform = transforms->tryGet(slot);
+        if (transform == nullptr) {
+            return;
+        }
+        bool matched = false;
+        if (spheres != nullptr) {
+            if (const SphereCollider* sphere = spheres->tryGet(slot)) {
+                const f32 r = sphere->radius * largestScale(*transform);
+                const Vec3 d = transform->position - center;
+                const f32 reach = radius + r;
+                if (finite(transform->position) && std::isfinite(r) && r >= 0.0f &&
+                    glm::dot(d, d) <= reach * reach) {
+                    matched = true;
+                }
+            }
+        }
+        if (!matched && boxes != nullptr) {
+            if (const BoxCollider* collider = boxes->tryGet(slot)) {
+                const Box box = makeBox(entity, *transform, *collider);
+                if (finite(box.boundsMin) && finite(box.boundsMax) &&
+                    sphereBoxContact(box, center, radius).has_value()) {
+                    matched = true;
+                }
+            }
+        }
+        if (!matched && capsules != nullptr) {
+            if (const CapsuleCollider* capsule = capsules->tryGet(slot)) {
+                const f32 scaleXZ = std::max(std::abs(transform->scale.x), std::abs(transform->scale.z));
+                const f32 r = capsule->radius * scaleXZ;
+                const f32 h = std::max(capsule->halfHeight * std::abs(transform->scale.y), 0.0f);
+                const Vec3 closest(transform->position.x,
+                                   std::clamp(center.y, transform->position.y - h, transform->position.y + h),
+                                   transform->position.z);
+                const Vec3 d = closest - center;
+                const f32 reach = radius + r;
+                if (finite(transform->position) && std::isfinite(r) && std::isfinite(h) && r >= 0.0f &&
+                    glm::dot(d, d) <= reach * reach) {
+                    matched = true;
+                }
+            }
+        }
+        if (matched) {
+            hits.push_back(entity);
+        }
+    });
     std::sort(hits.begin(), hits.end(),
               [](ecs::Entity a, ecs::Entity b) { return a.index < b.index; });
     hits.erase(std::unique(hits.begin(), hits.end()), hits.end());

@@ -1218,3 +1218,54 @@ TEST(Physics, CapsuleMoveAndSlideClimbsStairsAndStopsAtWalls) {
     EXPECT_LT(world.get<Transform>(player).position.x, 5.70f);
     EXPECT_GT(world.get<Transform>(player).position.x, 5.40f);
 }
+
+TEST(Physics, SpatialIndexMatchesBruteForceRaycastAndOverlapAfterMovesAndDestroys) {
+    ecs::World world;
+    std::vector<ecs::Entity> entities;
+    for (int i = 0; i < 60; ++i) {
+        const ecs::Entity e = world.create();
+        const Vec3 pos(static_cast<f32>(i % 10) * 3.0f - 15.0f, static_cast<f32>(i / 10) * 2.5f,
+                       static_cast<f32>((i * 7) % 11) * 2.0f - 10.0f);
+        world.emplace<Transform>(e).position = pos;
+        if (i % 3 == 0) {
+            world.emplace<BoxCollider>(e, Vec3(0.6f, 0.8f, 0.5f));
+        } else if (i % 3 == 1) {
+            world.emplace<SphereCollider>(e, 0.7f);
+        } else {
+            world.emplace<CapsuleCollider>(e, CapsuleCollider{0.4f, 0.6f});
+        }
+        entities.push_back(e);
+    }
+
+    auto& index = world.emplaceSubsystem<SpatialIndex>();
+    index.sync(world);
+    EXPECT_EQ(index.proxyCount(), 60u);
+
+    // Move several colliders and destroy a few, then re-sync incrementally.
+    for (usize i = 0; i < 10; ++i) {
+        world.get<Transform>(entities[i]).position += Vec3(1.5f, -0.5f, 2.0f);
+    }
+    for (usize i = 50; i < 55; ++i) {
+        world.destroy(entities[i]);
+    }
+    index.sync(world);
+    EXPECT_EQ(index.proxyCount(), 55u);
+
+    // Verify exact parity against brute-force raycast across 20 rays.
+    for (int r = 0; r < 20; ++r) {
+        const Vec3 origin(-20.0f, static_cast<f32>(r % 6) * 2.5f, static_cast<f32>(r % 7) * 2.5f - 8.0f);
+        const Vec3 dir = glm::normalize(Vec3(1.0f, 0.05f * static_cast<f32>(r % 3 - 1), 0.1f * static_cast<f32>(r % 5 - 2)));
+        const auto expected = raycast(world, origin, dir, 100.0f);
+        const auto actual = index.raycast(world, origin, dir, 100.0f);
+        ASSERT_EQ(actual.has_value(), expected.has_value()) << r;
+        if (expected) {
+            EXPECT_EQ(actual->entity, expected->entity) << r;
+            EXPECT_NEAR(actual->distance, expected->distance, 1e-4f) << r;
+        }
+    }
+
+    // Verify exact parity against brute-force overlapSphere.
+    const auto expectedOverlap = overlapSphere(world, Vec3(0.0f, 5.0f, 0.0f), 6.0f);
+    const auto actualOverlap = index.overlapSphere(world, Vec3(0.0f, 5.0f, 0.0f), 6.0f);
+    EXPECT_EQ(actualOverlap, expectedOverlap);
+}

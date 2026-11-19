@@ -2,9 +2,11 @@
 
 #include <phi/core/Math.hpp>
 #include <phi/ecs/World.hpp>
+#include <phi/scene/Bvh.hpp>
 #include <phi/scene/Serialization.hpp>
 
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 namespace phi::physics {
@@ -203,10 +205,37 @@ struct RayHit {
                                             const Vec3& direction, f32 maxDistance = 1e30f,
                                             u32 layerMask = 0xFFFFFFFFu);
 
-/// Returns every entity whose SphereCollider or BoxCollider overlaps the sphere
-/// at `center` with `radius` and matches `layerMask`, sorted by entity index.
+/// Returns every entity whose SphereCollider, BoxCollider, or CapsuleCollider
+/// overlaps the sphere at `center` with `radius` and matches `layerMask`,
+/// sorted by entity index.
 [[nodiscard]] std::vector<ecs::Entity> overlapSphere(const ecs::World& world, const Vec3& center,
                                                      f32 radius, u32 layerMask = 0xFFFFFFFFu);
+
+/// Persistent 3D BVH acceleration structure over all physics colliders in a
+/// world (UE5 Chaos spatial acceleration / World Subsystem pattern).
+/// Call `sync(world)` after moving colliders to incrementally update the BVH,
+/// then issue O(log N) `raycast` and `overlapSphere` queries.
+class SpatialIndex {
+public:
+    /// Synchronizes the BVH with all current Sphere, Box, and Capsule colliders
+    /// in `world` (inserting new ones, updating moved ones, removing destroyed ones).
+    void sync(const ecs::World& world);
+
+    [[nodiscard]] std::optional<RayHit> raycast(const ecs::World& world, const Vec3& origin,
+                                                const Vec3& direction, f32 maxDistance = 1e30f,
+                                                u32 layerMask = 0xFFFFFFFFu) const;
+
+    [[nodiscard]] std::vector<ecs::Entity> overlapSphere(const ecs::World& world, const Vec3& center,
+                                                         f32 radius,
+                                                         u32 layerMask = 0xFFFFFFFFu) const;
+
+    [[nodiscard]] usize proxyCount() const { return bvh_.size(); }
+    void clear();
+
+private:
+    scene::DynamicBvh bvh_;
+    std::unordered_map<u32, scene::DynamicBvh::ProxyId> proxies_;  ///< entity index -> proxy id
+};
 
 struct MoveSettings {
     /// Steepest slope walked on, in radians; steeper ones act as walls.
