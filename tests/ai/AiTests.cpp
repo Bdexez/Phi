@@ -1,3 +1,4 @@
+#include <phi/ai/BehaviorTree.hpp>
 #include <phi/ai/Navigation.hpp>
 #include <phi/scene/Scene.hpp>
 
@@ -71,4 +72,97 @@ TEST(AiNavigation, RespectsHighCostTerrainAndSteersNavAgentToGoal) {
     }
     EXPECT_TRUE(agent.arrived);
     EXPECT_LT(glm::distance(level.world().get<scene::Transform>(npc).position, goal), 0.25f);
+}
+
+TEST(AiBehaviorTree, EvaluatesReactiveSelectorCooldownAndBlackboard) {
+    scene::Scene level("bt");
+    const ecs::Entity guard = level.createEntity("Guard");
+    auto& runner = level.world().emplace<BehaviorTreeRunner>(guard);
+    runner.blackboard.set("enemyVisible", false);
+    runner.blackboard.set("attacks", i32{0});
+    runner.blackboard.set("patrolSteps", i32{0});
+
+    // Guard AI:
+    //   Selector (reactive):
+    //     1. Sequence: enemyVisible -> Cooldown(1.0s) -> Attack
+    //     2. Patrol (multi-tick Running action)
+    runner.root = bt::selector({
+        bt::sequence({
+            bt::condition([](BtContext& c) { return c.blackboard.getOr<bool>("enemyVisible", false); }),
+            bt::cooldown(1.0f, bt::action([](BtContext& c) {
+                c.blackboard.set("attacks", c.blackboard.getOr<i32>("attacks", 0) + 1);
+                return NodeStatus::Success;
+            })),
+        }),
+        bt::action([](BtContext& c) {
+            c.blackboard.set("patrolSteps", c.blackboard.getOr<i32>("patrolSteps", 0) + 1);
+            return NodeStatus::Running;
+        }),
+    });
+
+    // No enemy -> patrols (Running).
+    updateBehaviorTrees(level.world(), 0.2f);
+    EXPECT_EQ(runner.lastStatus, NodeStatus::Running);
+    EXPECT_EQ(runner.blackboard.getOr<i32>("patrolSteps"), 1);
+    EXPECT_EQ(runner.blackboard.getOr<i32>("attacks"), 0);
+
+    // Enemy appears -> reactive selector preempts patrol and attacks!
+    runner.blackboard.set("enemyVisible", true);
+    updateBehaviorTrees(level.world(), 0.2f);
+    EXPECT_EQ(runner.lastStatus, NodeStatus::Success);
+    EXPECT_EQ(runner.blackboard.getOr<i32>("attacks"), 1);
+
+    // Immediately next tick (0.4s < 1.0s cooldown): attack is on cooldown -> falls back to patrol.
+    updateBehaviorTrees(level.world(), 0.4f);
+    EXPECT_EQ(runner.blackboard.getOr<i32>("attacks"), 1);
+    EXPECT_EQ(runner.blackboard.getOr<i32>("patrolSteps"), 2);
+
+    // After cooldown expires (+0.7s -> total 1.1s >= 1.0s): attacks again!
+    updateBehaviorTrees(level.world(), 0.7f);
+    EXPECT_EQ(runner.lastStatus, NodeStatus::Success);
+    EXPECT_EQ(runner.blackboard.getOr<i32>("attacks"), 2);
+}
+
+TEST(AiBehaviorTree, SequenceResumesRunningChildAndInverterFlipsStatus) {
+    scene::Scene level("bt2");
+    const ecs::Entity bot = level.createEntity("Bot");
+    auto& runner = level.world().emplace<BehaviorTreeRunner>(bot);
+    int step1Calls = 0;
+    int step2Ticks = 0;
+    int step3Calls = 0;
+
+    runner.root = bt::sequence({
+        bt::inverter(bt::condition([](BtContext&) { return false; })),  // inverted false -> Success
+        bt::action([&](BtContext&) {
+            ++step1Calls;
+            return NodeStatus::Success;
+        }),
+        bt::action([&](BtContext&) {
+            ++step2Ticks;
+            return step2Ticks >= 3 ? NodeStatus::Success : NodeStatus::Running;
+        }),
+        bt::action([&](BtContext&) {
+            ++step3Calls;
+            return NodeStatus::Success;
+        }),
+    });
+
+    updateBehaviorTrees(level.world(), 0.1f);
+    EXPECT_EQ(runner.lastStatus, NodeStatus::Running);
+    EXPECT_EQ(step1Calls, 1);
+    EXPECT_EQ(step2Ticks, 1);
+    EXPECT_EQ(step3Calls, 0);
+
+    // Next tick resumes directly at step 2 without re-running step 1!
+    updateBehaviorTrees(level.world(), 0.1f);
+    EXPECT_EQ(runner.lastStatus, NodeStatus::Running);
+    EXPECT_EQ(step1Calls, 1);
+    EXPECT_EQ(step2Ticks, 2);
+
+    // Third tick finishes step 2 and executes step 3 -> Success!
+    updateBehaviorTrees(level.world(), 0.1f);
+    EXPECT_EQ(runner.lastStatus, NodeStatus::Success);
+    EXPECT_EQ(step1Calls, 1);
+    EXPECT_EQ(step2Ticks, 3);
+    EXPECT_EQ(step3Calls, 1);
 }
