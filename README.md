@@ -8,17 +8,18 @@ The project separates engine interfaces from their implementations: windowing, g
 
 ## Features
 
-- **Modular core:** plugin loading, module dependency resolution, a service registry, an event bus, INI configuration, and a JSON reader and writer.
+- **Modular core:** plugin loading, module dependency resolution, a service registry, an event bus, INI configuration, a JSON reader/writer, a C++23 runtime reflection registry (`phi::reflect`), and hierarchical `GameplayTag`s.
 - **Simulation loop:** ordered execution phases, fixed timestep updates, and a multithreaded job system.
-- **ECS and scenes:** entities with generational handles, application-defined components, typed views, and hierarchical transforms.
-- **3D rendering:** perspective cameras, meshes, textures, materials with normal maps, Blinn-Phong lighting from a directional light with soft cascaded shadows and up to 16 point lights and 8 spot lights (four of them casting shadows), frustum culling, draw sorting, instancing, blended transparency, and HDR rendering with bloom, ACES tone mapping, and FXAA through an extensible forward renderer.
-- **Vulkan backend:** dynamic rendering, synchronization2, memory management with Vulkan Memory Allocator, mipmap generation, anisotropic filtering, and PNG screenshots.
-- **Physics:** rigid bodies with gravity, sphere and oriented box colliders, tumbling dynamic boxes, triggers, raycasts, a collide-and-slide character controller, restitution, and friction that sets balls rolling, stepped deterministically in the fixed update.
-- **Audio:** a software mixer with any number of voices, resampling, pitch, looping, and 3D panning and attenuation around a listener.
+- **ECS and scenes:** entities with generational handles, typed views, per-world Subsystems (`emplaceSubsystem<T>`), hierarchical transforms, SAH `DynamicBvh`, `Prefab` assets with field overrides, and spatial additive `LevelStreamingVolume` / `LevelStreamer`.
+- **3D rendering (UE5-inspired Forward+ PBR):** Cook-Torrance GGX PBR materials (metallic/roughness, normal, occlusion, emissive, alpha-mask cutout + alpha-tested shadows, double-sided), `SkyLight` IBL + `ExponentialHeightFog`, physical Rayleigh/Mie `atmosphere.glsl`, Forward+ 3D froxel clustered light culling compute grid (up to 1024 dynamic point lights + 8 spot lights with 4 shadowed + 4-cascade CSM sun shadows), GPU skeletal skinning (`SkinnedMesh`) with animated shadows, screen-size mesh `LodGroup`s, `RenderGraph` (RDG with dead-pass culling & resource aliasing), and HDR post-processing (`PostProcessVolume` spatial blending, half-res SSAO + bilateral blur, compute luminance histogram auto-exposure, bloom, ACES/AgX/Reinhard tone mapping, color grading, vignette, chromatic aberration, and FXAA).
+- **Vulkan 1.3 backend:** dynamic rendering, synchronization2, compute pipelines, storage textures, indirect draw/dispatch, buffer readback, Vulkan Memory Allocator, mipmap generation, anisotropic filtering, and PNG screenshots.
+- **Physics:** rigid bodies with gravity, sphere, oriented box, and `CapsuleCollider`s, `CollisionFilter` channels, `DistanceConstraint`s (rods/ropes/springs), tumbling dynamic boxes, triggers, 3D BVH broadphase & `SpatialIndex`, `raycast`, `overlapSphere`, and a collide-and-slide character controller with stair step-up.
+- **Audio:** a software mixer with any number of voices, resampling, pitch, looping, 3D panning/attenuation, weighted non-repeating `SoundCue`s, and spatial `AudioVolume` dampening zones.
 - **Particles:** emitters with rates and bursts, cones, gravity, drag, and colors and sizes over life, drawn as soft additive or blended sprites.
-- **Animation:** glTF keyframe animations (linear, step, cubic spline) played on model instances, copies included.
+- **Animation & Input:** glTF keyframe animations (linear, step, cubic spline), smooth crossfade pose blending, `AnimNotify` events, `AnimationStateMachine`, glTF skeletal skins, and UE5-style `EnhancedInput` (prioritized contexts, modifiers, triggers).
+- **AI:** `NavGrid` 8-way A* pathfinding with terrain costs and LOS path smoothing, `NavAgent` steering, typed `Blackboard`, and reactive `BehaviorTree` (`Selector`, `Sequence`, `Parallel`, `Inverter`, `Cooldown`, `Condition`, `Action`).
 - **Assets:** a virtual file system, asset caching, glTF 2.0 (`.gltf`, `.glb`), OBJ, PNG, TGA, WAV, and SPIR-V loaders, plus procedural cubes, planes, spheres, textures, and tones.
-- **Tools:** debug lines, shapes and text in the world or on screen, per-task CPU and per-pass GPU timings, Chrome/Perfetto traces of whole runs, hot reloading of changed files, and robustness tests fuzzing every loader.
+- **Tools:** debug lines, shapes and text in the world or on screen, immediate-mode UI with reflection-driven Property Inspector, per-task CPU and per-pass GPU timings, Chrome/Perfetto traces of whole runs, hot reloading of changed files, and robustness tests fuzzing every loader.
 - **Headless execution:** offscreen Vulkan rendering or a `null` graphics backend for tests without a GPU.
 
 ## Architecture
@@ -32,11 +33,14 @@ engine/
 ├── platform/   Window interfaces and input handling
 ├── rhi/        Render hardware abstraction
 ├── assets/     Asset loading, caching, and generation
-├── scene/      Scenes and transform hierarchies
-├── audio/      Software mixer, sound sources and listeners
-├── animation/  Keyframe animation of model nodes
-├── render/     Rendering interfaces, cameras, and graphics components
-├── physics/    Rigid bodies, colliders, and character movement
+├── scene/      Scenes, hierarchies, DynamicBvh, Prefabs, and LevelStreaming
+├── audio/      Software mixer, sound sources, SoundCues, and AudioVolumes
+├── animation/  Keyframe animation, crossfading, notifies, and state machines
+├── particles/  Particle emitters and simulation
+├── render/     Rendering interfaces, RenderGraph, PBR/post/LOD/skinning components
+├── ui/         Immediate-mode UI and reflection-driven Property Inspector
+├── physics/    Rigid bodies, sphere/box/capsule colliders, constraints, and BVH spatial queries
+├── ai/         A* NavGrid pathfinding, NavAgent, Blackboard, and BehaviorTree
 └── app/        Configuration, initialization, and application loop
 modules/        Implementations of engine interfaces
 samples/        3D sandbox and sample shaders
