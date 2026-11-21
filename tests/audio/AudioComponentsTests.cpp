@@ -216,3 +216,82 @@ TEST(AudioComponents, SourcesRoundTripThroughSceneFilesBySoundName) {
     EXPECT_NE(drums.error().message.find("drums"), std::string::npos);
     EXPECT_EQ(broken.world.entityCount(), 0u);
 }
+
+TEST(AudioComponents, SoundCueRandomizesWithoutRepeatAndAppliesPitchVolume) {
+    Mixer mixer;
+    SoundCue footsteps;
+    footsteps.entries = {
+        {constant(0.5f, 4800), 1.0f},
+        {constant(0.8f, 4800), 1.0f},
+        {constant(0.3f, 4800), 1.0f},
+    };
+    footsteps.volumeMin = 0.8f;
+    footsteps.volumeMax = 1.0f;
+    footsteps.pitchMin = 0.9f;
+    footsteps.pitchMax = 1.1f;
+    footsteps.avoidRepeat = true;
+    footsteps.spatial = false;
+    footsteps.seed(12345u);
+
+    i32 previous = -1;
+    for (int i = 0; i < 20; ++i) {
+        const VoiceId voice = footsteps.play(mixer);
+        ASSERT_NE(voice, 0u);
+        EXPECT_NE(footsteps.lastPlayedIndex(), previous);
+        previous = footsteps.lastPlayedIndex();
+        mixer.stop(voice);
+    }
+}
+
+TEST(AudioComponents, AudioVolumeDampensExteriorSoundsAndRoundTrips) {
+    Rig rig;
+    const ecs::Entity ears = rig.scene.createEntity("ears");
+    rig.world.emplace<AudioListener>(ears);
+    rig.world.get<scene::Transform>(ears).position = Vec3(0.0f, 0.0f, 0.0f);
+
+    // Outdoor rain source.
+    const ecs::Entity rain = rig.scene.createEntity("rain");
+    rig.world.get<scene::Transform>(rain).position = Vec3(0.0f, 0.0f, 0.5f);
+    rig.world.emplace<AudioSource>(rain, constant(1.0f, 48000), PlayParams{.volume = 1.0f, .spatial = true});
+
+    // Indoor room AudioVolume at (10, 0, 0) with extents (3, 3, 3) dampening exterior sounds to 0.25.
+    const ecs::Entity room = rig.scene.createEntity("room");
+    rig.world.get<scene::Transform>(room).position = Vec3(10.0f, 0.0f, 0.0f);
+    AudioVolume vol;
+    vol.extents = Vec3(3.0f);
+    vol.exteriorVolume = 0.25f;
+    vol.interiorVolume = 0.5f;
+    vol.priority = 5.0f;
+    rig.world.emplace<AudioVolume>(room, vol);
+
+    // Listener outside: rain is heard at full volume.
+    rig.frame();
+    const auto [outL, outR] = listen(*rig.mixer);
+    EXPECT_GT(outL + outR, 0.5f);
+
+    // Move listener inside the room and place rain just outside the room wall.
+    rig.world.get<scene::Transform>(ears).position = Vec3(10.0f, 0.0f, 0.0f);
+    rig.world.get<scene::Transform>(rain).position = Vec3(13.5f, 0.0f, 0.0f);
+    rig.frame();
+    const auto [inL, inR] = listen(*rig.mixer);
+    const f32 insideLevel = inL + inR;
+
+    // Compare against the exact same geometry with AudioVolume disabled.
+    rig.world.get<AudioVolume>(room).enabled = false;
+    rig.frame();
+    const auto [rawL, rawR] = listen(*rig.mixer);
+    const f32 rawLevel = rawL + rawR;
+    EXPECT_NEAR(insideLevel, rawLevel * 0.25f, 0.02f);
+
+    // Round-trip AudioVolume through scene files.
+    scene::ComponentSerializers serializers = scene::ComponentSerializers::withSceneComponents();
+    audio::addComponentSerializers(serializers);
+    scene::Scene copy("copy");
+    const auto loaded = serializers.load(copy.world(), serializers.save(rig.world));
+    ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
+    const AudioVolume& loadedVol = copy.world().get<AudioVolume>(copy.find("room"));
+    EXPECT_EQ(loadedVol.extents, Vec3(3.0f));
+    EXPECT_FLOAT_EQ(loadedVol.exteriorVolume, 0.25f);
+    EXPECT_FLOAT_EQ(loadedVol.interiorVolume, 0.5f);
+    EXPECT_FLOAT_EQ(loadedVol.priority, 5.0f);
+}

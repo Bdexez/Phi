@@ -6,7 +6,9 @@
 #include <phi/scene/Serialization.hpp>
 
 #include <memory>
+#include <random>
 #include <unordered_map>
+#include <vector>
 
 namespace phi::audio {
 
@@ -62,8 +64,63 @@ inline void stop(AudioSource& source) {
 /// camera. With several, the first found is used.
 struct AudioListener {};
 
-/// Registers AudioListener with scene files. AudioSource needs its sounds
-/// named: see addAudioSourceSerializer.
+/// One weighted clip variation inside a SoundCue.
+struct SoundCueEntry {
+    std::shared_ptr<const assets::AudioData> clip;
+    f32 weight = 1.0f;
+};
+
+/// UE5-style SoundCue: weighted-random clip selection (with optional
+/// non-repeating playback) and randomized volume & pitch variation.
+class SoundCue {
+public:
+    std::vector<SoundCueEntry> entries;
+    f32 volumeMin = 1.0f;
+    f32 volumeMax = 1.0f;
+    f32 pitchMin = 1.0f;
+    f32 pitchMax = 1.0f;
+    Bus bus = Bus::Effects;
+    bool spatial = true;
+    f32 minDistance = 1.0f;
+    f32 maxDistance = 30.0f;
+    /// When true and at least 2 weighted entries exist, avoids playing the same
+    /// entry twice in a row (UE5 Random without replacement).
+    bool avoidRepeat = true;
+
+    void seed(u32 seedValue) { rng_.seed(seedValue); }
+
+    /// Picks a variation, randomizes volume and pitch, and plays it on `mixer`.
+    /// Returns the playing VoiceId, or 0 if no playable entries exist.
+    VoiceId play(Mixer& mixer, const Vec3& position = Vec3(0.0f), f32 volumeScale = 1.0f);
+
+    /// Index of the most recently selected entry, or -1 if never played.
+    [[nodiscard]] i32 lastPlayedIndex() const { return lastIndex_; }
+
+private:
+    std::mt19937 rng_{0x50686941u};
+    i32 lastIndex_ = -1;
+};
+
+/// UE5-style AudioVolume (AAudioVolume): oriented box zone that modulates
+/// volume and pitch of spatial AudioSources based on whether the listener and
+/// source are inside or outside the zone (e.g. muffling outdoor sounds when
+/// entering a building or cave).
+struct AudioVolume {
+    Vec3 extents{10.0f};
+    f32 priority = 0.0f;
+    /// Volume multiplier applied to sounds inside this volume when the listener is outside.
+    f32 interiorVolume = 1.0f;
+    /// Volume multiplier applied to sounds outside this volume when the listener is inside.
+    f32 exteriorVolume = 0.35f;
+    /// Pitch multiplier applied to sounds inside this volume when the listener is outside.
+    f32 interiorPitch = 1.0f;
+    /// Pitch multiplier applied to sounds outside this volume when the listener is inside.
+    f32 exteriorPitch = 1.0f;
+    bool enabled = true;
+};
+
+/// Registers AudioListener and AudioVolume with scene files. AudioSource needs
+/// its sounds named: see addAudioSourceSerializer.
 void addComponentSerializers(scene::ComponentSerializers& serializers);
 
 /// Names for sounds, so scene files can refer to them ("sounds/rain").
