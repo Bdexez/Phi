@@ -3,6 +3,7 @@ phi_add_library(scene
         src/Bvh.cpp
         src/LevelStreaming.cpp
         src/Prefab.cpp
+        src/SaveGame.cpp
         src/Scene.cpp
         src/Serialization.cpp
     PUBLIC_DEPS

@@ -48,6 +48,7 @@ add_executable(phi_tests
     render/RenderGraphTests.cpp
     rhi/RhiTests.cpp
     scene/BvhTests.cpp
+    scene/SaveGameTests.cpp
     scene/SceneTests.cpp
     scene/StreamingTests.cpp
     ui/UiTests.cpp
