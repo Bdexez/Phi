@@ -30,6 +30,7 @@ add_executable(phi_tests
     core/ReflectionTests.cpp
     core/SchedulerTests.cpp
     core/ServiceRegistryTests.cpp
+    core/TimerManagerTests.cpp
     core/TraceTests.cpp
     core/TypeIdTests.cpp
     ecs/WorldTests.cpp

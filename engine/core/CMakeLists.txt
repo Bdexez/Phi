@@ -14,6 +14,7 @@ phi_add_library(core
         src/ModuleManager.cpp
         src/Reflection.cpp
         src/Scheduler.cpp
+        src/TimerManager.cpp
         src/Trace.cpp
     PUBLIC_DEPS
         glm::glm
