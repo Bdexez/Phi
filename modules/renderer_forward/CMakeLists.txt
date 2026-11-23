@@ -33,6 +33,8 @@ phi_compile_shaders(phi_renderer_forward_shaders
         shaders/tonemap.frag
         shaders/debug.vert
         shaders/debug.frag
+        shaders/decal.vert
+        shaders/decal.frag
         shaders/overlay.vert
         shaders/particle.vert
         shaders/particle.frag

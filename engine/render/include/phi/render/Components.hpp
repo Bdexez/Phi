@@ -34,6 +34,19 @@ struct MeshRenderer {
     bool visible = true;
 };
 
+/// UE5-style projected box decal (UDecalComponent). Projects `texture` (or
+/// solid white when invalid) onto scene geometry inside the entity's oriented
+/// unit box [-0.5, +0.5]^3 scaled by its Transform, using depth-buffer
+/// world-position reconstruction. Local XZ is the UV plane; local Y is depth.
+struct Decal {
+    TextureHandle texture;
+    Vec4 color{1.0f};
+    f32 opacity = 1.0f;
+    f32 fade = 0.1f;
+    i32 sortOrder = 0;
+    bool visible = true;
+};
+
 /// Skeletal skinning state attached alongside MeshRenderer on a skinned entity
 /// (UE5 USkeletalMeshComponent skinning palette).
 struct SkinnedMesh {

@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 
 namespace phi::forward {
@@ -254,6 +255,60 @@ Result<> ForwardRenderer::initialize() {
         return created;
     }
 
+    // --- Projected decals (UE5 UDecalComponent) ----------------------------------------
+    {
+        auto& assets = engine_.services().get<assets::AssetManager>();
+        const auto decalVertBin = assets.load<assets::ShaderBinary>("engine:/shaders/decal.vert.spv");
+        if (!decalVertBin) {
+            return std::unexpected(decalVertBin.error());
+        }
+        const auto decalFragBin = assets.load<assets::ShaderBinary>("engine:/shaders/decal.frag.spv");
+        if (!decalFragBin) {
+            return std::unexpected(decalFragBin.error());
+        }
+        decalPassLayout_ = device_.createBindGroupLayout({
+            {{0, rhi::BindingType::StorageBuffer, rhi::ShaderStage::Vertex | rhi::ShaderStage::Fragment},
+             {1, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment}},
+            "decal pass layout",
+        });
+        decalTextureLayout_ = device_.createBindGroupLayout({
+            {{0, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment}},
+            "decal texture layout",
+        });
+        rhi::SamplerDesc depthSamp;
+        depthSamp.minFilter = rhi::Filter::Nearest;
+        depthSamp.magFilter = rhi::Filter::Nearest;
+        depthSamp.addressMode = rhi::AddressMode::ClampToEdge;
+        depthSamp.debugName = "decal depth sampler";
+        decalDepthSampler_ = device_.createSampler(depthSamp);
+
+        const rhi::ShaderHandle dv = device_.createShader(
+            {rhi::ShaderStage::Vertex, (*decalVertBin)->words, "main", "decal.vert"});
+        const rhi::ShaderHandle df = device_.createShader(
+            {rhi::ShaderStage::Fragment, (*decalFragBin)->words, "main", "decal.frag"});
+        rhi::GraphicsPipelineDesc decalDesc;
+        decalDesc.vertexShader = dv;
+        decalDesc.fragmentShader = df;
+        decalDesc.vertexLayout.stride = sizeof(assets::Vertex);
+        decalDesc.vertexLayout.attributes = {
+            {0, rhi::VertexFormat::Float3, offsetof(assets::Vertex, position)},
+        };
+        decalDesc.bindGroupLayouts = {frameLayout_, decalPassLayout_, decalTextureLayout_};
+        decalDesc.colorFormats = {hdr_ ? PostProcess::kSceneFormat : colorFormat_};
+        decalDesc.depthTest = false;
+        decalDesc.depthWrite = false;
+        decalDesc.cullMode = rhi::CullMode::Front;  // back faces: works when camera is inside box
+        decalDesc.frontFace = rhi::FrontFace::CounterClockwise;
+        decalDesc.blend = rhi::BlendMode::AlphaBlend;
+        decalDesc.debugName = "forward.decals";
+        decalPipeline_ = device_.createGraphicsPipeline(decalDesc);
+        device_.destroyShader(dv);
+        device_.destroyShader(df);
+
+        decalCubeMesh_ = createMesh(assets::makeCube(1.0f));
+        decalSlots_.assign(device_.framesInFlight(), DecalSlot{});
+    }
+
     // --- Built-in features -------------------------------------------------------------
     if (const auto added = addFeature(std::make_unique<MeshFeature>(*this)); !added) {
         return added;
@@ -317,6 +372,21 @@ void ForwardRenderer::shutdown() {
     clusterCullUniformBuffers_.clear();
     frameBindGroups_.clear();
     frameBuffers_.clear();
+
+    for (const DecalSlot& slot : decalSlots_) {
+        device_.destroyBindGroup(slot.bindGroup);
+        device_.destroyBuffer(slot.buffer);
+    }
+    decalSlots_.clear();
+    for (const auto& [_, group] : decalTextureGroups_) {
+        device_.destroyBindGroup(group);
+    }
+    decalTextureGroups_.clear();
+    device_.destroyPipeline(decalPipeline_);
+    device_.destroySampler(decalDepthSampler_);
+    device_.destroyBindGroupLayout(decalPassLayout_);
+    device_.destroyBindGroupLayout(decalTextureLayout_);
+    decalCubeMesh_ = {};
 
     postProcess_.destroy(device_);
     overlay_.destroy(device_);
@@ -417,6 +487,11 @@ void ForwardRenderer::destroyTexture(render::TextureHandle handle) {
     const auto texture = textures_.take(handle);
     if (!texture) {
         return;
+    }
+    const u64 texKey = (static_cast<u64>(texture->generation) << 32) | texture->index;
+    if (const auto it = decalTextureGroups_.find(texKey); it != decalTextureGroups_.end()) {
+        device_.destroyBindGroup(it->second);
+        decalTextureGroups_.erase(it);
     }
     // Materials sampling the texture would keep a dangling descriptor: they
     // fall back to the default texture. Their old bind groups, like the
@@ -914,6 +989,139 @@ void ForwardRenderer::renderScene(rhi::ICommandList& commands, rhi::TextureHandl
     commands.endDebugGroup();
 }
 
+void ForwardRenderer::renderDecals(rhi::ICommandList& commands, rhi::TextureHandle target,
+                                   Extent2D extent, ecs::World* activeWorld) {
+    if (activeWorld == nullptr || !decalPipeline_.valid() || !depthTarget_.valid()) {
+        return;
+    }
+    const GpuMesh* cube = meshes_.get(decalCubeMesh_);
+    if (cube == nullptr) {
+        return;
+    }
+
+    struct DecalItem {
+        i32 sortOrder = 0;
+        u32 entityIndex = 0;
+        rhi::TextureHandle texture;
+        GpuDecalData gpu;
+    };
+    std::vector<DecalItem> items;
+    const rhi::TextureHandle* fallbackWhite = textures_.get(whiteTexture_);
+    if (fallbackWhite == nullptr) {
+        return;
+    }
+    activeWorld->view<const render::Decal, const scene::WorldTransform>().each(
+        [&](ecs::Entity entity, const render::Decal& decal, const scene::WorldTransform& transform) {
+            if (!decal.visible || decal.opacity <= 1e-4f) {
+                return;
+            }
+            const rhi::TextureHandle* tex = textures_.get(decal.texture);
+            DecalItem item;
+            item.sortOrder = decal.sortOrder;
+            item.entityIndex = entity.index;
+            item.texture = tex != nullptr ? *tex : *fallbackWhite;
+            item.gpu.model = transform.matrix;
+            item.gpu.inverseModel = glm::inverse(transform.matrix);
+            item.gpu.color = Vec4(decal.color.r, decal.color.g, decal.color.b,
+                                  std::clamp(decal.color.a * decal.opacity, 0.0f, 1.0f));
+            item.gpu.params = Vec4(std::clamp(decal.fade, 0.001f, 0.5f), 0.0f, 0.0f, 0.0f);
+            items.push_back(item);
+        });
+    if (items.empty()) {
+        return;
+    }
+    std::sort(items.begin(), items.end(), [](const DecalItem& a, const DecalItem& b) {
+        if (a.sortOrder != b.sortOrder) {
+            return a.sortOrder < b.sortOrder;
+        }
+        return a.entityIndex < b.entityIndex;
+    });
+
+    decalUpload_.resize(items.size());
+    for (usize i = 0; i < items.size(); ++i) {
+        decalUpload_[i] = items[i].gpu;
+    }
+
+    DecalSlot& slot = decalSlots_[device_.frameSlot()];
+    const bool grow = slot.capacity < decalUpload_.size();
+    if (grow || slot.boundDepth != depthTarget_ || !slot.bindGroup.valid()) {
+        device_.destroyBindGroup(slot.bindGroup);
+        if (grow) {
+            device_.destroyBuffer(slot.buffer);
+            slot.capacity = std::max<usize>(std::bit_ceil(decalUpload_.size()), 64);
+            rhi::BufferDesc desc;
+            desc.size = slot.capacity * sizeof(GpuDecalData);
+            desc.usage = rhi::BufferUsage::Storage;
+            desc.memory = rhi::MemoryUsage::CpuToGpu;
+            desc.debugName = "forward.decals";
+            slot.buffer = device_.createBuffer(desc);
+        }
+        rhi::BindGroupDesc groupDesc;
+        groupDesc.layout = decalPassLayout_;
+        rhi::BindGroupEntry bufEntry;
+        bufEntry.binding = 0;
+        bufEntry.buffer = slot.buffer;
+        rhi::BindGroupEntry depthEntry;
+        depthEntry.binding = 1;
+        depthEntry.texture = depthTarget_;
+        depthEntry.sampler = decalDepthSampler_;
+        groupDesc.entries = {bufEntry, depthEntry};
+        groupDesc.debugName = "forward.decals pass";
+        slot.bindGroup = device_.createBindGroup(groupDesc);
+        slot.boundDepth = depthTarget_;
+    }
+    device_.writeBuffer(slot.buffer, rhi::asBytes(std::span<const GpuDecalData>(decalUpload_)));
+
+    const auto textureGroupFor = [&](rhi::TextureHandle tex) -> rhi::BindGroupHandle {
+        const u64 key = (static_cast<u64>(tex.generation) << 32) | tex.index;
+        if (const auto it = decalTextureGroups_.find(key); it != decalTextureGroups_.end()) {
+            return it->second;
+        }
+        rhi::BindGroupDesc desc;
+        desc.layout = decalTextureLayout_;
+        rhi::BindGroupEntry entry;
+        entry.binding = 0;
+        entry.texture = tex;
+        entry.sampler = defaultSampler_;
+        desc.entries = {entry};
+        desc.debugName = "decal texture";
+        const rhi::BindGroupHandle created = device_.createBindGroup(desc);
+        decalTextureGroups_.emplace(key, created);
+        return created;
+    };
+
+    const std::array<rhi::ColorAttachment, 1> colorAttachments = {{
+        {target, rhi::LoadOp::Load, rhi::StoreOp::Store, {0.0f, 0.0f, 0.0f, 1.0f}},
+    }};
+    commands.beginDebugGroup("decals");
+    commands.beginRendering({colorAttachments, nullptr});
+    commands.setViewport({0.0f, 0.0f, static_cast<f32>(extent.width),
+                          static_cast<f32>(extent.height), 0.0f, 1.0f});
+    commands.setScissor({0, 0, extent.width, extent.height});
+    commands.bindPipeline(decalPipeline_);
+    commands.bindBindGroup(0, frameBindGroups_[device_.frameSlot()]);
+    commands.bindBindGroup(1, slot.bindGroup);
+    commands.bindVertexBuffer(cube->vertexBuffer);
+    commands.bindIndexBuffer(cube->indexBuffer, rhi::IndexType::UInt32);
+
+    rhi::TextureHandle boundTex;
+    for (usize begin = 0; begin < items.size();) {
+        usize end = begin + 1;
+        while (end < items.size() && items[end].texture == items[begin].texture) {
+            ++end;
+        }
+        if (items[begin].texture != boundTex) {
+            commands.bindBindGroup(2, textureGroupFor(items[begin].texture));
+            boundTex = items[begin].texture;
+        }
+        commands.drawIndexed(cube->indexCount, static_cast<u32>(end - begin), 0, 0,
+                             static_cast<u32>(begin));
+        begin = end;
+    }
+    commands.endRendering();
+    commands.endDebugGroup();
+}
+
 void ForwardRenderer::renderFrame(const FrameTime& time) {
     rhi::ICommandList& commands = device_.beginFrame();
 
@@ -983,6 +1191,7 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
                 device_, extent_, depthTarget_, postSettings.bloomIntensity > 0.0f,
                 postSettings.ssaoIntensity > 0.0f);
             renderScene(commands, hdrTarget, extent_, activeWorld, camera, time);
+            renderDecals(commands, hdrTarget, extent_, activeWorld);
             postProcess_.prepare(commands, frameBindGroups_[device_.frameSlot()], postSettings,
                                  static_cast<f32>(time.delta));
             postProcess_.apply(commands, target, extent_, postSettings);
@@ -991,8 +1200,10 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
             }
         } else {
             renderScene(commands, target, extent_, activeWorld, camera, time);
+            renderDecals(commands, target, extent_, activeWorld);
             if (extraCapture) {
                 renderScene(commands, captureTarget_, extent_, activeWorld, camera, time);
+                renderDecals(commands, captureTarget_, extent_, activeWorld);
             }
         }
         // Overlay lines last, on the finished image.

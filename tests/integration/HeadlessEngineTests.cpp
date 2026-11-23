@@ -2588,3 +2588,84 @@ TEST(VulkanHeadless, ClusteredForwardPlusSupportsManyPointLights) {
     EXPECT_LT(darkCorner[0] + darkCorner[1] + darkCorner[2], 10);
     EXPECT_EQ(test.device().validationErrorCount(), 0u);
 }
+
+TEST(VulkanHeadless, ProjectedDecalStampsOntoFloorFromDepthBuffer) {
+    Config config;
+    config.set("rhi.validation", "true");
+    config.set("renderer.hdr", "false");
+    config.set("renderer.shadows", "false");
+    log::setLevel(log::Level::Warn);
+    TestEngine test({"window_null", "rhi_vulkan", "renderer_forward"}, config);
+    log::setLevel(log::Level::Info);
+    if (!test.ready()) {
+        GTEST_SKIP() << "Vulkan is not available here: " << test.loadError << test.initError;
+    }
+    test.renderer().setClearColor(Vec4(0.0f, 0.0f, 0.0f, 1.0f));
+
+    const ecs::Entity camera = test.scene().createEntity("camera");
+    render::Camera lens;
+    test.world().emplace<render::Camera>(camera, lens);
+    auto& camT = test.world().get<scene::Transform>(camera);
+    camT.position = Vec3(0.0f, 10.0f, 0.0f);
+    camT.rotation = glm::angleAxis(glm::radians(-90.0f), Vec3(1.0f, 0.0f, 0.0f));
+
+    const ecs::Entity sun = test.scene().createEntity("sun");
+    test.world().emplace<render::DirectionalLight>(
+        sun, render::DirectionalLight{.direction = Vec3(0.0f, -1.0f, 0.0f),
+                                      .color = Vec3(1.0f),
+                                      .intensity = 1.0f,
+                                      .ambient = Vec3(0.1f),
+                                      .castShadows = false});
+
+    render::MaterialDesc whiteMat;
+    whiteMat.baseColor = Vec4(1.0f);
+    whiteMat.specular = 0.0f;
+    const ecs::Entity floor = test.scene().createEntity("floor");
+    test.world().emplace<render::MeshRenderer>(
+        floor, test.renderer().createMesh(assets::makePlane(20.0f)), test.renderer().createMaterial(whiteMat));
+
+    // Red decal box overlapping the floor at (0, 0, 0) with scale (2, 1, 2).
+    const ecs::Entity decalEnt = test.scene().createEntity("scorch");
+    auto& decalT = test.world().get<scene::Transform>(decalEnt);
+    decalT.position = Vec3(0.0f, 0.0f, 0.0f);
+    decalT.scale = Vec3(2.0f, 1.0f, 2.0f);
+    render::Decal decal;
+    decal.color = Vec4(1.0f, 0.0f, 0.0f, 1.0f);
+    decal.opacity = 1.0f;
+    test.world().emplace<render::Decal>(decalEnt, decal);
+
+    const auto capture = [&]() -> std::optional<assets::ImageData> {
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "phi_tests_decal.png";
+        test.engine->tick();
+        test.renderer().requestScreenshot(path);
+        test.engine->tick();
+        const auto png = fs::readBinaryFile(path);
+        std::filesystem::remove(path);
+        if (!png) return std::nullopt;
+        const auto img = assets::decodePng(*png);
+        return img ? std::optional<assets::ImageData>(*img) : std::nullopt;
+    };
+
+    const auto img1 = capture();
+    ASSERT_TRUE(img1.has_value());
+    const u8* center1 = img1->pixels.data() + ((img1->height / 2) * img1->width + img1->width / 2) * 4;
+    const u8* corner1 = img1->pixels.data() + ((img1->height / 2) * img1->width + 20) * 4;
+    // Center of floor is stamped bright red by the decal; outside the box stays white!
+    EXPECT_GT(center1[0], 200);
+    EXPECT_LT(center1[1], 30);
+    EXPECT_LT(center1[2], 30);
+    EXPECT_GT(corner1[0], 200);
+    EXPECT_GT(corner1[1], 200);
+    EXPECT_GT(corner1[2], 200);
+
+    // Lift decal volume above the floor (y = 3, local Y no longer intersects y = 0):
+    // center of floor returns to white!
+    test.world().get<scene::Transform>(decalEnt).position = Vec3(0.0f, 3.0f, 0.0f);
+    const auto img2 = capture();
+    ASSERT_TRUE(img2.has_value());
+    const u8* center2 = img2->pixels.data() + ((img2->height / 2) * img2->width + img2->width / 2) * 4;
+    EXPECT_GT(center2[0], 200);
+    EXPECT_GT(center2[1], 200);
+    EXPECT_GT(center2[2], 200);
+    EXPECT_EQ(test.device().validationErrorCount(), 0u);
+}

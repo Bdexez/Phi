@@ -13,6 +13,7 @@
 #include <array>
 #include <filesystem>
 #include <memory>
+#include <unordered_map>
 #include <vector>
 
 namespace phi::forward {
@@ -113,6 +114,8 @@ private:
     /// without HDR).
     void renderScene(rhi::ICommandList& commands, rhi::TextureHandle target, Extent2D extent,
                      ecs::World* activeWorld, const render::CameraData& camera, const FrameTime& time);
+    void renderDecals(rhi::ICommandList& commands, rhi::TextureHandle target, Extent2D extent,
+                      ecs::World* activeWorld);
     void saveCapture(const std::filesystem::path& path);
     [[nodiscard]] rhi::BindGroupHandle createMaterialBindGroup(const render::MaterialDesc& desc);
     [[nodiscard]] render::RenderSetupContext setupContext();
@@ -173,6 +176,28 @@ private:
     std::vector<rhi::BindGroupHandle> clusterCullBindGroups_;
     std::vector<render::ClusteredPointLight> clusteredLights_;  ///< Reused across frames.
     u32 clusteredLightCount_ = 0;
+
+    // Projected decals (UE5 UDecalComponent pass after scene depth).
+    struct GpuDecalData {
+        Mat4 model{1.0f};
+        Mat4 inverseModel{1.0f};
+        Vec4 color{1.0f};
+        Vec4 params{0.1f, 0.0f, 0.0f, 0.0f};
+    };
+    struct DecalSlot {
+        rhi::BufferHandle buffer;
+        rhi::BindGroupHandle bindGroup;
+        rhi::TextureHandle boundDepth;
+        usize capacity = 0;
+    };
+    rhi::BindGroupLayoutHandle decalPassLayout_;     ///< Set 1: Decals SSBO + depthMap.
+    rhi::BindGroupLayoutHandle decalTextureLayout_;  ///< Set 2: decalTexture.
+    rhi::SamplerHandle decalDepthSampler_;
+    rhi::PipelineHandle decalPipeline_;
+    render::MeshHandle decalCubeMesh_;
+    std::vector<DecalSlot> decalSlots_;
+    std::unordered_map<u64, rhi::BindGroupHandle> decalTextureGroups_;
+    std::vector<GpuDecalData> decalUpload_;
 
     // Scene resources
     rhi::BindGroupLayoutHandle materialLayout_;
