@@ -1,5 +1,6 @@
 phi_add_library(scene
     SOURCES
+        src/AbilitySystem.cpp
         src/Bvh.cpp
         src/LevelStreaming.cpp
         src/Prefab.cpp
