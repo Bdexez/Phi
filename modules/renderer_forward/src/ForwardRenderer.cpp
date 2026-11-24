@@ -309,6 +309,63 @@ Result<> ForwardRenderer::initialize() {
         decalSlots_.assign(device_.framesInFlight(), DecalSlot{});
     }
 
+    // --- GPU compute particles (UE5 Niagara GPU Sim foundation) ------------------------
+    {
+        auto& assets = engine_.services().get<assets::AssetManager>();
+        const auto compBin = assets.load<assets::ShaderBinary>("engine:/shaders/gpu_particles.comp.spv");
+        if (!compBin) {
+            return std::unexpected(compBin.error());
+        }
+        const auto vertBin = assets.load<assets::ShaderBinary>("engine:/shaders/gpu_particle.vert.spv");
+        if (!vertBin) {
+            return std::unexpected(vertBin.error());
+        }
+        const auto fragBin = assets.load<assets::ShaderBinary>("engine:/shaders/gpu_particle.frag.spv");
+        if (!fragBin) {
+            return std::unexpected(fragBin.error());
+        }
+
+        gpuParticleLayout_ = device_.createBindGroupLayout({
+            {{0, rhi::BindingType::StorageBuffer, rhi::ShaderStage::Compute | rhi::ShaderStage::Vertex},
+             {1, rhi::BindingType::UniformBuffer, rhi::ShaderStage::Compute | rhi::ShaderStage::Vertex}},
+            "gpu particle layout",
+        });
+
+        const rhi::ShaderHandle cs = device_.createShader(
+            {rhi::ShaderStage::Compute, (*compBin)->words, "main", "gpu_particles.comp"});
+        rhi::ComputePipelineDesc compDesc;
+        compDesc.computeShader = cs;
+        compDesc.bindGroupLayouts = {gpuParticleLayout_};
+        compDesc.debugName = "forward.gpu_particles.sim";
+        gpuParticleComputePipeline_ = device_.createComputePipeline(compDesc);
+        device_.destroyShader(cs);
+
+        const rhi::ShaderHandle vs = device_.createShader(
+            {rhi::ShaderStage::Vertex, (*vertBin)->words, "main", "gpu_particle.vert"});
+        const rhi::ShaderHandle fs = device_.createShader(
+            {rhi::ShaderStage::Fragment, (*fragBin)->words, "main", "gpu_particle.frag"});
+
+        rhi::GraphicsPipelineDesc pDesc;
+        pDesc.vertexShader = vs;
+        pDesc.fragmentShader = fs;
+        pDesc.bindGroupLayouts = {frameLayout_, gpuParticleLayout_};
+        pDesc.colorFormats = {hdr_ ? PostProcess::kSceneFormat : colorFormat_};
+        pDesc.depthFormat = depthFormat_;
+        pDesc.depthTest = true;
+        pDesc.depthWrite = false;
+        pDesc.cullMode = rhi::CullMode::None;
+        pDesc.blend = rhi::BlendMode::AlphaBlend;
+        pDesc.debugName = "forward.gpu_particles.blended";
+        gpuParticleBlendedPipeline_ = device_.createGraphicsPipeline(pDesc);
+
+        pDesc.blend = rhi::BlendMode::Additive;
+        pDesc.debugName = "forward.gpu_particles.additive";
+        gpuParticleAdditivePipeline_ = device_.createGraphicsPipeline(pDesc);
+
+        device_.destroyShader(vs);
+        device_.destroyShader(fs);
+    }
+
     // --- Built-in features -------------------------------------------------------------
     if (const auto added = addFeature(std::make_unique<MeshFeature>(*this)); !added) {
         return added;
@@ -387,6 +444,17 @@ void ForwardRenderer::shutdown() {
     device_.destroyBindGroupLayout(decalPassLayout_);
     device_.destroyBindGroupLayout(decalTextureLayout_);
     decalCubeMesh_ = {};
+
+    for (const auto& [_, st] : gpuParticleStates_) {
+        device_.destroyBindGroup(st.bindGroup);
+        device_.destroyBuffer(st.particleBuffer);
+        device_.destroyBuffer(st.paramsBuffer);
+    }
+    gpuParticleStates_.clear();
+    device_.destroyPipeline(gpuParticleComputePipeline_);
+    device_.destroyPipeline(gpuParticleBlendedPipeline_);
+    device_.destroyPipeline(gpuParticleAdditivePipeline_);
+    device_.destroyBindGroupLayout(gpuParticleLayout_);
 
     postProcess_.destroy(device_);
     overlay_.destroy(device_);
@@ -957,6 +1025,94 @@ void ForwardRenderer::cullClusteredLights(rhi::ICommandList& commands) {
     commands.endDebugGroup();
 }
 
+void ForwardRenderer::simulateGpuParticles(rhi::ICommandList& commands, ecs::World* activeWorld,
+                                           const FrameTime& time) {
+    if (activeWorld == nullptr || !gpuParticleComputePipeline_.valid()) {
+        return;
+    }
+
+    constexpr u32 kMaxGpuParticles = 65536u;
+    constexpr usize kParticleStride = sizeof(Vec4) * 2;  // posAge + velLife
+
+    bool dispatchedAny = false;
+    activeWorld->view<const render::GpuParticleEmitter, const scene::WorldTransform>().each(
+        [&](ecs::Entity entity, const render::GpuParticleEmitter& emitter,
+            const scene::WorldTransform& transform) {
+            if (!emitter.active || emitter.count == 0) {
+                return;
+            }
+            const u32 count = std::clamp(emitter.count, 1u, kMaxGpuParticles);
+            const u64 key = (static_cast<u64>(entity.generation) << 32) | entity.index;
+            auto& st = gpuParticleStates_[key];
+            if (st.capacity < count || !st.particleBuffer.valid()) {
+                if (st.bindGroup.valid()) {
+                    device_.destroyBindGroup(st.bindGroup);
+                }
+                if (st.particleBuffer.valid()) {
+                    device_.destroyBuffer(st.particleBuffer);
+                }
+                if (!st.paramsBuffer.valid()) {
+                    st.paramsBuffer = device_.createBuffer({
+                        sizeof(GpuParticleSimUniforms),
+                        rhi::BufferUsage::Uniform,
+                        rhi::MemoryUsage::CpuToGpu,
+                        "gpu particle params",
+                    });
+                }
+                st.capacity = count;
+                st.particleBuffer = device_.createBuffer({
+                    static_cast<usize>(count) * kParticleStride,
+                    rhi::BufferUsage::Storage,
+                    rhi::MemoryUsage::CpuToGpu,
+                    "gpu particle ssbo",
+                });
+                // Zero-initialize so velLife.w == 0 triggers first-frame spawn in compute.
+                std::vector<std::byte> zeros(static_cast<usize>(count) * kParticleStride, std::byte{0});
+                device_.writeBuffer(st.particleBuffer, zeros);
+                st.bindGroup = device_.createBindGroup({
+                    gpuParticleLayout_,
+                    {rhi::BindGroupEntry{.binding = 0, .buffer = st.particleBuffer, .texture = {}, .sampler = {}},
+                     rhi::BindGroupEntry{.binding = 1, .buffer = st.paramsBuffer, .texture = {}, .sampler = {}}},
+                    "gpu particle bind group",
+                });
+            }
+
+            st.activeCount = count;
+            st.additive = emitter.additive;
+
+            const Vec3 origin = Vec3(transform.matrix[3]);
+            const f32 dt = std::clamp(static_cast<f32>(time.delta), 0.001f, 0.1f);
+            const f32 elapsed = static_cast<f32>(time.elapsed);
+            GpuParticleSimUniforms u{};
+            u.originDt = Vec4(origin, dt);
+            u.spawnExtentsTime = Vec4(glm::max(emitter.spawnExtents, Vec3(0.0f)), elapsed);
+            u.initVelSpread = Vec4(emitter.initialVelocity, std::max(emitter.velocitySpread, 0.0f));
+            u.gravityDrag = Vec4(emitter.gravity, std::max(emitter.drag, 0.0f));
+            u.lifeTurbCount = Vec4(std::max(emitter.minLifetime, 0.05f),
+                                   std::max(emitter.maxLifetime, emitter.minLifetime),
+                                   std::max(emitter.turbulence, 0.0f),
+                                   static_cast<f32>(count));
+            u.startColor = emitter.startColor;
+            u.endColor = emitter.endColor;
+            u.sizeParams = Vec4(std::max(emitter.startSize, 0.001f),
+                                std::max(emitter.endSize, 0.0f), 0.0f, 0.0f);
+            device_.writeBuffer(st.paramsBuffer, rhi::asBytes(u));
+
+            if (!dispatchedAny) {
+                commands.beginDebugGroup("gpu_particles_sim");
+                commands.bindPipeline(gpuParticleComputePipeline_);
+                dispatchedAny = true;
+            }
+            commands.bindBindGroup(0, st.bindGroup);
+            commands.dispatch((count + 63u) / 64u, 1u, 1u);
+        });
+
+    if (dispatchedAny) {
+        commands.computeBarrier();
+        commands.endDebugGroup();
+    }
+}
+
 void ForwardRenderer::renderScene(rhi::ICommandList& commands, rhi::TextureHandle target,
                                   Extent2D extent, ecs::World* activeWorld,
                                   const render::CameraData& camera, const FrameTime& time) {
@@ -1122,6 +1278,68 @@ void ForwardRenderer::renderDecals(rhi::ICommandList& commands, rhi::TextureHand
     commands.endDebugGroup();
 }
 
+void ForwardRenderer::renderGpuParticles(rhi::ICommandList& commands, rhi::TextureHandle target,
+                                         Extent2D extent, ecs::World* activeWorld) {
+    if (activeWorld == nullptr || !gpuParticleBlendedPipeline_.valid() ||
+        !gpuParticleAdditivePipeline_.valid() || !depthTarget_.valid()) {
+        return;
+    }
+
+    struct DrawItem {
+        rhi::BindGroupHandle bindGroup;
+        u32 count = 0;
+        bool additive = true;
+    };
+    std::vector<DrawItem> draws;
+    activeWorld->view<const render::GpuParticleEmitter>().each(
+        [&](ecs::Entity entity, const render::GpuParticleEmitter& emitter) {
+            if (!emitter.active || emitter.count == 0) {
+                return;
+            }
+            const u64 key = (static_cast<u64>(entity.generation) << 32) | entity.index;
+            const auto it = gpuParticleStates_.find(key);
+            if (it != gpuParticleStates_.end() && it->second.activeCount > 0 &&
+                it->second.bindGroup.valid()) {
+                draws.push_back({it->second.bindGroup, it->second.activeCount, it->second.additive});
+            }
+        });
+    if (draws.empty()) {
+        return;
+    }
+
+    const std::array<rhi::ColorAttachment, 1> colorAttachments = {{
+        {target, rhi::LoadOp::Load, rhi::StoreOp::Store, {}},
+    }};
+    const rhi::DepthAttachment depthAttachment{depthTarget_, rhi::LoadOp::Load,
+                                               rhi::StoreOp::Store, 1.0f};
+
+    commands.beginDebugGroup("gpu_particles");
+    commands.beginRendering({colorAttachments, &depthAttachment});
+    commands.setViewport({0.0f, 0.0f, static_cast<f32>(extent.width),
+                          static_cast<f32>(extent.height), 0.0f, 1.0f});
+    commands.setScissor({0, 0, extent.width, extent.height});
+
+    for (const bool additivePass : {false, true}) {
+        bool bound = false;
+        for (const DrawItem& item : draws) {
+            if (item.additive != additivePass) {
+                continue;
+            }
+            if (!bound) {
+                commands.bindPipeline(additivePass ? gpuParticleAdditivePipeline_
+                                                   : gpuParticleBlendedPipeline_);
+                commands.bindBindGroup(0, frameBindGroups_[device_.frameSlot()]);
+                bound = true;
+            }
+            commands.bindBindGroup(1, item.bindGroup);
+            commands.draw(6u, item.count, 0u, 0u);
+        }
+    }
+
+    commands.endRendering();
+    commands.endDebugGroup();
+}
+
 void ForwardRenderer::renderFrame(const FrameTime& time) {
     rhi::ICommandList& commands = device_.beginFrame();
 
@@ -1175,6 +1393,7 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
         updateFrameUniforms(activeWorld, camera, activeLens, extent_, time);
         renderShadowPass(commands, activeWorld, time);
         cullClusteredLights(commands);
+        simulateGpuParticles(commands, activeWorld, time);
         // Swapchain images cannot be read back once presented: when rendering
         // to a window, a capture also goes to the capture target, through the
         // post pass with HDR, or by drawing the scene a second time without.
@@ -1192,6 +1411,7 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
                 postSettings.ssaoIntensity > 0.0f);
             renderScene(commands, hdrTarget, extent_, activeWorld, camera, time);
             renderDecals(commands, hdrTarget, extent_, activeWorld);
+            renderGpuParticles(commands, hdrTarget, extent_, activeWorld);
             postProcess_.prepare(commands, frameBindGroups_[device_.frameSlot()], postSettings,
                                  static_cast<f32>(time.delta));
             postProcess_.apply(commands, target, extent_, postSettings);
@@ -1201,9 +1421,11 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
         } else {
             renderScene(commands, target, extent_, activeWorld, camera, time);
             renderDecals(commands, target, extent_, activeWorld);
+            renderGpuParticles(commands, target, extent_, activeWorld);
             if (extraCapture) {
                 renderScene(commands, captureTarget_, extent_, activeWorld, camera, time);
                 renderDecals(commands, captureTarget_, extent_, activeWorld);
+                renderGpuParticles(commands, captureTarget_, extent_, activeWorld);
             }
         }
         // Overlay lines last, on the finished image.

@@ -106,6 +106,8 @@ private:
     void updateFrameUniforms(const ecs::World* activeWorld, const render::CameraData& camera,
                              const render::Camera& lens, Extent2D extent, const FrameTime& time);
     void cullClusteredLights(rhi::ICommandList& commands);
+    void simulateGpuParticles(rhi::ICommandList& commands, ecs::World* activeWorld,
+                              const FrameTime& time);
     [[nodiscard]] static render::DirectionalLight findSun(const ecs::World* activeWorld);
     /// Fits the sun's shadow volume around the camera's nearby view.
     void updateShadowView(const render::CameraData& camera);
@@ -116,6 +118,8 @@ private:
                      ecs::World* activeWorld, const render::CameraData& camera, const FrameTime& time);
     void renderDecals(rhi::ICommandList& commands, rhi::TextureHandle target, Extent2D extent,
                       ecs::World* activeWorld);
+    void renderGpuParticles(rhi::ICommandList& commands, rhi::TextureHandle target, Extent2D extent,
+                            ecs::World* activeWorld);
     void saveCapture(const std::filesystem::path& path);
     [[nodiscard]] rhi::BindGroupHandle createMaterialBindGroup(const render::MaterialDesc& desc);
     [[nodiscard]] render::RenderSetupContext setupContext();
@@ -198,6 +202,31 @@ private:
     std::vector<DecalSlot> decalSlots_;
     std::unordered_map<u64, rhi::BindGroupHandle> decalTextureGroups_;
     std::vector<GpuDecalData> decalUpload_;
+
+    // GPU compute particles (UE5 Niagara GPU Sim foundation).
+    struct GpuParticleSimUniforms {
+        Vec4 originDt{0.0f};
+        Vec4 spawnExtentsTime{0.0f};
+        Vec4 initVelSpread{0.0f};
+        Vec4 gravityDrag{0.0f};
+        Vec4 lifeTurbCount{0.0f};
+        Vec4 startColor{1.0f};
+        Vec4 endColor{0.0f};
+        Vec4 sizeParams{0.15f, 0.02f, 0.0f, 0.0f};
+    };
+    struct GpuParticleState {
+        rhi::BufferHandle particleBuffer;
+        rhi::BufferHandle paramsBuffer;
+        rhi::BindGroupHandle bindGroup;
+        u32 capacity = 0;
+        u32 activeCount = 0;
+        bool additive = true;
+    };
+    rhi::BindGroupLayoutHandle gpuParticleLayout_;
+    rhi::PipelineHandle gpuParticleComputePipeline_;
+    rhi::PipelineHandle gpuParticleBlendedPipeline_;
+    rhi::PipelineHandle gpuParticleAdditivePipeline_;
+    std::unordered_map<u64, GpuParticleState> gpuParticleStates_;
 
     // Scene resources
     rhi::BindGroupLayoutHandle materialLayout_;

@@ -2669,3 +2669,61 @@ TEST(VulkanHeadless, ProjectedDecalStampsOntoFloorFromDepthBuffer) {
     EXPECT_GT(center2[2], 200);
     EXPECT_EQ(test.device().validationErrorCount(), 0u);
 }
+
+TEST(VulkanHeadless, GpuComputeParticlesSimulateAndRenderBillboards) {
+    Config config;
+    config.set("rhi.validation", "true");
+    config.set("renderer.hdr", "true");
+    config.set("renderer.bloom", "false");
+    config.set("renderer.antialiasing", "none");
+    config.set("renderer.tonemap", "none");
+    log::setLevel(log::Level::Warn);
+    TestEngine test({"window_null", "rhi_vulkan", "renderer_forward"}, config);
+    log::setLevel(log::Level::Info);
+    if (!test.ready()) {
+        GTEST_SKIP() << "Vulkan is not available here: " << test.loadError << test.initError;
+    }
+
+    test.renderer().setClearColor(Vec4(0.0f, 0.0f, 0.0f, 1.0f));
+    test.populate(0);  // camera at z = 6 looking at origin
+
+    const ecs::Entity emitterEnt = test.scene().createEntity("gpu_sparks");
+    test.world().get<scene::Transform>(emitterEnt).position = Vec3(0.0f, 0.0f, 0.0f);
+    render::GpuParticleEmitter emitter;
+    emitter.count = 1024;
+    emitter.spawnExtents = Vec3(0.4f);
+    emitter.initialVelocity = Vec3(0.0f, 0.2f, 0.0f);
+    emitter.velocitySpread = 0.2f;
+    emitter.gravity = Vec3(0.0f, -0.5f, 0.0f);
+    emitter.startSize = 0.35f;
+    emitter.endSize = 0.15f;
+    emitter.startColor = Vec4(1.0f, 0.6f, 0.1f, 1.0f);
+    emitter.endColor = Vec4(1.0f, 0.2f, 0.0f, 0.2f);
+    emitter.additive = true;
+    test.world().emplace<render::GpuParticleEmitter>(emitterEnt, emitter);
+
+    // Tick several frames so the compute shader initializes and integrates particle motion.
+    for (int i = 0; i < 4; ++i) {
+        test.engine->tick();
+    }
+    const std::filesystem::path path = std::filesystem::temp_directory_path() / "phi_tests_gpu_particles.png";
+    test.renderer().requestScreenshot(path);
+    test.engine->tick();
+
+    const auto png = fs::readBinaryFile(path);
+    std::filesystem::remove(path);
+    ASSERT_TRUE(png.has_value());
+    const auto img = assets::decodePng(*png);
+    ASSERT_TRUE(img.has_value());
+
+    // Center region should be lit brightly orange/white by the 1024 GPU-simulated particles,
+    // while far corner stays black.
+    const u8* center = img->pixels.data() + ((img->height / 2) * img->width + img->width / 2) * 4;
+    const u8* corner = img->pixels.data() + (4 * img->width + 4) * 4;
+    EXPECT_GT(center[0], 180);
+    EXPECT_GT(center[1], 80);
+    EXPECT_LT(corner[0], 10);
+    EXPECT_LT(corner[1], 10);
+    EXPECT_LT(corner[2], 10);
+    EXPECT_EQ(test.device().validationErrorCount(), 0u);
+}

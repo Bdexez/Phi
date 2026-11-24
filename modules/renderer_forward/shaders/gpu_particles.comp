@@ -1,0 +1,85 @@
+#version 450
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct GpuParticle {
+    vec4 posAge;   // xyz = world position, w = age (seconds)
+    vec4 velLife;  // xyz = velocity, w = maxLifetime (<= 0 means uninitialized)
+};
+
+layout(set = 0, binding = 0, std430) buffer ParticleBuffer {
+    GpuParticle particles[];
+};
+
+layout(set = 0, binding = 1, std140) uniform GpuParticleParams {
+    vec4 originDt;         // xyz = emitter origin, w = dt
+    vec4 spawnExtentsTime; // xyz = spawn half-extents, w = elapsed time
+    vec4 initVelSpread;    // xyz = initial velocity, w = velocity spread
+    vec4 gravityDrag;      // xyz = gravity, w = linear drag
+    vec4 lifeTurbCount;    // x = minLife, y = maxLife, z = turbulence, w = float(count)
+    vec4 startColor;
+    vec4 endColor;
+    vec4 sizeParams;       // x = startSize, y = endSize, z = 0, w = 0
+} params;
+
+float hash11(uint n) {
+    n = (n << 13u) ^ n;
+    n = n * (n * n * 15731u + 789221u) + 1376312589u;
+    return float(n & 0x7fffffffu) / float(0x7fffffff);
+}
+
+vec3 hash31(uint seed) {
+    return vec3(
+        hash11(seed * 3u + 1u),
+        hash11(seed * 3u + 2u),
+        hash11(seed * 3u + 3u)
+    ) * 2.0 - 1.0;
+}
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    uint count = uint(max(params.lifeTurbCount.w, 0.0) + 0.5);
+    if (id >= count) {
+        return;
+    }
+
+    GpuParticle p = particles[id];
+    float dt = clamp(params.originDt.w, 0.0, 0.1);
+    float time = params.spawnExtentsTime.w;
+    bool firstInit = (p.velLife.w <= 0.0);
+
+    if (firstInit || p.posAge.w >= p.velLife.w) {
+        uint seed = id * 1973u + uint(time * 997.0) * 9277u + 26699u;
+        vec3 offset = hash31(seed) * params.spawnExtentsTime.xyz;
+        vec3 velJitter = hash31(seed + 1013u) * params.initVelSpread.w;
+        float lifeT = hash11(seed + 2027u);
+        float minLife = max(params.lifeTurbCount.x, 0.05);
+        float maxLife = max(params.lifeTurbCount.y, minLife);
+        float life = mix(minLife, maxLife, lifeT);
+
+        p.posAge.xyz = params.originDt.xyz + offset;
+        // On first initialization, keep age small so particles appear immediately.
+        p.posAge.w = firstInit ? (hash11(seed + 4099u) * 0.15 * life) : 0.0;
+        p.velLife.xyz = params.initVelSpread.xyz + velJitter;
+        p.velLife.w = life;
+    } else {
+        vec3 pos = p.posAge.xyz;
+        vec3 vel = p.velLife.xyz;
+        float turb = params.lifeTurbCount.z;
+        vec3 curl = vec3(
+            sin(pos.y * 2.1 + time * 1.7),
+            cos(pos.z * 2.3 - time * 1.3),
+            sin(pos.x * 1.9 + time * 1.5)
+        ) * turb;
+
+        vel += (params.gravityDrag.xyz + curl) * dt;
+        vel *= max(0.0, 1.0 - params.gravityDrag.w * dt);
+        pos += vel * dt;
+
+        p.posAge.xyz = pos;
+        p.posAge.w += dt;
+        p.velLife.xyz = vel;
+    }
+
+    particles[id] = p;
+}

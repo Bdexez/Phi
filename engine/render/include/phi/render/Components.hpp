@@ -205,4 +205,25 @@ struct PostProcessVolume {
     bool enabled = true;
 };
 
+/// GPU compute-simulated particle emitter (UE5 Niagara GPU Sim foundation).
+/// Simulates particles in a compute shader (gravity, drag, curl turbulence,
+/// lifetime respawn) and renders them as instanced camera-facing billboards.
+struct GpuParticleEmitter {
+    u32 count = 2048;             ///< Particle count (clamped to [1, 65536]).
+    Vec3 spawnExtents{0.5f};      ///< Spawn box half-extents around WorldTransform.
+    Vec3 initialVelocity{0.0f, 2.0f, 0.0f};
+    f32 velocitySpread = 0.8f;    ///< Random velocity jitter magnitude.
+    Vec3 gravity{0.0f, -4.0f, 0.0f};
+    f32 drag = 0.25f;             ///< Linear velocity damping per second.
+    f32 turbulence = 0.6f;        ///< Procedural curl-like turbulence strength.
+    f32 minLifetime = 1.0f;
+    f32 maxLifetime = 2.5f;
+    f32 startSize = 0.15f;
+    f32 endSize = 0.02f;
+    Vec4 startColor{1.0f, 0.7f, 0.2f, 1.0f};
+    Vec4 endColor{1.0f, 0.1f, 0.0f, 0.0f};
+    bool additive = true;
+    bool active = true;
+};
+
 }  // namespace phi::render

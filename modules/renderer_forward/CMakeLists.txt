@@ -38,6 +38,9 @@ phi_compile_shaders(phi_renderer_forward_shaders
         shaders/overlay.vert
         shaders/particle.vert
         shaders/particle.frag
+        shaders/gpu_particles.comp
+        shaders/gpu_particle.vert
+        shaders/gpu_particle.frag
         shaders/bloom_down.frag
         shaders/bloom_up.frag
         shaders/ssao.frag
