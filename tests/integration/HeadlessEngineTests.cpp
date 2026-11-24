@@ -2727,3 +2727,87 @@ TEST(VulkanHeadless, GpuComputeParticlesSimulateAndRenderBillboards) {
     EXPECT_LT(corner[2], 10);
     EXPECT_EQ(test.device().validationErrorCount(), 0u);
 }
+
+TEST(VulkanHeadless, ScreenSpaceReflectionsReflectBrightObjectOntoFloor) {
+    Config config;
+    config.set("rhi.validation", "true");
+    config.set("renderer.hdr", "true");
+    config.set("renderer.bloom", "false");
+    config.set("renderer.antialiasing", "none");
+    config.set("renderer.tonemap", "none");
+    log::setLevel(log::Level::Warn);
+    TestEngine test({"window_null", "rhi_vulkan", "renderer_forward"}, config);
+    log::setLevel(log::Level::Info);
+    if (!test.ready()) {
+        GTEST_SKIP() << "Vulkan is not available here: " << test.loadError << test.initError;
+    }
+
+    test.renderer().setClearColor(Vec4(0.0f, 0.0f, 0.0f, 1.0f));
+
+    // Camera looking at a grazing angle across a dark floor toward a bright green wall.
+    const ecs::Entity cam = test.scene().createEntity("camera");
+    test.world().emplace<render::Camera>(cam);
+    auto& camT = test.world().get<scene::Transform>(cam);
+    camT.position = Vec3(0.0f, 1.5f, 4.0f);
+    camT.rotation = glm::quatLookAt(glm::normalize(Vec3(0.0f, -0.25f, -1.0f)), Vec3(0.0f, 1.0f, 0.0f));
+
+    const ecs::Entity sun = test.scene().createEntity("sun");
+    test.world().emplace<render::DirectionalLight>(
+        sun, render::DirectionalLight{.direction = Vec3(0.0f, -1.0f, -0.2f),
+                                      .color = Vec3(1.0f),
+                                      .intensity = 0.2f,
+                                      .ambient = Vec3(0.05f),
+                                      .castShadows = false});
+
+    render::MaterialDesc floorMat;
+    floorMat.baseColor = Vec4(0.05f, 0.05f, 0.05f, 1.0f);
+    floorMat.specular = 0.0f;
+    const ecs::Entity floor = test.scene().createEntity("floor");
+    test.world().emplace<render::MeshRenderer>(
+        floor, test.renderer().createMesh(assets::makePlane(20.0f)), test.renderer().createMaterial(floorMat));
+
+    render::MaterialDesc wallMat;
+    wallMat.baseColor = Vec4(0.0f, 1.0f, 0.0f, 1.0f);
+    wallMat.emissive = Vec3(0.0f, 2.0f, 0.0f);
+    const ecs::Entity wall = test.scene().createEntity("green_wall");
+    auto& wallT = test.world().get<scene::Transform>(wall);
+    wallT.position = Vec3(0.0f, 1.5f, -2.0f);
+    wallT.scale = Vec3(6.0f, 3.0f, 0.5f);
+    test.world().emplace<render::MeshRenderer>(
+        wall, test.renderer().createMesh(assets::makeCube(1.0f)), test.renderer().createMaterial(wallMat));
+
+    const ecs::Entity ppEnt = test.scene().createEntity("post_volume");
+    auto& vol = test.world().emplace<render::PostProcessVolume>(ppEnt);
+    vol.unbound = true;
+    vol.settings.toneMapper = render::ToneMapper::None;
+    vol.settings.bloomIntensity = 0.0f;
+    vol.settings.ssrIntensity = 0.0f;
+    vol.settings.ssrMaxDistance = 20.0f;
+
+    const auto captureFloorGreen = [&]() -> int {
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "phi_tests_ssr.png";
+        test.engine->tick();
+        test.renderer().requestScreenshot(path);
+        test.engine->tick();
+        const auto png = fs::readBinaryFile(path);
+        std::filesystem::remove(path);
+        if (!png) return -1;
+        const auto img = assets::decodePng(*png);
+        if (!img) return -1;
+        const u32 y = (img->height * 3) / 4;
+        const u32 x = img->width / 2;
+        const u8* px = img->pixels.data() + (y * img->width + x) * 4;
+        return px[1];
+    };
+
+    const int greenOff = captureFloorGreen();
+    ASSERT_GE(greenOff, 0);
+
+    test.world().get<render::PostProcessVolume>(ppEnt).settings.ssrIntensity = 1.0f;
+    const int greenOn = captureFloorGreen();
+    ASSERT_GE(greenOn, 0);
+
+    // Floor reflects the bright green wall when SSR is enabled.
+    EXPECT_GT(greenOn, greenOff + 25);
+    EXPECT_EQ(test.device().validationErrorCount(), 0u);
+}

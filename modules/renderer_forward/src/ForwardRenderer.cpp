@@ -1408,7 +1408,7 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
                     : postProcess_.settings().defaults;
             const rhi::TextureHandle hdrTarget = postProcess_.sceneTarget(
                 device_, extent_, depthTarget_, postSettings.bloomIntensity > 0.0f,
-                postSettings.ssaoIntensity > 0.0f);
+                postSettings.ssaoIntensity > 0.0f, postSettings.ssrIntensity > 0.0f);
             renderScene(commands, hdrTarget, extent_, activeWorld, camera, time);
             renderDecals(commands, hdrTarget, extent_, activeWorld);
             renderGpuParticles(commands, hdrTarget, extent_, activeWorld);

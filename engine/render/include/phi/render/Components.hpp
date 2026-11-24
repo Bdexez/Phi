@@ -189,6 +189,10 @@ struct PostProcessSettings {
     f32 exposureAdaptationSpeed = 3.0f;
     /// Target middle-gray key value (default 0.18 = 18% gray).
     f32 autoExposureKey = 0.18f;
+    /// Screen-space reflections strength in [0, 1] (0 = disabled).
+    f32 ssrIntensity = 0.0f;
+    /// Maximum view-space raymarch distance for SSR in meters.
+    f32 ssrMaxDistance = 15.0f;
 };
 
 /// UE5-style post-processing volume. Unbound volumes apply everywhere; bounded

@@ -6,7 +6,7 @@ layout(push_constant) uniform TonemapConstants {
     vec4 settings;   // x: exposure, y: operator (0:none, 1:ACES, 2:AgX, 3:Reinhard), z: bloom, w: vignette
     vec4 grading;    // x: saturation, y: contrast, z: temperature, w: tint
     vec4 filterCA;   // rgb: colorFilter, w: chromaticAberration
-    vec4 postExtra;  // x: ssaoIntensity, y: autoExposureEnabled (0 or 1)
+    vec4 postExtra;  // x: ssaoIntensity, y: autoExposureEnabled (0 or 1), z: ssrIntensity
 } tonemap;
 
 layout(set = 0, binding = 0) uniform sampler2D hdrScene;
@@ -15,6 +15,7 @@ layout(set = 0, binding = 2) uniform sampler2D ssaoMap;  // half resolution R8Un
 layout(std430, set = 0, binding = 3) readonly buffer ExposureBuffer {
     vec4 state;  // x: adaptedExposure, y: averageLuminance, z: initialized, w: targetExposure
 } autoExposure;
+layout(set = 0, binding = 4) uniform sampler2D ssrMap;  // half resolution RGBA16Float
 
 layout(location = 0) out vec4 outColor;
 
@@ -80,6 +81,10 @@ void main() {
     }
 
     vec3 scene = mix(hdr.rgb, texture(bloom, uv).rgb, tonemap.settings.z);
+    if (tonemap.postExtra.z > 1e-4) {
+        vec4 ssr = texture(ssrMap, uv);
+        scene += ssr.rgb * (ssr.a * tonemap.postExtra.z);
+    }
     if (tonemap.postExtra.x > 1e-4) {
         float ao = mix(1.0, texture(ssaoMap, uv).r, tonemap.postExtra.x);
         scene *= ao;

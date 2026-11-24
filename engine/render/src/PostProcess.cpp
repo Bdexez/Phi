@@ -105,6 +105,11 @@ PostProcessSettings blendPostProcessVolumes(const ecs::World& world, const Vec3&
         result.autoExposureKey =
             lerp(result.autoExposureKey, std::clamp(safe(s.autoExposureKey, result.autoExposureKey), 0.01f, 1.0f),
                  weight);
+        result.ssrIntensity =
+            lerp(result.ssrIntensity, std::clamp(safe(s.ssrIntensity, result.ssrIntensity), 0.0f, 1.0f), weight);
+        result.ssrMaxDistance =
+            lerp(result.ssrMaxDistance, std::clamp(safe(s.ssrMaxDistance, result.ssrMaxDistance), 1.0f, 100.0f),
+                 weight);
         if (weight >= 0.5f) {
             result.toneMapper = s.toneMapper;
             result.autoExposure = s.autoExposure;
