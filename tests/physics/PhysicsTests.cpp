@@ -1269,3 +1269,50 @@ TEST(Physics, SpatialIndexMatchesBruteForceRaycastAndOverlapAfterMovesAndDestroy
     const auto actualOverlap = index.overlapSphere(world, Vec3(0.0f, 5.0f, 0.0f), 6.0f);
     EXPECT_EQ(actualOverlap, expectedOverlap);
 }
+
+TEST(Physics, SpringArmPullsInOnWallHitAndSmoothlyRecovers) {
+    ecs::World world;
+
+    // Character with a capsule collider at the origin.
+    const ecs::Entity player = world.create();
+    world.emplace<Transform>(player).position = Vec3(0.0f, 0.0f, 0.0f);
+    world.emplace<CapsuleCollider>(player, CapsuleCollider{0.4f, 0.6f});
+
+    // Camera with SpringArm trailing 5m behind player (+Z), pitch = 0.
+    const ecs::Entity cam = world.create();
+    world.emplace<Transform>(cam);
+    auto& arm = world.emplace<SpringArm>(cam);
+    arm.target = player;
+    arm.targetOffset = Vec3(0.0f, 1.0f, 0.0f);
+    arm.targetArmLength = 5.0f;
+    arm.probeRadius = 0.25f;
+    arm.yaw = 0.0f;
+    arm.pitch = 0.0f;
+    arm.lagSpeed = 8.0f;
+
+    // Unobstructed: camera snaps on first frame to (0, 1, 5) ignoring player's own capsule.
+    updateSpringArms(world, 0.016f);
+    EXPECT_NEAR(world.get<Transform>(cam).position.z, 5.0f, 1e-3f);
+    EXPECT_NEAR(world.get<Transform>(cam).position.y, 1.0f, 1e-3f);
+
+    // Place a wall at z = 3.0 (half-extent 0.5 -> front face at z = 2.5).
+    const ecs::Entity wall = world.create();
+    world.emplace<Transform>(wall).position = Vec3(0.0f, 1.0f, 3.0f);
+    world.emplace<BoxCollider>(wall, Vec3(4.0f, 3.0f, 0.5f));
+
+    // Camera must pull in immediately to 2.5 - 0.25 = 2.25m.
+    updateSpringArms(world, 0.016f);
+    EXPECT_NEAR(world.get<Transform>(cam).position.z, 2.25f, 1e-2f);
+
+    // Remove wall: camera smoothly extends back out over time rather than snapping.
+    world.destroy(wall);
+    updateSpringArms(world, 0.05f);
+    const f32 midZ = world.get<Transform>(cam).position.z;
+    EXPECT_GT(midZ, 2.25f);
+    EXPECT_LT(midZ, 4.9f);
+
+    for (int i = 0; i < 60; ++i) {
+        updateSpringArms(world, 0.05f);
+    }
+    EXPECT_NEAR(world.get<Transform>(cam).position.z, 5.0f, 0.02f);
+}

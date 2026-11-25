@@ -269,6 +269,30 @@ struct MoveResult {
 MoveResult moveAndSlide(ecs::World& world, ecs::Entity entity, const Vec3& displacement,
                         const MoveSettings& settings = {});
 
+/// Third-person camera boom with collision probe and smooth lag interpolation
+/// (UE5 USpringArmComponent). Attach to a camera entity and set `target` to the
+/// character entity; `updateSpringArms` positions and orients the entity's
+/// `scene::Transform`, pulling the boom inward when geometry blocks the view.
+struct SpringArm {
+    ecs::Entity target{};                ///< Character/pivot entity to follow.
+    Vec3 targetOffset{0.0f, 1.5f, 0.0f}; ///< World-space offset from target origin.
+    Vec3 socketOffset{0.0f};             ///< Local offset applied at the camera end.
+    f32 targetArmLength = 4.0f;          ///< Desired distance behind the pivot (meters).
+    f32 probeRadius = 0.25f;             ///< Clearance kept in front of obstructing walls.
+    f32 lagSpeed = 10.0f;                ///< Exponential lag speed (<= 0 snaps immediately).
+    f32 yaw = 0.0f;                      ///< Orbit yaw in radians.
+    f32 pitch = -0.25f;                  ///< Orbit pitch in radians (negative looks down).
+    u32 collisionMask = 0xFFFFFFFFu;     ///< CollisionFilter layer mask tested by probe.
+    bool doCollisionTest = true;         ///< Pull camera forward when obstructed.
+    f32 currentArmLength = 4.0f;         ///< Runtime smoothed arm length.
+    Vec3 smoothedPivot{0.0f};            ///< Runtime lag-smoothed pivot.
+    bool initialized = false;
+};
+
+/// Updates all SpringArm entities in `world`, probing for wall obstructions
+/// (ignoring `arm.target` itself) and writing each arm's `scene::Transform`.
+void updateSpringArms(ecs::World& world, f32 dt, const SpatialIndex* spatialIndex = nullptr);
+
 /// Registers RigidBody, SphereCollider, BoxCollider, Kinematic and Trigger
 /// with scene files.
 void addComponentSerializers(scene::ComponentSerializers& serializers);

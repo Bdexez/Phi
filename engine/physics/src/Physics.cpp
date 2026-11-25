@@ -1281,6 +1281,75 @@ void interpolate(ecs::World& world, f32 alpha) {
         });
 }
 
+void updateSpringArms(ecs::World& world, f32 dt, const SpatialIndex* spatialIndex) {
+    const auto cast = [&](const Vec3& origin, const Vec3& dir, f32 maxDist, u32 mask) {
+        return spatialIndex != nullptr ? spatialIndex->raycast(world, origin, dir, maxDist, mask)
+                                       : raycast(world, origin, dir, maxDist, mask);
+    };
+
+    world.view<SpringArm, Transform>().each([&](ecs::Entity armEntity, SpringArm& arm, Transform& armT) {
+        Vec3 targetPos{0.0f};
+        if (arm.target.valid() && world.alive(arm.target)) {
+            if (const auto* targetWT = world.tryGet<scene::WorldTransform>(arm.target)) {
+                targetPos = Vec3(targetWT->matrix[3]);
+            } else if (const auto* targetT = world.tryGet<Transform>(arm.target)) {
+                targetPos = targetT->position;
+            }
+        }
+
+        const Vec3 desiredPivot = targetPos + arm.targetOffset;
+        const f32 desiredLen = std::max(arm.targetArmLength, 0.0f);
+        if (!arm.initialized || arm.lagSpeed <= 0.0f || dt <= 0.0f) {
+            arm.smoothedPivot = desiredPivot;
+            arm.currentArmLength = desiredLen;
+            arm.initialized = true;
+        } else {
+            const f32 alpha = 1.0f - std::exp(-arm.lagSpeed * dt);
+            arm.smoothedPivot = glm::mix(arm.smoothedPivot, desiredPivot, alpha);
+        }
+
+        const Quat rot =
+            glm::angleAxis(arm.yaw, Vec3(0.0f, 1.0f, 0.0f)) * glm::angleAxis(arm.pitch, Vec3(1.0f, 0.0f, 0.0f));
+        const Vec3 armDir = glm::normalize(rot * Vec3(0.0f, 0.0f, 1.0f));
+
+        f32 resolvedLen = desiredLen;
+        if (arm.doCollisionTest && desiredLen > 1e-4f) {
+            Vec3 rayOrigin = arm.smoothedPivot;
+            f32 traveled = 0.0f;
+            for (int hop = 0; hop < 3; ++hop) {
+                const f32 remaining = desiredLen - traveled;
+                if (remaining <= 1e-4f) {
+                    break;
+                }
+                const auto hit = cast(rayOrigin, armDir, remaining, arm.collisionMask);
+                if (!hit.has_value()) {
+                    break;
+                }
+                if (hit->entity == arm.target || hit->entity == armEntity) {
+                    const f32 advance = hit->distance + 0.02f;
+                    traveled += advance;
+                    rayOrigin = arm.smoothedPivot + armDir * traveled;
+                    continue;
+                }
+                resolvedLen = std::max(0.0f, traveled + hit->distance - std::max(arm.probeRadius, 0.0f));
+                break;
+            }
+        }
+
+        // Pull in immediately on obstruction so the camera never clips through walls;
+        // smoothly extend back out when the obstruction clears.
+        if (resolvedLen < arm.currentArmLength || arm.lagSpeed <= 0.0f || dt <= 0.0f) {
+            arm.currentArmLength = resolvedLen;
+        } else {
+            const f32 alpha = 1.0f - std::exp(-arm.lagSpeed * dt);
+            arm.currentArmLength = arm.currentArmLength + (resolvedLen - arm.currentArmLength) * alpha;
+        }
+
+        armT.position = arm.smoothedPivot + armDir * arm.currentArmLength + rot * arm.socketOffset;
+        armT.rotation = rot;
+    });
+}
+
 void addComponentSerializers(scene::ComponentSerializers& serializers) {
     using scene::EntityRefs;
     using scene::Fields;
