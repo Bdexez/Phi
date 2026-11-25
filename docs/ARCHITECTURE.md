@@ -33,7 +33,7 @@ Each library is one CMake target (`phi::<name>`) with its public headers under `
 
 | Library | Contents | Depends on |
 | --- | --- | --- |
-| `core` | `Engine`, `ModuleManager`, `ServiceRegistry`, `EventBus`, `Scheduler`, `Config`, `JobSystem`, `VirtualFileSystem`, JSON parser, runtime `reflect` type registry, hierarchical `GameplayTag`s, handles, logging, math aliases | GLM |
+| `core` | `Engine`, `ModuleManager`, `ServiceRegistry`, `EventBus`, `Scheduler`, `Config`, `JobSystem`, `VirtualFileSystem`, JSON parser, runtime `reflect` type registry, hierarchical `GameplayTag`s, `TimerManager`, handles, logging, math aliases | GLM |
 | `ecs` | `World`, sparse-set component pools, views, per-world typed Subsystems (`emplaceSubsystem<T>`) | `core` |
 | `platform` | `IWindowSystem`, `IWindow`, input events, `InputState`, UE5-style `EnhancedInput` (prioritized contexts, modifiers, triggers) | `core` |
 | `rhi` | `IDevice`, `ICommandList`, graphics & compute pipelines, storage textures, indirect draw/dispatch, buffer readback | `core`, `platform` |
@@ -41,9 +41,9 @@ Each library is one CMake target (`phi::<name>`) with its public headers under `
 | `audio` | `Mixer` (voices, resampling, panning, 3D attenuation), `AudioSource`, `AudioListener`, `SoundCue`, spatial `AudioVolume` zones | `core`, `ecs`, `assets`, `scene` |
 | `animation` | `AnimationPlayer` (crossfade blending, `AnimNotify`), `AnimationStateMachine`, `updateAnimations` | `core`, `ecs`, `assets`, `scene` |
 | `particles` | `ParticleEmitter`, `updateParticles`: particle emission and motion | `core`, `ecs`, `scene` |
-| `scene` | `Scene`, `SceneManager`, `Transform`, hierarchy, SAH `DynamicBvh`, `Prefab` with overrides, additive `LevelStreamingVolume` / `LevelStreamer` | `core`, `ecs` |
-| `render` | `IRenderer`, `IRenderFeature`, `RenderGraph` (RDG with culling & aliasing), PBR `MaterialDesc`, `SkyLight`, `ExponentialHeightFog`, `PostProcessVolume`, `LodGroup`, `SkinnedMesh`, shared GLSL headers (`frame_uniforms`, `shadows`, `environment`, `atmosphere`) | `core`, `ecs`, `rhi`, `assets`, `scene` |
-| `physics` | Rigid bodies, sphere/box/`CapsuleCollider`, `CollisionFilter`, `DistanceConstraint`, triggers, 3D BVH broadphase & `SpatialIndex`, `raycast`, `overlapSphere`, `moveAndSlide` with stair step-up | `core`, `ecs`, `scene` |
+| `scene` | `Scene`, `SceneManager`, `Transform`, hierarchy, SAH `DynamicBvh`, `Prefab` with overrides, additive `LevelStreamingVolume` / `LevelStreamer`, `SaveGameManager`, Gameplay Ability System (`AttributeSet`, `GameplayEffect`, `AbilitySystemComponent`) | `core`, `ecs` |
+| `render` | `IRenderer`, `IRenderFeature`, `RenderGraph` (RDG with culling & aliasing), PBR `MaterialDesc`, `SkyLight`, `ExponentialHeightFog`, `PostProcessVolume` (SSAO, SSR, auto-exposure, grading), `Decal`, `GpuParticleEmitter`, `LodGroup`, `SkinnedMesh`, shared GLSL headers (`frame_uniforms`, `shadows`, `environment`, `atmosphere`) | `core`, `ecs`, `rhi`, `assets`, `scene` |
+| `physics` | Rigid bodies, sphere/box/`CapsuleCollider`, `CollisionFilter`, `DistanceConstraint`, triggers, 3D BVH broadphase & `SpatialIndex`, `raycast`, `overlapSphere`, `moveAndSlide` with stair step-up, `SpringArm` camera boom | `core`, `ecs`, `scene` |
 | `ai` | `NavGrid` (8-way A* pathfinding, terrain costs, LOS smoothing), `NavAgent`, `Blackboard`, reactive `BehaviorTree` (`Selector`, `Sequence`, `Parallel`, `Inverter`, `Cooldown`, `Condition`, `Action`) | `core`, `ecs`, `scene` |
 | `ui` | `Context` (immediate-mode panels, labels, buttons, checkboxes, sliders) and reflection-driven `inspect` Property Inspector | `core`, `platform`, `render` |
 | `app` | `Application`: configuration, services, module loading, main loop | all of the above |
