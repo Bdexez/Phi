@@ -7,6 +7,7 @@ phi_add_library(scene
         src/SaveGame.cpp
         src/Scene.cpp
         src/Serialization.cpp
+        src/Spline.cpp
     PUBLIC_DEPS
         phi::core
         phi::ecs)

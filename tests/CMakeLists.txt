@@ -52,6 +52,7 @@ add_executable(phi_tests
     scene/BvhTests.cpp
     scene/SaveGameTests.cpp
     scene/SceneTests.cpp
+    scene/SplineTests.cpp
     scene/StreamingTests.cpp
     ui/UiTests.cpp
     robustness/MutationTests.cpp
