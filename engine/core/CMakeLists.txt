@@ -2,6 +2,7 @@ phi_add_library(core
     SOURCES
         src/Assert.cpp
         src/Config.cpp
+        src/Console.cpp
         src/DynamicLibrary.cpp
         src/Engine.cpp
         src/EventBus.cpp
