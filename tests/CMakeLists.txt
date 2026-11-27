@@ -15,6 +15,7 @@ target_include_directories(phi_module_test_plugin PRIVATE ${CMAKE_CURRENT_SOURCE
 add_executable(phi_tests
     ai/AiTests.cpp
     animation/AnimationTests.cpp
+    animation/IkTests.cpp
     app/ApplicationTests.cpp
     core/ConfigTests.cpp
     core/ConsoleTests.cpp
