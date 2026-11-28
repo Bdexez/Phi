@@ -2,6 +2,7 @@ phi_add_library(animation
     SOURCES
         src/Animation.cpp
         src/Ik.cpp
+        src/Sequencer.cpp
     PUBLIC_DEPS
         phi::core
         phi::ecs

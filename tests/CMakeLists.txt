@@ -16,6 +16,7 @@ add_executable(phi_tests
     ai/AiTests.cpp
     animation/AnimationTests.cpp
     animation/IkTests.cpp
+    animation/SequencerTests.cpp
     app/ApplicationTests.cpp
     core/ConfigTests.cpp
     core/ConsoleTests.cpp
