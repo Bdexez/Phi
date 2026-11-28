@@ -43,6 +43,7 @@ add_executable(phi_tests
     assets/AssetTests.cpp
     assets/AudioTests.cpp
     assets/GltfTests.cpp
+    assets/HeightfieldTests.cpp
     assets/PngTests.cpp
     assets/ZlibTests.cpp
     audio/AudioComponentsTests.cpp
