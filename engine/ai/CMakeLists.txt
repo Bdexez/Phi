@@ -2,6 +2,7 @@ phi_add_library(ai
     SOURCES
         src/BehaviorTree.cpp
         src/Navigation.cpp
+        src/Perception.cpp
     PUBLIC_DEPS
         phi::core
         phi::ecs
