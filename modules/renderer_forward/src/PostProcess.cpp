@@ -29,11 +29,12 @@ Result<> PostProcess::create(rhi::IDevice& device, assets::AssetManager& assets,
     const auto ssao = loadShader(device, assets, rhi::ShaderStage::Fragment, "ssao.frag");
     const auto ssaoBlur = loadShader(device, assets, rhi::ShaderStage::Fragment, "ssao_blur.frag");
     const auto ssr = loadShader(device, assets, rhi::ShaderStage::Fragment, "ssr.frag");
+    const auto dof = loadShader(device, assets, rhi::ShaderStage::Fragment, "dof.frag");
     const auto fxaa = loadShader(device, assets, rhi::ShaderStage::Fragment, "fxaa.frag");
     const auto histBuild = loadShader(device, assets, rhi::ShaderStage::Compute, "histogram_build.comp");
     const auto histAdapt = loadShader(device, assets, rhi::ShaderStage::Compute, "histogram_adapt.comp");
-    const std::array<const Result<rhi::ShaderHandle>*, 10> loaded = {
-        &fullscreen, &toneMap, &down, &up, &ssao, &ssaoBlur, &ssr, &fxaa, &histBuild, &histAdapt};
+    const std::array<const Result<rhi::ShaderHandle>*, 11> loaded = {
+        &fullscreen, &toneMap, &down, &up, &ssao, &ssaoBlur, &ssr, &dof, &fxaa, &histBuild, &histAdapt};
     for (const auto* shader : loaded) {
         if (!*shader) {
             for (const auto* other : loaded) {
@@ -59,7 +60,8 @@ Result<> PostProcess::create(rhi::IDevice& device, assets::AssetManager& assets,
          {1, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment},
          {2, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment},
          {3, rhi::BindingType::StorageBuffer, rhi::ShaderStage::Fragment},
-         {4, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment}},
+         {4, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment},
+         {5, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment}},
         "tonemap layout",
     });
     histogramBuildLayout_ = device.createBindGroupLayout({
@@ -157,6 +159,12 @@ Result<> PostProcess::create(rhi::IDevice& device, assets::AssetManager& assets,
     desc.debugName = "ssr";
     ssrPipeline_ = device.createGraphicsPipeline(desc);
 
+    desc.fragmentShader = *dof;
+    desc.bindGroupLayouts = {frameLayout, ssaoBlurLayout_};
+    desc.colorFormats = {kSceneFormat};
+    desc.debugName = "dof";
+    dofPipeline_ = device.createGraphicsPipeline(desc);
+
     desc.bindGroupLayouts = {sourceLayout_};
     desc.colorFormats = {kSceneFormat};
     desc.fragmentShader = *down;
@@ -184,7 +192,7 @@ Result<> PostProcess::create(rhi::IDevice& device, assets::AssetManager& assets,
     }
 
     for (const rhi::ShaderHandle shader :
-         {*fullscreen, *toneMap, *down, *up, *ssao, *ssaoBlur, *ssr, *fxaa, *histBuild, *histAdapt}) {
+         {*fullscreen, *toneMap, *down, *up, *ssao, *ssaoBlur, *ssr, *dof, *fxaa, *histBuild, *histAdapt}) {
         device.destroyShader(shader);
     }
     return {};
@@ -199,6 +207,8 @@ void PostProcess::releaseTargets(rhi::IDevice& device) {
     device.destroyBindGroup(ssaoBlurInputs_);
     device.destroyBindGroup(ssrInputs_);
     device.destroyTexture(ssrTarget_);
+    device.destroyBindGroup(dofInputs_);
+    device.destroyTexture(dofTarget_);
     device.destroyBindGroup(depthSource_);
     device.destroyTexture(ssaoBlurred_);
     device.destroyTexture(ssaoRaw_);
@@ -224,6 +234,7 @@ void PostProcess::destroy(rhi::IDevice& device) {
     device.destroyPipeline(ssaoPipeline_);
     device.destroyPipeline(ssaoBlurPipeline_);
     device.destroyPipeline(ssrPipeline_);
+    device.destroyPipeline(dofPipeline_);
     device.destroyPipeline(downPipeline_);
     device.destroyPipeline(upPipeline_);
     device.destroySampler(sampler_);
@@ -251,14 +262,16 @@ rhi::BindGroupHandle PostProcess::sampling(rhi::IDevice& device, rhi::TextureHan
 
 rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D extent,
                                             rhi::TextureHandle depthTarget, bool wantBloom,
-                                            bool wantSsao, bool wantSsr) {
+                                            bool wantSsao, bool wantSsr, bool wantDof) {
     const bool needBloomAllocation = wantBloom && bloom_.empty();
     const bool needSsaoAllocation =
         wantSsao && (!ssaoRaw_.valid() || boundDepth_ != depthTarget);
     const bool needSsrAllocation =
         wantSsr && (!ssrTarget_.valid() || boundDepth_ != depthTarget);
+    const bool needDofAllocation =
+        wantDof && (!dofTarget_.valid() || boundDepth_ != depthTarget);
     if (scene_.valid() && sceneExtent_ == extent && !needBloomAllocation &&
-        !needSsaoAllocation && !needSsrAllocation) {
+        !needSsaoAllocation && !needSsrAllocation && !needDofAllocation) {
         return scene_;
     }
     releaseTargets(device);
@@ -339,6 +352,32 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
         ssrInputs_ = device.createBindGroup(ssrGroup);
     }
 
+    if (wantDof && depthTarget.valid()) {
+        dofExtent_ = {std::max(extent.width / 2, 1u), std::max(extent.height / 2, 1u)};
+        rhi::TextureDesc dofDesc;
+        dofDesc.width = dofExtent_.width;
+        dofDesc.height = dofExtent_.height;
+        dofDesc.format = kSceneFormat;
+        dofDesc.usage = rhi::TextureUsage::ColorAttachment | rhi::TextureUsage::Sampled;
+        dofDesc.debugName = "dof target";
+        dofTarget_ = device.createTexture(dofDesc);
+        boundDepth_ = depthTarget;
+
+        rhi::BindGroupDesc dofGroup;
+        dofGroup.layout = ssaoBlurLayout_;
+        rhi::BindGroupEntry colorEntry;
+        colorEntry.binding = 0;
+        colorEntry.texture = scene_;
+        colorEntry.sampler = sampler_;
+        rhi::BindGroupEntry depthEntry;
+        depthEntry.binding = 1;
+        depthEntry.texture = depthTarget;
+        depthEntry.sampler = depthSampler_;
+        dofGroup.entries = {colorEntry, depthEntry};
+        dofGroup.debugName = "dof inputs";
+        dofInputs_ = device.createBindGroup(dofGroup);
+    }
+
     if (settings_.antialiasing) {
         desc.width = extent.width;
         desc.height = extent.height;
@@ -366,7 +405,10 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
     rhi::BindGroupEntry ssrEntry = sceneEntry;
     ssrEntry.binding = 4;
     ssrEntry.texture = ssrTarget_.valid() ? ssrTarget_ : scene_;
-    inputs.entries = {sceneEntry, bloomEntry, ssaoEntry, exposureEntry, ssrEntry};
+    rhi::BindGroupEntry dofEntry = sceneEntry;
+    dofEntry.binding = 5;
+    dofEntry.texture = dofTarget_.valid() ? dofTarget_ : scene_;
+    inputs.entries = {sceneEntry, bloomEntry, ssaoEntry, exposureEntry, ssrEntry, dofEntry};
     inputs.debugName = "tonemap inputs";
     toneMapInputs_ = device.createBindGroup(inputs);
 
@@ -495,6 +537,27 @@ void PostProcess::prepare(rhi::ICommandList& commands, rhi::BindGroupHandle fram
         commands.endDebugGroup();
     }
 
+    if (active.dofMaxBlur > 0.0f && dofTarget_.valid() && dofInputs_.valid()) {
+        commands.beginDebugGroup("dof");
+        const std::array<rhi::ColorAttachment, 1> attachments = {{
+            {dofTarget_, rhi::LoadOp::DontCare, rhi::StoreOp::Store, {0.0f, 0.0f, 0.0f, 0.0f}},
+        }};
+        commands.beginRendering({attachments, nullptr});
+        commands.setViewport({0.0f, 0.0f, static_cast<f32>(dofExtent_.width),
+                              static_cast<f32>(dofExtent_.height), 0.0f, 1.0f});
+        commands.setScissor({0, 0, dofExtent_.width, dofExtent_.height});
+        commands.bindPipeline(dofPipeline_);
+        commands.bindBindGroup(0, frameBindGroup);
+        commands.bindBindGroup(1, dofInputs_);
+        const Vec4 params(std::clamp(active.dofFocusDistance, 0.1f, 500.0f),
+                          std::clamp(active.dofFocusRange, 0.05f, 200.0f),
+                          std::clamp(active.dofMaxBlur, 0.0f, 32.0f), 0.0f);
+        commands.pushConstants(0, rhi::asBytes(params));
+        commands.draw(3);
+        commands.endRendering();
+        commands.endDebugGroup();
+    }
+
     if (active.bloomIntensity <= 0.0f || bloom_.empty()) {
         return;
     }
@@ -564,7 +627,8 @@ void PostProcess::toneMap(rhi::ICommandList& commands, rhi::TextureHandle output
         Vec4(active.colorFilter, std::clamp(active.chromaticAberration, 0.0f, 0.1f)),
         Vec4(ssaoBlurred_.valid() ? std::clamp(active.ssaoIntensity, 0.0f, 1.0f) : 0.0f,
              active.autoExposure ? 1.0f : 0.0f,
-             ssrTarget_.valid() ? std::clamp(active.ssrIntensity, 0.0f, 1.0f) : 0.0f, 0.0f),
+             ssrTarget_.valid() ? std::clamp(active.ssrIntensity, 0.0f, 1.0f) : 0.0f,
+             (dofTarget_.valid() && active.dofMaxBlur > 0.0f) ? 1.0f : 0.0f),
     };
     commands.pushConstants(0, rhi::asBytes(push));
     commands.draw(3);

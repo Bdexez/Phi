@@ -193,6 +193,12 @@ struct PostProcessSettings {
     f32 ssrIntensity = 0.0f;
     /// Maximum view-space raymarch distance for SSR in meters.
     f32 ssrMaxDistance = 15.0f;
+    /// Cinematic Depth of Field focal plane distance in meters.
+    f32 dofFocusDistance = 10.0f;
+    /// Depth range around `dofFocusDistance` that remains in focus (meters).
+    f32 dofFocusRange = 5.0f;
+    /// Maximum bokeh blur radius in pixels (0 = DoF disabled).
+    f32 dofMaxBlur = 0.0f;
 };
 
 /// UE5-style post-processing volume. Unbound volumes apply everywhere; bounded

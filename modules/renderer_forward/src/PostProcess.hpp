@@ -34,7 +34,8 @@ public:
     /// The HDR target to draw the scene into, (re)created at `extent`.
     [[nodiscard]] rhi::TextureHandle sceneTarget(rhi::IDevice& device, Extent2D extent,
                                                  rhi::TextureHandle depthTarget, bool wantBloom,
-                                                 bool wantSsao, bool wantSsr = false);
+                                                 bool wantSsao, bool wantSsr = false,
+                                                 bool wantDof = false);
     /// Builds bloom, SSAO, and optional auto-exposure histogram from the scene/depth targets;
     /// once per frame after the scene pass.
     void prepare(rhi::ICommandList& commands, rhi::BindGroupHandle frameBindGroup,
@@ -72,6 +73,9 @@ private:
     rhi::TextureHandle ssrTarget_;
     Extent2D ssrExtent_;
     rhi::BindGroupHandle ssrInputs_;
+    rhi::TextureHandle dofTarget_;
+    Extent2D dofExtent_;
+    rhi::BindGroupHandle dofInputs_;
     rhi::BindGroupHandle depthSource_;
     rhi::BindGroupHandle ssaoBlurInputs_;
     rhi::BindGroupLayoutHandle sourceLayout_;    ///< One sampled texture.
@@ -93,6 +97,7 @@ private:
     rhi::PipelineHandle ssaoPipeline_;
     rhi::PipelineHandle ssaoBlurPipeline_;
     rhi::PipelineHandle ssrPipeline_;
+    rhi::PipelineHandle dofPipeline_;
     rhi::SamplerHandle sampler_;       ///< Bilinear, clamped.
     rhi::SamplerHandle depthSampler_;  ///< Nearest, clamped.
     rhi::PipelineHandle downPipeline_;

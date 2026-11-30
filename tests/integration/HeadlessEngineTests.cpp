@@ -2811,3 +2811,65 @@ TEST(VulkanHeadless, ScreenSpaceReflectionsReflectBrightObjectOntoFloor) {
     EXPECT_GT(greenOn, greenOff + 25);
     EXPECT_EQ(test.device().validationErrorCount(), 0u);
 }
+
+TEST(VulkanHeadless, DepthOfFieldBlursOutOfFocusSurface) {
+    Config config;
+    config.set("rhi.validation", "true");
+    config.set("renderer.hdr", "true");
+    config.set("renderer.bloom", "false");
+    config.set("renderer.antialiasing", "none");
+    config.set("renderer.tonemap", "none");
+    log::setLevel(log::Level::Warn);
+    TestEngine test({"window_null", "rhi_vulkan", "renderer_forward"}, config);
+    log::setLevel(log::Level::Info);
+    if (!test.ready()) {
+        GTEST_SKIP() << "Vulkan is not available here: " << test.loadError << test.initError;
+    }
+
+    test.renderer().setClearColor(Vec4(0.0f, 0.0f, 0.0f, 1.0f));
+    test.populate(0);  // camera at z = 6 looking at origin (distance = 6m)
+
+    render::MaterialDesc barMat;
+    barMat.baseColor = Vec4(1.0f);
+    barMat.emissive = Vec3(1.0f);
+    const ecs::Entity bar = test.scene().createEntity("white_bar");
+    test.world().get<scene::Transform>(bar).scale = Vec3(0.2f, 4.0f, 0.2f);
+    test.world().emplace<render::MeshRenderer>(
+        bar, test.renderer().createMesh(assets::makeCube(1.0f)), test.renderer().createMaterial(barMat));
+
+    const ecs::Entity ppEnt = test.scene().createEntity("dof_volume");
+    auto& vol = test.world().emplace<render::PostProcessVolume>(ppEnt);
+    vol.unbound = true;
+    vol.settings.toneMapper = render::ToneMapper::None;
+    vol.settings.bloomIntensity = 0.0f;
+    vol.settings.dofFocusDistance = 6.0f;
+    vol.settings.dofFocusRange = 1.0f;
+    vol.settings.dofMaxBlur = 16.0f;
+
+    const auto captureCenterRed = [&]() -> int {
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "phi_tests_dof.png";
+        test.engine->tick();
+        test.renderer().requestScreenshot(path);
+        test.engine->tick();
+        const auto png = fs::readBinaryFile(path);
+        std::filesystem::remove(path);
+        if (!png) return -1;
+        const auto img = assets::decodePng(*png);
+        if (!img) return -1;
+        const u8* px = img->pixels.data() + ((img->height / 2) * img->width + img->width / 2) * 4;
+        return px[0];
+    };
+
+    // In focus at 6m: thin white bar stays crisp and bright at center.
+    const int inFocus = captureCenterRed();
+    ASSERT_GE(inFocus, 200);
+
+    // Move focus plane to 1m: bar at 6m is strongly defocused and blurs with black surroundings.
+    test.world().get<render::PostProcessVolume>(ppEnt).settings.dofFocusDistance = 1.0f;
+    test.world().get<render::PostProcessVolume>(ppEnt).settings.dofFocusRange = 0.5f;
+    const int outOfFocus = captureCenterRed();
+    ASSERT_GE(outOfFocus, 0);
+
+    EXPECT_GT(inFocus, outOfFocus + 40);
+    EXPECT_EQ(test.device().validationErrorCount(), 0u);
+}

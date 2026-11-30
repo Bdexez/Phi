@@ -110,6 +110,14 @@ PostProcessSettings blendPostProcessVolumes(const ecs::World& world, const Vec3&
         result.ssrMaxDistance =
             lerp(result.ssrMaxDistance, std::clamp(safe(s.ssrMaxDistance, result.ssrMaxDistance), 1.0f, 100.0f),
                  weight);
+        result.dofFocusDistance =
+            lerp(result.dofFocusDistance, std::clamp(safe(s.dofFocusDistance, result.dofFocusDistance), 0.1f, 500.0f),
+                 weight);
+        result.dofFocusRange =
+            lerp(result.dofFocusRange, std::clamp(safe(s.dofFocusRange, result.dofFocusRange), 0.05f, 200.0f),
+                 weight);
+        result.dofMaxBlur =
+            lerp(result.dofMaxBlur, std::clamp(safe(s.dofMaxBlur, result.dofMaxBlur), 0.0f, 32.0f), weight);
         if (weight >= 0.5f) {
             result.toneMapper = s.toneMapper;
             result.autoExposure = s.autoExposure;

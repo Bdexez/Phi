@@ -46,6 +46,7 @@ phi_compile_shaders(phi_renderer_forward_shaders
         shaders/ssao.frag
         shaders/ssao_blur.frag
         shaders/ssr.frag
+        shaders/dof.frag
         shaders/histogram_build.comp
         shaders/histogram_adapt.comp
         shaders/cluster_cull.comp
