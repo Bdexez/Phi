@@ -154,6 +154,8 @@ private:
     std::unordered_map<u64, u32> opaqueBucketLookup_;
     std::vector<u32> opaqueBucketOrder_;
     std::vector<TransparentItem> transparent_;
+    std::vector<Mat4> instancedWorlds_;
+    std::vector<Mat4> instancedShadowWorlds_;
 
     std::vector<ShadowCandidate> shadowGather_;
     std::vector<ShadowMeshBucket> shadowBuckets_;

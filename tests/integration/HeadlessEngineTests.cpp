@@ -2873,3 +2873,51 @@ TEST(VulkanHeadless, DepthOfFieldBlursOutOfFocusSurface) {
     EXPECT_GT(inFocus, outOfFocus + 40);
     EXPECT_EQ(test.device().validationErrorCount(), 0u);
 }
+
+TEST(VulkanHeadless, InstancedMeshDrawsBatchInSingleDrawCall) {
+    Config config;
+    config.set("rhi.validation", "true");
+    config.set("renderer.hdr", "false");
+    config.set("renderer.shadows", "false");
+    log::setLevel(log::Level::Warn);
+    TestEngine test({"window_null", "rhi_vulkan", "renderer_forward"}, config);
+    log::setLevel(log::Level::Info);
+    if (!test.ready()) {
+        GTEST_SKIP() << "Vulkan is not available here: " << test.loadError << test.initError;
+    }
+
+    test.renderer().setClearColor(Vec4(0.0f, 0.0f, 0.0f, 1.0f));
+    test.populate(0);  // camera at z = 6 looking at origin
+
+    render::MaterialDesc matDesc;
+    matDesc.baseColor = Vec4(0.2f, 0.9f, 0.3f, 1.0f);
+    matDesc.emissive = Vec3(0.2f, 0.9f, 0.3f);
+
+    const ecs::Entity foliage = test.scene().createEntity("foliage_batch");
+    auto& batch = test.world().emplace<render::InstancedMesh>(foliage);
+    batch.mesh = test.renderer().createMesh(assets::makeCube(0.6f));
+    batch.material = test.renderer().createMaterial(matDesc);
+    // 25 instances in a 5x5 grid centered on the origin.
+    for (int y = -2; y <= 2; ++y) {
+        for (int x = -2; x <= 2; ++x) {
+            batch.instances.push_back(glm::translate(Mat4(1.0f), Vec3(static_cast<f32>(x) * 1.1f,
+                                                                      static_cast<f32>(y) * 1.1f, 0.0f)));
+        }
+    }
+
+    const std::filesystem::path path = std::filesystem::temp_directory_path() / "phi_tests_instanced.png";
+    test.renderer().requestScreenshot(path);
+    test.engine->tick();
+
+    const auto png = fs::readBinaryFile(path);
+    std::filesystem::remove(path);
+    ASSERT_TRUE(png.has_value());
+    const auto img = assets::decodePng(*png);
+    ASSERT_TRUE(img.has_value());
+
+    // Center instance (0, 0, 0) is rendered bright green, all 25 instances in ONE draw call!
+    const u8* center = img->pixels.data() + ((img->height / 2) * img->width + img->width / 2) * 4;
+    EXPECT_GT(center[1], 180);
+    EXPECT_EQ(test.device().lastFrameStats().drawCalls, 1u);
+    EXPECT_EQ(test.device().validationErrorCount(), 0u);
+}

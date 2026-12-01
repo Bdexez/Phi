@@ -338,7 +338,10 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
     }
     const auto* renderers = context.world->storage<render::MeshRenderer>();
     const auto* transforms = context.world->storage<scene::WorldTransform>();
-    if (renderers == nullptr || transforms == nullptr || renderers->size() == 0) {
+    const auto* instanced = context.world->storage<render::InstancedMesh>();
+    const bool hasRenderers = renderers != nullptr && transforms != nullptr && renderers->size() > 0;
+    const bool hasInstanced = instanced != nullptr && instanced->size() > 0;
+    if (!hasRenderers && !hasInstanced) {
         return;
     }
 
@@ -389,8 +392,9 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
     const render::Frustum frustum(context.camera.viewProjection);
     const auto* lods = context.world->storage<render::LodGroup>();
     const auto* skins = context.world->storage<render::SkinnedMesh>();
-    const std::span<const u32> entities = renderers->entities();
-    const std::span<const render::MeshRenderer> items = renderers->values();
+    const std::span<const u32> entities = hasRenderers ? renderers->entities() : std::span<const u32>{};
+    const std::span<const render::MeshRenderer> items =
+        hasRenderers ? renderers->values() : std::span<const render::MeshRenderer>{};
     const usize count = entities.size();
 
     if (jobs_ != nullptr && count >= kParallelThreshold) {
@@ -523,6 +527,52 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
                                         &material, &transform->matrix, skin, material.desc.doubleSided, mesh->skinned});
             } else {
                 addOpaque(opaqueKey(material, meshHandle), mesh, material, &transform->matrix, skin);
+            }
+        }
+    }
+
+    if (hasInstanced) {
+        const std::span<const u32> instEntities = instanced->entities();
+        const std::span<const render::InstancedMesh> instItems = instanced->values();
+        usize totalInst = 0;
+        for (const render::InstancedMesh& batch : instItems) {
+            if (batch.visible) {
+                totalInst += batch.instances.size();
+            }
+        }
+        instancedWorlds_.clear();
+        instancedWorlds_.reserve(totalInst);
+        for (usize i = 0; i < instEntities.size(); ++i) {
+            const render::InstancedMesh& batch = instItems[i];
+            if (!batch.visible || batch.instances.empty()) {
+                continue;
+            }
+            const GpuMesh* mesh = renderer_->mesh(batch.mesh);
+            if (mesh == nullptr) {
+                continue;
+            }
+            const GpuMaterial& material = renderer_->materialOrDefault(batch.material);
+            const scene::WorldTransform* parentTransform =
+                transforms != nullptr ? transforms->tryGet(instEntities[i]) : nullptr;
+            const Mat4 parentMat = parentTransform != nullptr ? parentTransform->matrix : Mat4(1.0f);
+            const u64 key = opaqueKey(material, batch.mesh);
+            const bool isTransparent = material.desc.alphaMode == render::AlphaMode::Blend;
+            for (const Mat4& localMat : batch.instances) {
+                const Mat4 worldMat = parentMat * localMat;
+                const render::BoundingSphere bounds = render::transformSphere(mesh->bounds, worldMat);
+                if (!frustum.intersects(bounds)) {
+                    continue;
+                }
+                instancedWorlds_.push_back(worldMat);
+                const Mat4* storedModel = &instancedWorlds_.back();
+                if (isTransparent) {
+                    const Vec3 offset = bounds.center - context.camera.position;
+                    const f32 distSq = glm::dot(offset, offset);
+                    transparent_.push_back({~u64{std::bit_cast<u32>(distSq)}, material.bindGroup, mesh,
+                                            &material, storedModel, nullptr, material.desc.doubleSided, false});
+                } else {
+                    addOpaque(key, mesh, material, storedModel, nullptr);
+                }
             }
         }
     }
@@ -690,7 +740,10 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
         const auto* transforms = context.world->storage<scene::WorldTransform>();
         const auto* lods = context.world->storage<render::LodGroup>();
         const auto* skins = context.world->storage<render::SkinnedMesh>();
-        if (renderers != nullptr && transforms != nullptr && renderers->size() > 0) {
+        const auto* instanced = context.world->storage<render::InstancedMesh>();
+        const bool hasRenderers = renderers != nullptr && transforms != nullptr && renderers->size() > 0;
+        const bool hasInstanced = instanced != nullptr && instanced->size() > 0;
+        if (hasRenderers || hasInstanced) {
             const auto shadowMeshHandleOf = [&](u32 entityIndex, render::MeshHandle fallback) {
                 if (lods != nullptr) {
                     if (const render::LodGroup* group = lods->tryGet(entityIndex)) {
@@ -703,8 +756,10 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
                 }
                 return fallback;
             };
-            const std::span<const u32> entities = renderers->entities();
-            const std::span<const render::MeshRenderer> items = renderers->values();
+            const std::span<const u32> entities =
+                hasRenderers ? renderers->entities() : std::span<const u32>{};
+            const std::span<const render::MeshRenderer> items =
+                hasRenderers ? renderers->values() : std::span<const render::MeshRenderer>{};
             const usize count = entities.size();
 
             u64 lastKey = ~u64{0};
@@ -838,6 +893,44 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
                         (mesh->skinned && skins != nullptr) ? skins->tryGet(entities[i]) : nullptr;
                     addShadow(shadowKey(material, shadowMesh), mesh, material, &transform->matrix, skin,
                               render::transformSphere(mesh->bounds, transform->matrix));
+                }
+            }
+
+            if (hasInstanced) {
+                const std::span<const u32> instEntities = instanced->entities();
+                const std::span<const render::InstancedMesh> instItems = instanced->values();
+                usize totalInst = 0;
+                for (const render::InstancedMesh& batch : instItems) {
+                    if (batch.visible && batch.castShadows) {
+                        totalInst += batch.instances.size();
+                    }
+                }
+                instancedShadowWorlds_.clear();
+                instancedShadowWorlds_.reserve(totalInst);
+                for (usize i = 0; i < instEntities.size(); ++i) {
+                    const render::InstancedMesh& batch = instItems[i];
+                    if (!batch.visible || !batch.castShadows || batch.instances.empty()) {
+                        continue;
+                    }
+                    const GpuMesh* mesh = renderer_->mesh(batch.mesh);
+                    if (mesh == nullptr) {
+                        continue;
+                    }
+                    const GpuMaterial& material = renderer_->materialOrDefault(batch.material);
+                    if (material.desc.alphaMode == render::AlphaMode::Blend) {
+                        continue;
+                    }
+                    const scene::WorldTransform* parentTransform =
+                        transforms != nullptr ? transforms->tryGet(instEntities[i]) : nullptr;
+                    const Mat4 parentMat = parentTransform != nullptr ? parentTransform->matrix : Mat4(1.0f);
+                    const u64 key = shadowKey(material, batch.mesh);
+                    for (const Mat4& localMat : batch.instances) {
+                        const Mat4 worldMat = parentMat * localMat;
+                        instancedShadowWorlds_.push_back(worldMat);
+                        const Mat4* storedModel = &instancedShadowWorlds_.back();
+                        addShadow(key, mesh, material, storedModel, nullptr,
+                                  render::transformSphere(mesh->bounds, worldMat));
+                    }
                 }
             }
             std::sort(shadowBucketOrder_.begin(), shadowBucketOrder_.end(),

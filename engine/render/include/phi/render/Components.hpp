@@ -34,6 +34,17 @@ struct MeshRenderer {
     bool visible = true;
 };
 
+/// GPU-instanced static mesh batch (UE5 UInstancedStaticMeshComponent / Foliage).
+/// Renders all `instances` transforms of `mesh`/`material` in a single GPU instanced
+/// draw call with per-instance frustum culling and optional shadow casting.
+struct InstancedMesh {
+    MeshHandle mesh;
+    MaterialHandle material;
+    std::vector<Mat4> instances;
+    bool visible = true;
+    bool castShadows = true;
+};
+
 /// UE5-style projected box decal (UDecalComponent). Projects `texture` (or
 /// solid white when invalid) onto scene geometry inside the entity's oriented
 /// unit box [-0.5, +0.5]^3 scaled by its Transform, using depth-buffer
