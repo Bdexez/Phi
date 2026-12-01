@@ -50,6 +50,7 @@ add_executable(phi_tests
     assets/ZlibTests.cpp
     audio/AudioComponentsTests.cpp
     audio/MixerTests.cpp
+    render/CameraShakeTests.cpp
     render/PostProcessTests.cpp
     render/RenderGraphTests.cpp
     rhi/RhiTests.cpp

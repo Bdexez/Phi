@@ -1,6 +1,7 @@
 phi_add_library(render
     SOURCES
         src/Camera.cpp
+        src/CameraShake.cpp
         src/DebugDraw.cpp
         src/Frustum.cpp
         src/Model.cpp
