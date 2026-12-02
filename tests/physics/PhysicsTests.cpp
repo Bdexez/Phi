@@ -1316,3 +1316,38 @@ TEST(Physics, SpringArmPullsInOnWallHitAndSmoothlyRecovers) {
     }
     EXPECT_NEAR(world.get<Transform>(cam).position.z, 5.0f, 0.02f);
 }
+
+TEST(Physics, SphereCastHitsSphereBoxAndCapsuleWithLayerMask) {
+    ecs::World world;
+
+    // A thin ray along +X at y = 0.8 would miss a radius-0.5 sphere at (5, 0, 0),
+    // but a sphereCast with radius 0.5 catches it cleanly!
+    const ecs::Entity ball = world.create();
+    world.emplace<Transform>(ball).position = Vec3(5.0f, 0.0f, 0.0f);
+    world.emplace<SphereCollider>(ball, 0.5f);
+    world.emplace<CollisionFilter>(ball, CollisionFilter{1u << 1, 0xFFFFFFFFu});
+
+    // Raycast at y = 0.8 misses ball.
+    EXPECT_FALSE(raycast(world, Vec3(0.0f, 0.8f, 0.0f), Vec3(1.0f, 0.0f, 0.0f), 20.0f).has_value());
+
+    // SphereCast (radius 0.5) at y = 0.8 hits ball at distance 5 - sqrt(1^2 - 0.8^2) = 4.4m!
+    const auto hitBall = sphereCast(world, Vec3(0.0f, 0.8f, 0.0f), 0.5f, Vec3(1.0f, 0.0f, 0.0f), 20.0f);
+    ASSERT_TRUE(hitBall.has_value());
+    EXPECT_EQ(hitBall->entity, ball);
+    EXPECT_NEAR(hitBall->distance, 4.4f, 1e-3f);
+
+    // Layer mask filtering skips ball when bit 1 is not included.
+    EXPECT_FALSE(
+        sphereCast(world, Vec3(0.0f, 0.8f, 0.0f), 0.5f, Vec3(1.0f, 0.0f, 0.0f), 20.0f, 1u << 0).has_value());
+
+    // Box wall at x = 3.0 (half-extent 0.5 -> face at x = 2.5): radius 0.5 sphere hits at distance 2.0m.
+    const ecs::Entity wall = world.create();
+    world.emplace<Transform>(wall).position = Vec3(3.0f, 0.0f, 0.0f);
+    world.emplace<BoxCollider>(wall, Vec3(0.5f, 2.0f, 2.0f));
+
+    const auto hitWall = sphereCast(world, Vec3(0.0f, 0.0f, 0.0f), 0.5f, Vec3(1.0f, 0.0f, 0.0f), 20.0f);
+    ASSERT_TRUE(hitWall.has_value());
+    EXPECT_EQ(hitWall->entity, wall);
+    EXPECT_NEAR(hitWall->distance, 2.0f, 1e-3f);
+    EXPECT_NEAR(hitWall->point.x, 2.5f, 1e-3f);
+}

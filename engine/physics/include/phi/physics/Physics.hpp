@@ -211,6 +211,15 @@ struct RayHit {
 [[nodiscard]] std::vector<ecs::Entity> overlapSphere(const ecs::World& world, const Vec3& center,
                                                      f32 radius, u32 layerMask = 0xFFFFFFFFu);
 
+/// Sweeps a sphere of `radius` from `origin` along `direction` up to `maxDistance`,
+/// returning the first collider hit matching `layerMask` (UE5 SweepSingleByChannel).
+/// `RayHit::distance` is the travel distance of the sphere's center; `RayHit::point`
+/// is the contact point on the hit surface.
+[[nodiscard]] std::optional<RayHit> sphereCast(const ecs::World& world, const Vec3& origin,
+                                               f32 radius, const Vec3& direction,
+                                               f32 maxDistance = 1e30f,
+                                               u32 layerMask = 0xFFFFFFFFu);
+
 /// Persistent 3D BVH acceleration structure over all physics colliders in a
 /// world (UE5 Chaos spatial acceleration / World Subsystem pattern).
 /// Call `sync(world)` after moving colliders to incrementally update the BVH,

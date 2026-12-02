@@ -723,6 +723,94 @@ std::optional<RayHit> raycast(const ecs::World& world, const Vec3& origin, const
     return nearest;
 }
 
+std::optional<RayHit> sphereCast(const ecs::World& world, const Vec3& origin, f32 radius,
+                                 const Vec3& direction, f32 maxDistance, u32 layerMask) {
+    if (!finite(origin) || !finite(direction) || !std::isfinite(radius) || !std::isfinite(maxDistance) ||
+        radius < 0.0f || maxDistance < 0.0f) {
+        return std::nullopt;
+    }
+    if (radius <= 1e-6f) {
+        return raycast(world, origin, direction, maxDistance, layerMask);
+    }
+    const f32 dirLen = glm::length(direction);
+    if (dirLen < 1e-6f) {
+        return std::nullopt;
+    }
+    const Vec3 dir = direction / dirLen;
+
+    const auto* filters = world.storage<CollisionFilter>();
+    std::optional<RayHit> nearest;
+    const auto consider = [&](ecs::Entity entity, f32 distance, const Vec3& normal) {
+        if (distance < 0.0f || distance > maxDistance) {
+            return;
+        }
+        if (!nearest || distance < nearest->distance ||
+            (distance == nearest->distance && entity.index < nearest->entity.index)) {
+            const Vec3 centerAtHit = origin + dir * distance;
+            const Vec3 contactPoint = centerAtHit - normal * radius;
+            nearest = RayHit{entity, distance, contactPoint, normal};
+        }
+    };
+
+    world.view<const SphereCollider, const Transform>().exclude<Trigger>().each(
+        [&](ecs::Entity entity, const SphereCollider& sphere, const Transform& transform) {
+            if ((filterOf(filters, entity.index).layer & layerMask) == 0u) {
+                return;
+            }
+            const f32 r = sphere.radius * largestScale(transform) + radius;
+            if (!finite(transform.position) || !std::isfinite(r) || r <= 0.0f) {
+                return;
+            }
+            const Vec3 toCenter = transform.position - origin;
+            const f32 along = glm::dot(toCenter, dir);
+            const f32 distSq = glm::dot(toCenter, toCenter);
+            if (distSq <= r * r) {
+                const Vec3 n = distSq > 1e-8f ? glm::normalize(origin - transform.position) : -dir;
+                consider(entity, 0.0f, n);
+                return;
+            }
+            if (along < 0.0f) {
+                return;
+            }
+            const f32 missSq = distSq - along * along;
+            if (missSq > r * r) {
+                return;
+            }
+            const f32 dist = along - std::sqrt(r * r - missSq);
+            const Vec3 centerAtHit = origin + dir * dist;
+            consider(entity, dist, glm::normalize(centerAtHit - transform.position));
+        });
+
+    world.view<const BoxCollider, const Transform>().exclude<Trigger>().each(
+        [&](ecs::Entity entity, const BoxCollider& collider, const Transform& transform) {
+            if ((filterOf(filters, entity.index).layer & layerMask) == 0u) {
+                return;
+            }
+            Box inflated = makeBox(entity, transform, collider);
+            if (!finite(inflated.boundsMin) || !finite(inflated.boundsMax)) {
+                return;
+            }
+            inflated.half += Vec3(radius);
+            if (const auto hit = rayBox(inflated, origin, dir, maxDistance)) {
+                consider(entity, hit->distance, hit->normal);
+            }
+        });
+
+    world.view<const CapsuleCollider, const Transform>().exclude<Trigger>().each(
+        [&](ecs::Entity entity, const CapsuleCollider& capsule, const Transform& transform) {
+            if ((filterOf(filters, entity.index).layer & layerMask) == 0u) {
+                return;
+            }
+            const f32 scaleXZ = std::max(std::abs(transform.scale.x), std::abs(transform.scale.z));
+            const f32 r = capsule.radius * scaleXZ + radius;
+            const f32 h = capsule.halfHeight * std::abs(transform.scale.y);
+            if (const auto hit = rayCapsule(origin, dir, maxDistance, transform.position, r, h)) {
+                consider(entity, hit->first, hit->second);
+            }
+        });
+    return nearest;
+}
+
 std::vector<ecs::Entity> overlapSphere(const ecs::World& world, const Vec3& center, f32 radius,
                                        u32 layerMask) {
     std::vector<ecs::Entity> hits;
