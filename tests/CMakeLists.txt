@@ -65,6 +65,7 @@ add_executable(phi_tests
     editor/EditorTests.cpp
     editor/GizmoTests.cpp
     ui/ConsoleOverlayTests.cpp
+    ui/StatsOverlayTests.cpp
     ui/UiTests.cpp
     robustness/MutationTests.cpp
     integration/HeadlessEngineTests.cpp)

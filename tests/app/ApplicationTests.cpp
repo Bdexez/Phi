@@ -10,6 +10,7 @@
 #include <phi/physics/Physics.hpp>
 #include <phi/platform/Events.hpp>
 #include <phi/render/CameraShake.hpp>
+#include <phi/render/DebugDraw.hpp>
 #include <phi/render/Renderer.hpp>
 
 #include <gtest/gtest.h>
@@ -228,6 +229,54 @@ TEST(Application, LevelEditorPausesTheGameAndTakesItsInput) {
     ProbeApp disabled;
     EXPECT_EQ(disabled.run({"--set", "editor.enabled=false", "--frames", "1"}), 0);
     EXPECT_FALSE(disabled.hadEditor);
+}
+
+namespace {
+
+/// Counts what is drawn on the overlay each frame, once the frame is drawn.
+class OverlayProbe final : public app::Application {
+public:
+    std::vector<usize> overlayLines;  // per frame
+
+    int run(std::vector<std::string> arguments) {
+        arguments.insert(arguments.begin(), "probe");
+        std::vector<char*> argv;
+        for (std::string& argument : arguments) {
+            argv.push_back(argument.data());
+        }
+        log::setConsoleEnabled(false);
+        const int code = Application::run(static_cast<int>(argv.size()), argv.data());
+        log::setConsoleEnabled(true);
+        return code;
+    }
+
+protected:
+    void onConfigure(Config& config) override {
+        config.set("engine.modules", "window_null,rhi_null,renderer_forward");
+    }
+    Result<> onStart() override {
+        engine().scheduler().add(Phase::PostRender, "probe.overlay", [this](const FrameTime&) {
+            overlayLines.push_back(engine().services().get<render::DebugDraw>().overlayVertices().size());
+        });
+        return {};
+    }
+};
+
+}  // namespace
+
+TEST(Application, StatCommandsDrawTimingsOnScreen) {
+    OverlayProbe quiet;
+    EXPECT_EQ(quiet.run({"--frames", "2"}), 0);
+    EXPECT_EQ(quiet.overlayLines, (std::vector<usize>{0, 0}));
+
+    OverlayProbe timed;
+    EXPECT_EQ(timed.run({"--exec", "stat unit; stat bogus", "--frames", "2"}), 0);
+    ASSERT_EQ(timed.overlayLines.size(), 2u);
+    EXPECT_GT(timed.overlayLines[0], 100u);  // five lines of text
+
+    OverlayProbe hidden;
+    EXPECT_EQ(hidden.run({"--exec", "stat unit; stat gpu; stat none", "--frames", "1"}), 0);
+    EXPECT_EQ(hidden.overlayLines, (std::vector<usize>{0}));
 }
 
 namespace {

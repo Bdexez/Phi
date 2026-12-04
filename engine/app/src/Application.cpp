@@ -13,6 +13,7 @@
 #include <phi/scene/Serialization.hpp>
 #include <phi/platform/Events.hpp>
 #include <phi/ui/ConsoleOverlay.hpp>
+#include <phi/ui/StatsOverlay.hpp>
 
 #include <algorithm>
 #include <charconv>
@@ -225,6 +226,7 @@ struct Application::State {
     std::unique_ptr<audio::AudioSystem> audio;  ///< When an audio module provides a mixer.
     std::unique_ptr<ui::ConsoleOverlay> consoleOverlay;  ///< When a window module provides input.
     bool consoleHasKeyboard = false;                     ///< This frame.
+    ui::StatsOverlay stats;                              ///< `stat unit`, `stat gpu`, `stat tasks`.
 
     std::unique_ptr<phi::editor::Editor> editor;  ///< When a window module provides input.
     std::string editorKey;
@@ -540,6 +542,62 @@ int Application::run(int argc, char** argv) {
             },
             -90);
     }
+    // On-screen timings, under the console.
+    console->registerCommand(
+        "stat", "On-screen timings: 'stat unit' (frame, game, render, GPU), 'stat gpu' (render passes), "
+                "'stat tasks' (CPU tasks), 'stat none'; each one toggles",
+        [this](std::span<const std::string_view> args) -> std::string {
+            ui::StatsOverlay& stats = state_->stats;
+            if (args.empty()) {
+                return "stat: unit | gpu | tasks | none";
+            }
+            using Group = ui::StatsOverlay::Group;
+            const std::string_view name = args[0];
+            if (name == "none") {
+                stats.hideAll();
+                return "stats hidden";
+            }
+            const Group group = name == "unit" ? Group::Unit : name == "gpu" ? Group::Gpu : name == "tasks" ? Group::Tasks
+                                                                                                            : Group::Count;
+            if (group == Group::Count) {
+                return std::format("stat: unknown group '{}' (unit, gpu, tasks or none)", name);
+            }
+            return std::format("stat {} {}", name, stats.toggle(group) ? "on" : "off");
+        });
+    scheduler.add(
+        Phase::PreRender, "app.stats",
+        [this](const FrameTime& time) {
+            ui::StatsOverlay& stats = state_->stats;
+            ServiceRegistry& running = state_->engine->services();
+            auto* debug = running.tryGet<render::DebugDraw>();
+            auto* drawer = running.tryGet<render::IRenderer>();
+            if (!stats.any() || debug == nullptr || drawer == nullptr) {
+                return;
+            }
+            const Scheduler& timed = state_->engine->scheduler();
+            ui::StatsOverlay::Frame frame;
+            frame.frameMs = time.unscaledDelta * 1000.0;
+            for (const Phase phase : {Phase::Input, Phase::PreUpdate, Phase::FixedUpdate, Phase::Update, Phase::PostUpdate}) {
+                frame.gameMs += timed.lastFramePhaseMs(phase);
+            }
+            for (const Phase phase : {Phase::PreRender, Phase::Render, Phase::PostRender}) {
+                frame.renderMs += timed.lastFramePhaseMs(phase);
+            }
+            if (const auto* device = running.tryGet<rhi::IDevice>()) {
+                frame.draws = device->lastFrameStats();
+                frame.gpu = device->lastGpuTimings();
+                for (const rhi::GpuTiming& timing : frame.gpu) {
+                    frame.gpuMs += timing.depth == 0 ? timing.milliseconds : 0.0;
+                }
+            }
+            if (stats.shown(ui::StatsOverlay::Group::Tasks)) {
+                frame.tasks = timed.taskStats();
+            }
+            stats.add(frame);
+            const Extent2D extent = drawer->renderExtent();
+            stats.draw(*debug, static_cast<f32>(extent.width), static_cast<f32>(extent.height));
+        },
+        -10);
     // Timers that come due this frame fire before the game's update sees it.
     scheduler.add(
         Phase::Update, "app.timers",
