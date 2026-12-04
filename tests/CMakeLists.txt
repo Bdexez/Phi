@@ -61,6 +61,7 @@ add_executable(phi_tests
     scene/SplineTests.cpp
     scene/StreamingTests.cpp
     editor/ComponentEditorsTests.cpp
+    editor/EditorTests.cpp
     editor/GizmoTests.cpp
     ui/ConsoleOverlayTests.cpp
     ui/UiTests.cpp

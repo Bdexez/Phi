@@ -22,7 +22,7 @@ ComponentEditors ComponentEditors::withEngineComponents() {
 
     editors.add<scene::Name>("Name").property("name", &scene::Name::value).readOnly();
     editors.add<scene::Transform>("Transform")
-        .property("position", &scene::Transform::position).range(-500.0, 500.0)
+        .property("position", &scene::Transform::position).readOnly()  // the gizmo moves it
         .property("rotation", &scene::Transform::rotation)
         .property("scale", &scene::Transform::scale).range(0.01, 20.0);
 
