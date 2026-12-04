@@ -26,7 +26,7 @@ constexpr Vec4 kAxisColors[3] = {
 };
 constexpr Vec4 kHot{1.0f, 0.85f, 0.2f, 1.0f};
 constexpr Vec4 kSelection{1.0f, 0.62f, 0.15f, 1.0f};
-constexpr f32 kToolbarWidth = 220.0f;
+constexpr f32 kToolbarWidth = 250.0f;
 constexpr f32 kDetailsWidth = 300.0f;
 constexpr f32 kMargin = 12.0f;
 
@@ -240,6 +240,10 @@ void Editor::update(ecs::World& world, const platform::InputState& input, render
         pending_.reset();
         drag_.reset();
     }
+    // The keys that fly, as this keyboard prints them (Z Q S D on AZERTY).
+    flyHint_ = std::format("Fly: right mouse + {}{}{}{}, {}/{}", input.keyLabel(Key::W), input.keyLabel(Key::A),
+                           input.keyLabel(Key::S), input.keyLabel(Key::D), input.keyLabel(Key::Q),
+                           input.keyLabel(Key::E));
     navigate(world, input, view, realDelta);
     // While flying, the panels ignore the pointer.
     currentInput_ = navigating_ ? ui::Input{} : ui::fromInputState(input);
@@ -317,27 +321,29 @@ void Editor::navigate(ecs::World& world, const platform::InputState& input, cons
 }
 
 void Editor::shortcuts(ecs::World& world, const platform::InputState& input, const View& view) {
+    // Editing shortcuts go by the letter on the key (Ctrl+Z is Ctrl+Z on
+    // AZERTY too); flying, in navigate(), by position (Z Q S D there).
     const bool control = input.keyDown(Key::LeftControl) || input.keyDown(Key::RightControl);
     const bool shift = input.keyDown(Key::LeftShift) || input.keyDown(Key::RightShift);
     if (control) {
-        if (input.keyRepeated(Key::Z)) {
+        if (input.shortcutRepeated(Key::Z)) {
             shift ? redo(world) : undo(world);
-        } else if (input.keyRepeated(Key::Y)) {
+        } else if (input.shortcutRepeated(Key::Y)) {
             redo(world);
-        } else if (input.keyPressed(Key::S) && onSave) {
+        } else if (input.shortcutPressed(Key::S) && onSave) {
             commitPending(world);
             onSave();
             status_ = "saved";
         }
         return;
     }
-    if (input.keyPressed(Key::W)) {
+    if (input.shortcutPressed(Key::W)) {
         mode_ = GizmoMode::Translate;
     }
-    if (input.keyPressed(Key::E)) {
+    if (input.shortcutPressed(Key::E)) {
         mode_ = GizmoMode::Rotate;
     }
-    if (input.keyPressed(Key::F)) {
+    if (input.shortcutPressed(Key::F)) {
         focus(world, view);
     }
     if (input.keyPressed(Key::Escape) && !drag_) {
@@ -476,12 +482,13 @@ void Editor::drawPanels(ecs::World& world, render::DebugDraw& draw, const View& 
         onSave();
         status_ = "saved";
     }
+    ui_.label(flyHint_);
     if (!status_.empty()) {
         ui_.label(status_);
     }
     ui_.endPanel();
-    // Under the toolbar: its title, then a label, five widgets, Save and the status.
-    const f32 rows = 6.0f + (onSave ? 1.0f : 0.0f) + (status_.empty() ? 0.0f : 1.0f);
+    // Under the toolbar: its title, then a label, five widgets, Save, the fly hint and the status.
+    const f32 rows = 7.0f + (onSave ? 1.0f : 0.0f) + (status_.empty() ? 0.0f : 1.0f);
     drawOutliner(world, kMargin + ui::Context::kRowHeight + ui::Context::kPadding +
                             rows * (ui::Context::kRowHeight + ui::Context::kPadding) + 8.0f);
     drawDetails(world, view);

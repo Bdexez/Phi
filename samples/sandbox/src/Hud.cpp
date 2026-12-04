@@ -49,11 +49,12 @@ void Hud::update(Engine& engine, const FrameTime& time, usize entityCount, const
         write(Vec2(12.0f), stats_ + (showHelp_ ? "" : "\nF1 HELP"), Vec4(1.0f, 1.0f, 0.6f, 1.0f));
     }
     if (showHelp_) {
-        write(Vec2(12.0f, 100.0f), helpText(actions), Vec4(0.75f, 0.95f, 1.0f, 1.0f));
+        write(Vec2(12.0f, 100.0f), helpText(actions, engine.services().tryGet<platform::InputState>()),
+              Vec4(0.75f, 0.95f, 1.0f, 1.0f));
     }
 }
 
-std::string Hud::helpText(const platform::InputActions* actions) {
+std::string Hud::helpText(const platform::InputActions* actions, const platform::InputState* input) {
     static constexpr std::pair<const char*, const char*> kActions[] = {
         {"move_forward", "forward"},    {"move_back", "back"},              {"move_left", "left"},
         {"move_right", "right"},        {"move_up", "up / jump"},           {"move_down", "down"},
@@ -70,14 +71,17 @@ std::string Hud::helpText(const platform::InputActions* actions) {
         std::string keys;
         if (actions != nullptr) {
             for (const std::string& binding : actions->bindings(action)) {
-                keys += (keys.empty() ? "" : ", ") + binding;
+                // Bindings name key positions; show what this keyboard prints there.
+                const auto key = platform::parseKey(binding);
+                const std::string shown = input != nullptr && key ? input->keyLabel(*key) : binding;
+                keys += (keys.empty() ? "" : ", ") + shown;
             }
         }
         text += std::format("{:<16}{}\n", description, keys.empty() ? "-" : keys);
     }
     // Not an action: the engine's own, on the key left of 1 (console.key).
     text += std::format("{:<16}{}\n", "console", "GraveAccent (r.ssao 1, slomo 0.5, help r.)");
-    text += std::format("{:<16}{}\n", "level editor", "F8 (pauses; W move, E rotate, RMB fly, Ctrl+Z)");
+    text += std::format("{:<16}{}\n", "level editor", "F8 (pauses; W move, E rotate, right mouse flies, Ctrl+Z)");
     return text;
 }
 

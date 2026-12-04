@@ -371,3 +371,40 @@ TEST(EnhancedInput, Evaluates2DAxesContextPriorityHoldTapAndChordTriggers) {
     EXPECT_TRUE(enhanced.triggered("Confirm"));
     EXPECT_FALSE(enhanced.triggered("Jump"));
 }
+
+TEST(InputState, TellsKeyPositionsFromThePrintedLetters) {
+    // A French AZERTY layout: the key at the US W position prints Z, the
+    // one at Z prints W.
+    EventBus events;
+    InputState input(events);
+    input.beginFrame();
+    events.publish(KeyEvent{Key::LeftControl, KeyAction::Press});
+    events.publish(KeyEvent{Key::W, KeyAction::Press, Key::Z});
+    EXPECT_TRUE(input.keyDown(Key::W));           // by position: forward
+    EXPECT_FALSE(input.keyDown(Key::Z));
+    EXPECT_TRUE(input.shortcutPressed(Key::Z));   // by letter: Ctrl+Z
+    EXPECT_TRUE(input.shortcutDown(Key::Z));
+    EXPECT_FALSE(input.shortcutDown(Key::W));
+    EXPECT_TRUE(input.shortcutDown(Key::LeftControl));  // printing nothing: by position
+
+    input.beginFrame();
+    EXPECT_FALSE(input.shortcutPressed(Key::Z));
+    events.publish(KeyEvent{Key::W, KeyAction::Repeat, Key::Z});
+    EXPECT_TRUE(input.shortcutRepeated(Key::Z));
+    // Released (even reported without its letter): no longer held.
+    events.publish(KeyEvent{Key::W, KeyAction::Release});
+    EXPECT_FALSE(input.shortcutDown(Key::Z));
+    EXPECT_FALSE(input.keyDown(Key::W));
+
+    // Losing focus lets go of shortcuts too.
+    events.publish(KeyEvent{Key::Z, KeyAction::Press, Key::W});
+    EXPECT_TRUE(input.shortcutDown(Key::W));
+    events.publish(WindowFocusChanged{nullptr, false});
+    EXPECT_FALSE(input.shortcutDown(Key::W));
+
+    // Labels come from the layout when the window knows it.
+    EXPECT_EQ(input.keyLabel(Key::W), "W");
+    input.setKeyLabeler([](Key key) { return key == Key::W ? std::string("Z") : std::string(); });
+    EXPECT_EQ(input.keyLabel(Key::W), "Z");
+    EXPECT_EQ(input.keyLabel(Key::Space), "Space");  // the labeler had nothing: the key's name
+}

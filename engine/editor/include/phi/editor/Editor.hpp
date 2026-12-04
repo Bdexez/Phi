@@ -35,8 +35,9 @@ enum class GizmoMode : u8 { Translate, Rotate };
 ///     the application gave a save action)
 ///
 /// Every edit (a drag, a slider pulled, a box ticked) is one undo step.
-/// Shortcuts are keys by position on a US layout, like the engine's input
-/// bindings; the toolbar has buttons for the same actions.
+/// Shortcuts (W, E, F, Ctrl+Z...) go by the letter printed on the key, so
+/// Ctrl+Z is Ctrl+Z on AZERTY; flying goes by position, so W A S D is
+/// Z Q S D there, which the toolbar shows. The toolbar has buttons too.
 class Editor {
 public:
     /// What the editor looks through this frame.
@@ -102,6 +103,8 @@ public:
     /// Whether the right mouse button is flying the camera (the window
     /// should capture the cursor).
     [[nodiscard]] bool navigating() const { return navigating_; }
+    /// The toolbar's line naming the fly keys, as the keyboard prints them.
+    [[nodiscard]] const std::string& flyHint() const { return flyHint_; }
     /// Whether the pointer is over the editor's panels or dragging a handle.
     [[nodiscard]] bool wantsPointer() const { return ui_.wantsPointer() || drag_.has_value(); }
 
@@ -156,6 +159,7 @@ private:
     std::vector<Change> undo_;
     std::vector<Change> redo_;
     std::string status_;
+    std::string flyHint_;
     usize outlinerPage_ = 0;
 };
 

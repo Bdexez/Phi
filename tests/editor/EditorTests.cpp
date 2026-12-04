@@ -237,3 +237,44 @@ TEST_F(EditorScene, RightMouseFliesTheCameraAndFFramesTheSelection) {
     EXPECT_NEAR(glm::length(toLamp), 2.0f, 1e-3f);
     EXPECT_GT(glm::dot(glm::normalize(toLamp), eye.forward()), 0.999f);
 }
+
+TEST_F(EditorScene, AzertyShortcutsGoByLetterAndFlyingByPosition) {
+    frame();
+    editor.select(world, crate);
+    world.get<scene::Transform>(crate).position.x = 0.0f;
+    editor.record({crate, typeId<scene::Transform>(), std::any(world.get<scene::Transform>(crate)),
+                   std::any(world.get<scene::Transform>(crate))});
+    // An AZERTY layout: the key printing Z is at the US W position, the one
+    // printing W at Z.
+    input.setKeyLabeler([](Key key) {
+        switch (key) {
+            case Key::W: return std::string("Z");
+            case Key::A: return std::string("Q");
+            case Key::Q: return std::string("A");
+            case Key::Z: return std::string("W");
+            default: return std::string();
+        }
+    });
+    // Ctrl + the key printing Z (at W): undo, not the move gizmo.
+    frame(platform::KeyEvent{Key::LeftControl, KeyAction::Press}, platform::KeyEvent{Key::W, KeyAction::Press, Key::Z});
+    EXPECT_EQ(editor.undoCount(), 0u);
+    EXPECT_EQ(editor.redoCount(), 1u);
+    frame(platform::KeyEvent{Key::W, KeyAction::Release, Key::Z}, platform::KeyEvent{Key::LeftControl, KeyAction::Release});
+    // The key printing E (same place on both): rotate; the one printing W
+    // (at Z): move.
+    frame(platform::KeyEvent{Key::E, KeyAction::Press, Key::E});
+    EXPECT_EQ(editor.mode(), editor::GizmoMode::Rotate);
+    frame(platform::KeyEvent{Key::Z, KeyAction::Press, Key::W});
+    EXPECT_EQ(editor.mode(), editor::GizmoMode::Translate);
+    frame(platform::KeyEvent{Key::Z, KeyAction::Release, Key::W}, platform::KeyEvent{Key::E, KeyAction::Release, Key::E});
+
+    // Flying: the key printing Z, at the W position, goes forward.
+    const Vec3 start = world.get<scene::Transform>(camera).position;
+    const Vec3 forward = world.get<scene::Transform>(camera).forward();
+    frame(platform::MouseButtonEvent{MouseButton::Right, true}, platform::KeyEvent{Key::W, KeyAction::Press, Key::Z});
+    frame();
+    EXPECT_GT(glm::dot(world.get<scene::Transform>(camera).position - start, forward), 0.1f);
+    EXPECT_EQ(editor.mode(), editor::GizmoMode::Translate);  // and switches nothing while flying
+    // The toolbar names the fly keys as this keyboard prints them.
+    EXPECT_EQ(editor.flyHint(), "Fly: right mouse + ZQSD, A/E");
+}

@@ -10,15 +10,26 @@ InputState::InputState(EventBus& events) {
         if (event.key == Key::Unknown || index >= kKeyCount) {
             return;
         }
+        const usize printedIndex = static_cast<usize>(event.printed);
+        const Key printed = event.printed != Key::Unknown && printedIndex < kKeyCount ? event.printed : event.key;
         if (event.action == KeyAction::Press) {
             keysDown_.set(index);
             keysPressed_.set(index);
             keysRepeated_.set(index);
+            printedAs_[index] = printed;
+            shortcutsDown_.set(static_cast<usize>(printed));
+            shortcutsPressed_.set(static_cast<usize>(printed));
+            shortcutsRepeated_.set(static_cast<usize>(printed));
         } else if (event.action == KeyAction::Repeat) {
             keysRepeated_.set(index);
+            shortcutsRepeated_.set(static_cast<usize>(printed));
         } else if (event.action == KeyAction::Release) {
             keysDown_.reset(index);
             keysReleased_.set(index);
+            // What it printed when it went down (the layout may have changed since).
+            const Key held = printedAs_[index] != Key::Unknown ? printedAs_[index] : printed;
+            shortcutsDown_.reset(static_cast<usize>(held));
+            printedAs_[index] = Key::Unknown;
         }
     });
 
@@ -77,6 +88,8 @@ InputState::InputState(EventBus& events) {
         }
         keysReleased_ |= keysDown_;
         keysDown_.reset();
+        shortcutsDown_.reset();
+        printedAs_.fill(Key::Unknown);
         buttonsReleased_ |= buttonsDown_;
         buttonsDown_.reset();
         // The cursor may come back anywhere: do not turn that into a jump.
@@ -118,6 +131,8 @@ void InputState::beginFrame() {
     keysPressed_.reset();
     keysReleased_.reset();
     keysRepeated_.reset();
+    shortcutsPressed_.reset();
+    shortcutsRepeated_.reset();
     typedText_.clear();
     buttonsPressed_.reset();
     buttonsReleased_.reset();
@@ -127,6 +142,30 @@ void InputState::beginFrame() {
     }
     mouseDelta_ = Vec2(0.0f);
     scrollDelta_ = Vec2(0.0f);
+}
+
+bool InputState::shortcutDown(Key key) const {
+    const auto index = static_cast<usize>(key);
+    return index < kKeyCount && shortcutsDown_.test(index);
+}
+
+bool InputState::shortcutPressed(Key key) const {
+    const auto index = static_cast<usize>(key);
+    return index < kKeyCount && shortcutsPressed_.test(index);
+}
+
+bool InputState::shortcutRepeated(Key key) const {
+    const auto index = static_cast<usize>(key);
+    return index < kKeyCount && shortcutsRepeated_.test(index);
+}
+
+std::string InputState::keyLabel(Key key) const {
+    if (labeler_) {
+        if (std::string label = labeler_(key); !label.empty()) {
+            return label;
+        }
+    }
+    return std::string(keyName(key));
 }
 
 bool InputState::keyDown(Key key) const {

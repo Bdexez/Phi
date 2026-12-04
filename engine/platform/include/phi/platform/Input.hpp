@@ -6,6 +6,7 @@
 
 #include <array>
 #include <bitset>
+#include <functional>
 #include <string>
 #include <string_view>
 
@@ -21,6 +22,13 @@ namespace phi::platform {
 /// When a window loses focus, every held key and button is released (and
 /// reported as released that frame): the matching release events would go to
 /// another application, which would leave them stuck down otherwise.
+///
+/// Keys are read two ways, as UE5 tells physical keys from text:
+///   - by position (keyDown...): W is the key above S whatever it prints,
+///     right for movement (W A S D on QWERTY is Z Q S D on AZERTY)
+///   - by the letter printed on them (shortcutDown...): Ctrl+Z means the
+///     key showing Z, right for editing shortcuts
+/// keyLabel() says what a key at a position prints, for hints.
 class InputState {
 public:
     explicit InputState(EventBus& events);
@@ -36,6 +44,20 @@ public:
     /// True during a frame the key went down or auto-repeated while held, as
     /// a text field's Backspace or arrow keys act.
     [[nodiscard]] bool keyRepeated(Key key) const;
+
+    /// The same, for the key whose layout prints `key`'s character (Ctrl+Z
+    /// on any layout); keys printing nothing are taken by position.
+    [[nodiscard]] bool shortcutDown(Key key) const;
+    [[nodiscard]] bool shortcutPressed(Key key) const;
+    [[nodiscard]] bool shortcutRepeated(Key key) const;
+
+    /// What the key at `key`'s position prints ("Z" for W on AZERTY), from
+    /// the window module's keyboard layout, else keyName(key).
+    [[nodiscard]] std::string keyLabel(Key key) const;
+    /// Set by window modules that know the keyboard layout. Returns an
+    /// empty string for keys it cannot name.
+    void setKeyLabeler(std::function<std::string(Key)> labeler) { labeler_ = std::move(labeler); }
+
     /// Text typed since beginFrame(), UTF-8 encoded (TextEntered events).
     [[nodiscard]] std::string_view typedText() const { return typedText_; }
 
@@ -67,6 +89,13 @@ private:
     std::bitset<kKeyCount> keysPressed_;
     std::bitset<kKeyCount> keysReleased_;
     std::bitset<kKeyCount> keysRepeated_;
+    // By printed character; printedAs_ remembers each held key's, so its
+    // release clears the right one.
+    std::bitset<kKeyCount> shortcutsDown_;
+    std::bitset<kKeyCount> shortcutsPressed_;
+    std::bitset<kKeyCount> shortcutsRepeated_;
+    std::array<Key, kKeyCount> printedAs_{};
+    std::function<std::string(Key)> labeler_;
     std::string typedText_;
     std::bitset<kButtonCount> buttonsDown_;
     std::bitset<kButtonCount> buttonsPressed_;
