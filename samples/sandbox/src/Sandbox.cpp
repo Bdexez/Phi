@@ -38,6 +38,7 @@
 #include <phi/core/FileWatcher.hpp>
 #include <phi/core/JobSystem.hpp>
 #include <phi/core/Log.hpp>
+#include <phi/editor/Editor.hpp>
 #include <phi/particles/Particles.hpp>
 #include <phi/physics/Physics.hpp>
 #include <phi/render/CameraShake.hpp>
@@ -88,7 +89,7 @@ protected:
         config.setDefault("input.toggle_fullscreen", "F11");
         config.setDefault("input.flashlight", "F6, GamepadX");
         config.setDefault("input.reload_shaders", "F7");
-        config.setDefault("input.throw_ball", "F8, GamepadA");
+        config.setDefault("input.throw_ball", "B, GamepadA");  // F8 opens the level editor
         config.setDefault("input.duplicate", "F10");
         config.setDefault("input.delete", "Delete");
         config.setDefault("input.stats", "F12");
@@ -120,6 +121,16 @@ protected:
         sounds_.start(engine());
         sparks_.start(engine());
         demo_ = engine().config().getBool("sandbox.demo", false);
+        if (editor::Editor* editing = levelEditor()) {
+            // The sandbox's own component in the Details panel, and Ctrl+S.
+            editing->components()
+                .add<sandbox::Spin>("Spin")
+                .property("axis", &sandbox::Spin::axis)
+                .range(-1.0, 1.0)
+                .property("speed", &sandbox::Spin::speed)
+                .range(-10.0, 10.0);
+            editing->onSave = [this] { saveScene(); };
+        }
         if (demo_) {
             // In game time: slow motion slows the throws, a pause stops them.
             (void)timers().setTimer(0.4, [this] { demoThrow(); }, true);
@@ -141,14 +152,24 @@ protected:
     }
 
     void onUpdate(const FrameTime& time) override {
-        if (const auto* controls = actions(); controls != nullptr && input() != nullptr) {
+        // The level editor (F8) has the mouse, the keyboard and the corners
+        // of the screen while it is open; the camera it flew is ours after.
+        const bool editing = levelEditor() != nullptr && levelEditor()->active();
+        if (wasEditing_ && !editing) {
+            flyCamera_.adoptFacing(scene().world(), camera_);
+        }
+        wasEditing_ = editing;
+        if (const auto* controls = actions(); controls != nullptr && input() != nullptr && !editing) {
             // Real time: the camera flies on through slow motion or a pause.
             flyCamera_.update(scene().world(), *controls, *input(), window(), static_cast<f32>(time.unscaledDelta));
         }
-        hud_.update(engine(), time, scene().world().entityCount(), actions(), window());
+        if (!editing) {
+            hud_.update(engine(), time, scene().world().entityCount(), actions(), window());
+        }
         sparks_.update(scene().world());
-        const sandbox::PanelRequests requests = panel_.draw(engine(), scene().world(), input(),
-                                                            {platformMoving_, sparks_.enabled, debugView_});
+        const sandbox::PanelRequests requests =
+            editing ? sandbox::PanelRequests{}
+                    : panel_.draw(engine(), scene().world(), input(), {platformMoving_, sparks_.enabled, debugView_});
         if (requests.throwCrate) {
             throwCrate();
         }
@@ -681,6 +702,7 @@ private:
     sandbox::FlyCamera flyCamera_;
 
     sandbox::Hud hud_;
+    bool wasEditing_ = false;
     sandbox::Sounds sounds_;
     sandbox::Sparks sparks_;
     sandbox::SettingsPanel panel_;

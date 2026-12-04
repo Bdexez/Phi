@@ -77,6 +77,7 @@ std::string Hud::helpText(const platform::InputActions* actions) {
     }
     // Not an action: the engine's own, on the key left of 1 (console.key).
     text += std::format("{:<16}{}\n", "console", "GraveAccent (r.ssao 1, slomo 0.5, help r.)");
+    text += std::format("{:<16}{}\n", "level editor", "F8 (pauses; W move, E rotate, RMB fly, Ctrl+Z)");
     return text;
 }
 

@@ -121,7 +121,8 @@ The demo features a textured ground plane, a sphere, animated cubes, and two moo
 | `F5` / `F9` | Save the scene to `sandbox_scene.ini` / load it back. |
 | `F6` | Toggle a flashlight (a spot light carried by the camera, casting shadows). |
 | `F7` | Reload shaders. The sandbox also does it by itself once they are rebuilt (`cmake --build build`), and reloads `models/lamp.gltf` when the file changes. |
-| `F8` | Throw a bouncing ball (rigid-body physics); impacts are heard where they happen, as loud as they are hard. |
+| `B` | Throw a bouncing ball (rigid-body physics); impacts are heard where they happen, as loud as they are hard. |
+| `F8` | Open or close the level editor (the game pauses): click to select, drag the gizmo's handles to move (`W`) or rotate (`E`) on a grid, edit components in the Details panel, pick objects in the Outliner, fly with the right mouse button and `W A S D Q E`, `F` to frame the selection, `Ctrl+Z` / `Ctrl+Y` to undo / redo, `Ctrl+S` to save the scene. |
 | `F10` / `Delete` | Duplicate the selected object, with everything attached to it / delete it. |
 | `C` | Throw a tumbling crate (a dynamic box). |
 | `G` | Walk instead of flying: the camera gets a body that falls, walks on what it stands on (collide and slide), rides the moving platform, and jumps with `Space`; `G` again to fly. |
