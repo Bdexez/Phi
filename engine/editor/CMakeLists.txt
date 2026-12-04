@@ -1,6 +1,7 @@
 phi_add_library(editor
     SOURCES
         src/ComponentEditors.cpp
+        src/Gizmo.cpp
     PUBLIC_DEPS
         phi::core
         phi::ecs
