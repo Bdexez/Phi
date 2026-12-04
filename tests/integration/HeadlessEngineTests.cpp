@@ -1495,10 +1495,15 @@ TEST(VulkanHeadless, OverlayLinesLandUntouchedOnTheFinalImage) {
     test.renderer().setClearColor(Vec4(0.2f, 0.2f, 0.2f, 1.0f));
     test.populate(3);  // cubes in the middle: the line crosses them too
     auto& debug = test.engine->services().get<render::DebugDraw>();
-    debug.screenLine(Vec2(0.0f, 100.0f), Vec2(320.0f, 100.0f), Vec4(1.0f, 0.0f, 0.0f, 1.0f));
-    debug.screenText(Vec2(4.0f, 4.0f), "FPS", 12.0f, Vec4(0.0f, 1.0f, 0.0f, 1.0f));
     // A filled panel the line crosses: drawn first, under it.
     debug.screenRect(Vec2(140.0f, 90.0f), Vec2(180.0f, 120.0f), Vec4(0.0f, 0.0f, 1.0f, 1.0f));
+    debug.screenLine(Vec2(0.0f, 100.0f), Vec2(320.0f, 100.0f), Vec4(1.0f, 0.0f, 0.0f, 1.0f));
+    debug.screenText(Vec2(4.0f, 4.0f), "FPS", 12.0f, Vec4(0.0f, 1.0f, 0.0f, 1.0f));
+    // Text, then a panel drawn over it (a console over a game's HUD): the
+    // panel hides the text, and text drawn after it shows on top again.
+    debug.screenText(Vec2(200.0f, 150.0f), "HIDDEN", 12.0f, Vec4(0.0f, 1.0f, 0.0f, 1.0f));
+    debug.screenRect(Vec2(195.0f, 145.0f), Vec2(300.0f, 170.0f), Vec4(0.0f, 0.0f, 0.0f, 1.0f));
+    debug.screenLine(Vec2(195.0f, 165.0f), Vec2(300.0f, 165.0f), Vec4(1.0f, 1.0f, 0.0f, 1.0f));
 
     const std::filesystem::path path = std::filesystem::temp_directory_path() / "phi_tests_overlay.png";
     test.renderer().requestScreenshot(path);
@@ -1532,6 +1537,15 @@ TEST(VulkanHeadless, OverlayLinesLandUntouchedOnTheFinalImage) {
         green += pixel(4, y)[1] == 255 && pixel(4, y)[0] == 0;
     }
     EXPECT_GE(green, 10);
+
+    // Nothing of the covered text shows through the panel drawn after it.
+    for (u32 y = 146; y <= 163; ++y) {
+        for (u32 x = 196; x <= 299; ++x) {
+            ASSERT_LT(pixel(x, y)[1], 8) << x << ", " << y;
+        }
+    }
+    EXPECT_EQ(pixel(250, 165)[0], 255);  // the line drawn after the panel
+    EXPECT_EQ(pixel(250, 165)[1], 255);
     EXPECT_EQ(test.device().validationErrorCount(), 0u);
     test.engine->shutdown();
 }

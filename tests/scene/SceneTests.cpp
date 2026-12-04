@@ -890,9 +890,33 @@ TEST(DebugDraw, WritesTextWithLines) {
     expectNear(textHigh, Vec3(18.0f, 32.0f, 0.0f));
     debug.screenRect(Vec2(0.0f), Vec2(10.0f, 5.0f), Vec4(1.0f));
     EXPECT_EQ(debug.overlayTriangles().size(), 6u);  // two triangles
+    // Batches keep the order: text and line, then the rectangles over them
+    // (in a row, they share a batch) with the text drawn after them, whose
+    // lines a batch draws after its triangles; a rectangle after that text
+    // opens a third batch.
+    debug.screenRect(Vec2(0.0f), Vec2(4.0f), Vec4(1.0f));
+    debug.screenText(Vec2(0.0f), "I", 6.0f);
+    debug.screenRect(Vec2(0.0f), Vec2(2.0f), Vec4(1.0f));
+    const auto batches = debug.overlayBatches();
+    ASSERT_EQ(batches.size(), 3u);
+    EXPECT_EQ(batches[0].triangleVertices, 0u);
+    EXPECT_EQ(batches[0].lineVertices, 8u);
+    EXPECT_EQ(batches[1].triangleVertices, 12u);
+    EXPECT_GT(batches[1].lineVertices, 0u);
+    EXPECT_EQ(batches[2].triangleVertices, 6u);
+    EXPECT_EQ(batches[2].lineVertices, 0u);
+    u32 lines = 0;
+    u32 triangles = 0;
+    for (const auto& batch : batches) {
+        lines += batch.lineVertices;
+        triangles += batch.triangleVertices;
+    }
+    EXPECT_EQ(lines, debug.overlayVertices().size());
+    EXPECT_EQ(triangles, debug.overlayTriangles().size());
     debug.clear();
     EXPECT_TRUE(debug.overlayVertices().empty());
     EXPECT_TRUE(debug.overlayTriangles().empty());
+    EXPECT_TRUE(debug.overlayBatches().empty());
 
     EXPECT_FLOAT_EQ(render::DebugDraw::textWidth("AB", 6.0f), 10.0f);
     EXPECT_FLOAT_EQ(render::DebugDraw::textWidth("ABC\nA", 3.0f), 8.0f);

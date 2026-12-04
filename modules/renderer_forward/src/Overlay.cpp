@@ -62,9 +62,11 @@ void Overlay::destroy(rhi::IDevice& device) {
 }
 
 void Overlay::upload(rhi::IDevice& device, std::span<const render::DebugDraw::Vertex> triangles,
-                     std::span<const render::DebugDraw::Vertex> lines) {
+                     std::span<const render::DebugDraw::Vertex> lines,
+                     std::span<const render::DebugDraw::OverlayBatch> batches) {
     triangleVertices_ = 0;
     lineVertices_ = 0;
+    batches_.assign(batches.begin(), batches.end());
     if ((triangles.empty() && lines.empty()) || buffers_.empty()) {
         return;
     }
@@ -101,16 +103,25 @@ void Overlay::draw(rhi::ICommandList& commands, rhi::TextureHandle target, Exten
     commands.setScissor({0, 0, extent.width, extent.height});
     const Vec2 size(static_cast<f32>(extent.width), static_cast<f32>(extent.height));
     commands.bindVertexBuffer(current_);
-    // Filled shapes first, so lines and text land on top of them.
-    if (triangleVertices_ > 0) {
-        commands.bindPipeline(triangles_);
-        commands.pushConstants(0, rhi::asBytes(std::span(&size, 1)));
-        commands.draw(triangleVertices_);
-    }
-    if (lineVertices_ > 0) {
-        commands.bindPipeline(lines_);
-        commands.pushConstants(0, rhi::asBytes(std::span(&size, 1)));
-        commands.draw(lineVertices_, 1, triangleVertices_, 0);
+    // Batch after batch, each one's filled shapes under its lines and
+    // text, so what was drawn later covers what was drawn before. Batches
+    // past what was uploaded (a mismatched caller) are left out.
+    u32 triangleFirst = 0;
+    u32 lineFirst = triangleVertices_;
+    const u32 lineEnd = triangleVertices_ + lineVertices_;
+    for (const render::DebugDraw::OverlayBatch& batch : batches_) {
+        if (batch.triangleVertices > 0 && triangleFirst + batch.triangleVertices <= triangleVertices_) {
+            commands.bindPipeline(triangles_);
+            commands.pushConstants(0, rhi::asBytes(std::span(&size, 1)));
+            commands.draw(batch.triangleVertices, 1, triangleFirst, 0);
+        }
+        triangleFirst += batch.triangleVertices;
+        if (batch.lineVertices > 0 && lineFirst + batch.lineVertices <= lineEnd) {
+            commands.bindPipeline(lines_);
+            commands.pushConstants(0, rhi::asBytes(std::span(&size, 1)));
+            commands.draw(batch.lineVertices, 1, lineFirst, 0);
+        }
+        lineFirst += batch.lineVertices;
     }
     commands.endRendering();
     commands.endDebugGroup();
