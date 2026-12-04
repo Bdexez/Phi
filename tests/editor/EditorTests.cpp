@@ -3,6 +3,7 @@
 #include <phi/editor/Gizmo.hpp>
 #include <phi/physics/Physics.hpp>
 #include <phi/platform/Events.hpp>
+#include <phi/platform/Window.hpp>
 #include <phi/render/Components.hpp>
 #include <phi/scene/Components.hpp>
 
@@ -277,4 +278,17 @@ TEST_F(EditorScene, AzertyShortcutsGoByLetterAndFlyingByPosition) {
     EXPECT_EQ(editor.mode(), editor::GizmoMode::Translate);  // and switches nothing while flying
     // The toolbar names the fly keys as this keyboard prints them.
     EXPECT_EQ(editor.flyHint(), "Fly: right mouse + ZQSD, A/E");
+}
+
+TEST_F(EditorScene, PicksInFramebufferPixelsOnHighDpiDisplays) {
+    // The same view on a display scaled 2x: the window reports the cursor
+    // in its own coordinates, the window module converts them to pixels.
+    const editor::Editor::View dense{camera, {2560, 1440}, nullptr};
+    const render::CameraData data = render::makeCameraData(
+        world.get<scene::WorldTransform>(camera).matrix, world.get<render::Camera>(camera), 2560.0f / 1440.0f);
+    const Vec2 lampPixel = *editor::projectToScreen(data.viewProjection, Vec3(3.0f, 1.0f, 0.0f), dense.extent);
+    const Vec2 lampInWindow = lampPixel / 2.0f;  // what the windowing system reports
+    EXPECT_EQ(editor.pick(world, dense, platform::toFramebufferPixels(lampInWindow, {1280, 720}, {2560, 1440})), lamp);
+    // Unconverted, the click lands elsewhere (up and left).
+    EXPECT_NE(editor.pick(world, dense, lampInWindow), lamp);
 }

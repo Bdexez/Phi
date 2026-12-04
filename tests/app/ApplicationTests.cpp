@@ -264,6 +264,68 @@ protected:
 
 }  // namespace
 
+namespace {
+
+/// Flies the editor's camera with the right mouse button, then lets go of
+/// it in two ways, recording whether the window held the cursor.
+class CursorProbe final : public app::Application {
+public:
+    std::vector<bool> captured;  // per frame, after the frame's update
+    bool loseFocus = false;      // let go by losing focus, not by releasing the button
+
+    int run(std::vector<std::string> arguments) {
+        arguments.insert(arguments.begin(), "probe");
+        std::vector<char*> argv;
+        for (std::string& argument : arguments) {
+            argv.push_back(argument.data());
+        }
+        log::setConsoleEnabled(false);
+        const int code = Application::run(static_cast<int>(argv.size()), argv.data());
+        log::setConsoleEnabled(true);
+        return code;
+    }
+
+protected:
+    void onConfigure(Config& config) override {
+        config.set("engine.modules", "window_null,rhi_null,renderer_forward");
+    }
+    Result<> onStart() override {
+        const ecs::Entity eye = scene().createEntity("camera");
+        scene().world().emplace<render::Camera>(eye);
+        engine().scheduler().add(Phase::PreUpdate, "probe.mouse", [this](const FrameTime& time) {
+            EventBus& events = engine().events();
+            if (time.frame == 0) {
+                events.publish(platform::KeyEvent{platform::Key::F8, platform::KeyAction::Press});
+            }
+            if (time.frame == 1) {
+                events.publish(platform::MouseButtonEvent{platform::MouseButton::Right, true});
+            }
+            if (time.frame == 3) {
+                if (loseFocus) {
+                    events.publish(platform::WindowFocusChanged{window(), false});
+                } else {
+                    events.publish(platform::MouseButtonEvent{platform::MouseButton::Right, false});
+                }
+            }
+        });
+        return {};
+    }
+    void onUpdate(const FrameTime&) override { captured.push_back(window()->cursorCaptured()); }
+};
+
+}  // namespace
+
+TEST(Application, EditorFlightCapturesTheCursorUntilReleasedOrUnfocused) {
+    CursorProbe released;
+    EXPECT_EQ(released.run({"--frames", "5"}), 0);
+    EXPECT_EQ(released.captured, (std::vector<bool>{false, true, true, false, false}));
+
+    CursorProbe unfocused;
+    unfocused.loseFocus = true;
+    EXPECT_EQ(unfocused.run({"--frames", "5"}), 0);
+    EXPECT_EQ(unfocused.captured, (std::vector<bool>{false, true, true, false, false}));
+}
+
 TEST(Application, StatCommandsDrawTimingsOnScreen) {
     OverlayProbe quiet;
     EXPECT_EQ(quiet.run({"--frames", "2"}), 0);

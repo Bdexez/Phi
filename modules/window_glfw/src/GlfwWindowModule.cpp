@@ -126,9 +126,11 @@ public:
             int pixelHeight = 0;
             glfwGetWindowSize(window, &windowWidth, &windowHeight);
             glfwGetFramebufferSize(window, &pixelWidth, &pixelHeight);
-            const double scaleX = windowWidth > 0 ? static_cast<double>(pixelWidth) / windowWidth : 1.0;
-            const double scaleY = windowHeight > 0 ? static_cast<double>(pixelHeight) / windowHeight : 1.0;
-            from(window).events_->publish(MouseMoved{x * scaleX, y * scaleY});
+            const Vec2 pixels = toFramebufferPixels(
+                Vec2(static_cast<f32>(x), static_cast<f32>(y)),
+                {static_cast<u32>(std::max(windowWidth, 0)), static_cast<u32>(std::max(windowHeight, 0))},
+                {static_cast<u32>(std::max(pixelWidth, 0)), static_cast<u32>(std::max(pixelHeight, 0))});
+            from(window).events_->publish(MouseMoved{pixels.x, pixels.y});
         });
         glfwSetScrollCallback(handle_, [](GLFWwindow* window, double dx, double dy) {
             from(window).events_->publish(MouseScrolled{dx, dy});
@@ -170,6 +172,10 @@ public:
         if (glfwRawMouseMotionSupported() == GLFW_TRUE) {
             glfwSetInputMode(handle_, GLFW_RAW_MOUSE_MOTION, captured ? GLFW_TRUE : GLFW_FALSE);
         }
+    }
+
+    [[nodiscard]] bool cursorCaptured() const override {
+        return glfwGetInputMode(handle_, GLFW_CURSOR) == GLFW_CURSOR_DISABLED;
     }
 
     void setFullscreen(bool fullscreen) override {

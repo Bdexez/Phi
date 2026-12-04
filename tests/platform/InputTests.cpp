@@ -3,6 +3,7 @@
 #include <phi/platform/EnhancedInput.hpp>
 #include <phi/platform/Events.hpp>
 #include <phi/platform/Input.hpp>
+#include <phi/platform/Window.hpp>
 
 #include <gtest/gtest.h>
 
@@ -407,4 +408,18 @@ TEST(InputState, TellsKeyPositionsFromThePrintedLetters) {
     input.setKeyLabeler([](Key key) { return key == Key::W ? std::string("Z") : std::string(); });
     EXPECT_EQ(input.keyLabel(Key::W), "Z");
     EXPECT_EQ(input.keyLabel(Key::Space), "Space");  // the labeler had nothing: the key's name
+}
+
+TEST(Window, CursorPositionsBecomeFramebufferPixels) {
+    // A 1280 x 720 window on a display scaled 2x: 2560 x 1440 pixels.
+    const Vec2 scaled = toFramebufferPixels(Vec2(640.0f, 360.0f), {1280, 720}, {2560, 1440});
+    EXPECT_FLOAT_EQ(scaled.x, 1280.0f);
+    EXPECT_FLOAT_EQ(scaled.y, 720.0f);
+    // Fractional scaling (1.25), and unscaled displays.
+    const Vec2 fractional = toFramebufferPixels(Vec2(100.0f, 80.0f), {1024, 768}, {1280, 960});
+    EXPECT_FLOAT_EQ(fractional.x, 125.0f);
+    EXPECT_FLOAT_EQ(fractional.y, 100.0f);
+    EXPECT_EQ(toFramebufferPixels(Vec2(5.0f, 7.0f), {800, 600}, {800, 600}), Vec2(5.0f, 7.0f));
+    // A minimized window (no size) leaves positions as they are.
+    EXPECT_EQ(toFramebufferPixels(Vec2(5.0f, 7.0f), {0, 0}, {0, 0}), Vec2(5.0f, 7.0f));
 }

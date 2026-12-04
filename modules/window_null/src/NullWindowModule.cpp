@@ -34,7 +34,8 @@ public:
     }
 
     void setTitle(std::string_view) override {}
-    void setCursorCaptured(bool) override {}
+    void setCursorCaptured(bool captured) override { captured_ = captured; }
+    [[nodiscard]] bool cursorCaptured() const override { return captured_; }
     // Nothing to cover: the virtual framebuffer keeps its size.
     void setFullscreen(bool fullscreen) override { fullscreen_ = fullscreen; }
     [[nodiscard]] bool fullscreen() const override { return fullscreen_; }
@@ -48,6 +49,7 @@ private:
     Extent2D size_;
     bool closeRequested_ = false;
     bool fullscreen_ = false;
+    bool captured_ = false;
 };
 
 class NullWindowSystem final : public platform::IWindowSystem {
