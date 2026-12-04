@@ -11,6 +11,8 @@
 #include <phi/physics/Physics.hpp>
 #include <phi/render/CameraShake.hpp>
 #include <phi/render/ModelLibrary.hpp>
+#include <phi/render/ResourceNames.hpp>
+#include <phi/render/Serialization.hpp>
 #include <phi/scene/Serialization.hpp>
 #include <phi/platform/Events.hpp>
 #include <phi/ui/ConsoleOverlay.hpp>
@@ -45,6 +47,7 @@ constexpr const char kUsage[] =
     "  --headless           run without a window (offscreen rendering)\n"
     "  --frames <n>         exit after n frames\n"
     "  --screenshot <file>  save a PNG capture\n"
+    "  --level <file>       open (and save to) this level file\n"
     "  --exec <line>        run console lines once started, separated by ';'\n"
     "                       (repeatable), e.g. --exec \"r.ssao 1; slomo 0.5\"\n"
     "  --trace <file>       record a timeline of every frame, phase and task\n"
@@ -73,6 +76,12 @@ Result<CommandLine> parseCommandLine(int argc, char** argv) {
 
         if (arg == "--help" || arg == "-h") {
             cli.help = true;
+        } else if (arg == "--level") {
+            const auto v = value();
+            if (!v) {
+                return std::unexpected(v.error());
+            }
+            cli.overrides.set("level.file", std::string(*v));
         } else if (arg == "--headless") {
             cli.overrides.set("app.headless", "true");
         } else if (arg == "--strict") {
@@ -231,6 +240,10 @@ struct Application::State {
     ui::StatsOverlay stats;                              ///< `stat unit`, `stat gpu`, `stat tasks`.
 
     render::ModelLibrary* models = nullptr;  ///< When a renderer module is loaded.
+    std::filesystem::path levelFile;
+    scene::ComponentSerializers levelSerializers;
+    render::ResourceNames resourceNames;
+    animation::ClipNames clips;
     std::unique_ptr<phi::editor::Editor> editor;  ///< When a window module provides input.
     std::string editorKey;
     f64 resumeScale = 1.0;  ///< The game's time scale before the editor paused it.
@@ -259,6 +272,71 @@ Application::~Application() = default;
 
 render::ModelLibrary* Application::models() {
     return state_->models;
+}
+
+const std::filesystem::path& Application::levelFile() const {
+    return state_->levelFile;
+}
+
+scene::ComponentSerializers& Application::levelSerializers() {
+    return state_->levelSerializers;
+}
+
+render::ResourceNames& Application::resourceNames() {
+    return state_->resourceNames;
+}
+
+Result<> Application::saveLevel(const std::filesystem::path& file) {
+    const std::filesystem::path target = file.empty() ? state_->levelFile : std::filesystem::absolute(file);
+    if (target.empty()) {
+        return fail("no level file: start with --level <file>, or save <file>");
+    }
+    const std::string text = state_->levelSerializers.save(scene().world());
+    // Written next to it, then renamed over it: a crash mid-write leaves the
+    // previous version whole.
+    std::filesystem::path temporary = target;
+    temporary += ".tmp";
+    if (auto written = fs::writeBinaryFile(temporary, text.data(), text.size()); !written) {
+        return written;
+    }
+    std::error_code ec;
+    std::filesystem::rename(temporary, target, ec);
+    if (ec) {
+        return fail("cannot write '{}': {}", target.string(), ec.message());
+    }
+    setLevelFile(target);
+    return {};
+}
+
+Result<> Application::openLevel(const std::filesystem::path& file) {
+    const std::filesystem::path source = std::filesystem::absolute(file);
+    const auto text = fs::readTextFile(source);
+    if (!text) {
+        return std::unexpected(text.error());
+    }
+    // Read into a scratch world first: a damaged file leaves the scene as it was.
+    ecs::World scratch;
+    if (auto checked = state_->levelSerializers.load(scratch, *text); !checked) {
+        return fail("{}: {}", source.string(), checked.error().message);
+    }
+    scene().world().clear();
+    if (state_->editor != nullptr) {
+        state_->editor->clearHistory();
+    }
+    setLevelFile(source);
+    auto loaded = state_->levelSerializers.load(scene().world(), *text);
+    if (!loaded) {
+        return std::unexpected(loaded.error());
+    }
+    log::info("app", "opened level {} ({} entities)", source.string(), loaded->size());
+    return {};
+}
+
+void Application::setLevelFile(const std::filesystem::path& file) {
+    state_->levelFile = file;
+    if (state_->models != nullptr) {
+        state_->models->setBaseDirectory(file.parent_path());
+    }
 }
 
 Engine& Application::engine() {
@@ -771,6 +849,57 @@ int Application::run(int argc, char** argv) {
 
     state_->closeSubscription = engine.events().subscribe<platform::WindowCloseRequested>(
         [&engine](const platform::WindowCloseRequested&) { engine.requestExit(); });
+
+    // --- Level -------------------------------------------------------------------------
+    // Every engine component, in level files.
+    state_->levelSerializers = scene::ComponentSerializers::withSceneComponents();
+    render::addComponentSerializers(state_->levelSerializers);
+    physics::addComponentSerializers(state_->levelSerializers);
+    audio::addComponentSerializers(state_->levelSerializers);
+    particles::addComponentSerializers(state_->levelSerializers);
+    animation::addComponentSerializers(state_->levelSerializers, state_->clips);
+    render::addMeshRendererSerializer(state_->levelSerializers, state_->resourceNames);
+    console->registerCommand("save", "Save the level (to its file, or to the one given): save [file]",
+                             [this](std::span<const std::string_view> args) -> std::string {
+                                 const auto saved = saveLevel(args.empty() ? std::filesystem::path()
+                                                                           : std::filesystem::path(args[0]));
+                                 return saved ? std::format("saved {}", state_->levelFile.string())
+                                              : saved.error().message;
+                             });
+    console->registerCommand("open", "Replace the scene with a level file: open <file>",
+                             [this](std::span<const std::string_view> args) -> std::string {
+                                 if (args.empty()) {
+                                     return "open <file>";
+                                 }
+                                 const auto opened = openLevel(std::filesystem::path(args[0]));
+                                 return opened ? std::format("opened {}", state_->levelFile.string())
+                                               : opened.error().message;
+                             });
+    if (const std::string level = config.getString("level.file"); !level.empty()) {
+        const std::filesystem::path file = std::filesystem::absolute(level);
+        if (std::filesystem::exists(file, ec)) {
+            if (const auto opened = openLevel(file); !opened) {
+                log::error("app", "{}", opened.error().message);
+                return kExitStartupFailure;
+            }
+        } else {
+            setLevelFile(file);
+            log::info("app", "new level: saving writes {}", file.string());
+        }
+        if (state_->editor != nullptr) {
+            state_->editor->onSave = [this] {
+                const auto saved = saveLevel();
+                const std::string status =
+                    saved ? std::format("Saved {}", state_->levelFile.filename().string()) : saved.error().message;
+                state_->editor->setStatus(status);
+                if (saved) {
+                    log::info("app", "saved level {}", state_->levelFile.string());
+                } else {
+                    log::warn("app", "{}", status);
+                }
+            };
+        }
+    }
 
     // --- Run -------------------------------------------------------------------------
     int exitCode = kExitSuccess;

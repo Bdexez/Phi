@@ -9,7 +9,11 @@
 #include <phi/platform/Window.hpp>
 #include <phi/render/ModelLibrary.hpp>
 #include <phi/render/Renderer.hpp>
+#include <phi/render/ResourceNames.hpp>
 #include <phi/scene/Scene.hpp>
+#include <phi/scene/Serialization.hpp>
+
+#include <filesystem>
 
 #include <memory>
 #include <string>
@@ -44,6 +48,8 @@ namespace phi::app {
 ///   --frames <n>         exit after n frames (engine.max_frames)
 ///   --screenshot <file>  save a PNG of the last frame (or of frame
 ///                        app.screenshot_frame)
+///   --level <file>       the level opened at start and saved by the editor
+///                        (level.file)
 ///   --exec <line>        console lines run once started, ';'-separated
 ///                        (console.exec), e.g. --exec "r.ssao 1; slomo 0.5"
 ///   --log-level <level>  trace | debug | info | warn | error | off
@@ -103,6 +109,27 @@ protected:
     [[nodiscard]] phi::editor::Editor* levelEditor();
     /// Aborts with a clear message if no renderer module is loaded.
     [[nodiscard]] render::IRenderer& renderer();
+    // --- Levels ---------------------------------------------------------------
+
+    /// The level file: --level <file> (or level.file). It is opened before
+    /// onStart, which can then add to it (or build a first version when the
+    /// file does not exist yet); the editor's Ctrl+S and the `save` console
+    /// command write it back, `open <file>` replaces the scene with another.
+    /// Relative ModelInstance paths start from its folder. Empty without one.
+    [[nodiscard]] const std::filesystem::path& levelFile() const;
+    /// How level files are written and read: every engine component, plus
+    /// MeshRenderers whose mesh and material resourceNames() names. Add the
+    /// game's own components in onConfigure... or onStart, before saving.
+    [[nodiscard]] scene::ComponentSerializers& levelSerializers();
+    /// Meshes and materials made by the game, named for level files.
+    [[nodiscard]] render::ResourceNames& resourceNames();
+    /// Writes the active scene to `file` (the level file when empty), which
+    /// becomes the level file. Transient entities are left out.
+    Result<> saveLevel(const std::filesystem::path& file = {});
+    /// Replaces the active scene's entities with the file's, which becomes
+    /// the level file.
+    Result<> openLevel(const std::filesystem::path& file);
+
     /// Null when no window module is loaded.
     [[nodiscard]] platform::InputState* input();
     /// Actions bound from the [input] configuration section (set defaults in
@@ -111,6 +138,8 @@ protected:
     [[nodiscard]] platform::IWindow* window();
 
 private:
+    void setLevelFile(const std::filesystem::path& file);
+
     struct State;
     std::unique_ptr<State> state_;
 };

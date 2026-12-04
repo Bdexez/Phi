@@ -93,6 +93,11 @@ public:
     bool redo(ecs::World& world);
     [[nodiscard]] usize undoCount() const { return undo_.size(); }
     [[nodiscard]] usize redoCount() const { return redo_.size(); }
+    /// Forgets the undo history and the selection (another level was opened).
+    void clearHistory();
+    /// A line shown under the toolbar ("Saved level.ini").
+    void setStatus(std::string status) { status_ = std::move(status); }
+    [[nodiscard]] const std::string& status() const { return status_; }
 
     // --- Picking ----------------------------------------------------------------
 

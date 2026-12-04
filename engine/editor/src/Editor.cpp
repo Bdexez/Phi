@@ -597,6 +597,15 @@ void Editor::apply(ecs::World& world, const Change& change, bool forward) {
     }
 }
 
+void Editor::clearHistory() {
+    undo_.clear();
+    redo_.clear();
+    pending_.reset();
+    drag_.reset();
+    selected_ = {};
+    outlinerPage_ = 0;
+}
+
 bool Editor::undo(ecs::World& world) {
     commitPending(world);
     drag_.reset();

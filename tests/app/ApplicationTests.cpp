@@ -11,11 +11,15 @@
 #include <phi/platform/Events.hpp>
 #include <phi/render/CameraShake.hpp>
 #include <phi/render/DebugDraw.hpp>
+#include <phi/render/ModelLibrary.hpp>
 #include <phi/render/Renderer.hpp>
+#include <phi/render/Components.hpp>
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -324,6 +328,88 @@ TEST(Application, EditorFlightCapturesTheCursorUntilReleasedOrUnfocused) {
     unfocused.loseFocus = true;
     EXPECT_EQ(unfocused.run({"--frames", "5"}), 0);
     EXPECT_EQ(unfocused.captured, (std::vector<bool>{false, true, true, false, false}));
+}
+
+namespace {
+
+/// Builds a small level the first time, and reports what it found the
+/// next times: the scene as onStart sees it.
+class LevelApp final : public app::Application {
+public:
+    std::vector<std::string> namesAtStart;
+    std::string lampColor;
+    bool hadLevelFile = false;
+
+    int run(std::vector<std::string> arguments) {
+        arguments.insert(arguments.begin(), "level");
+        std::vector<char*> argv;
+        for (std::string& argument : arguments) {
+            argv.push_back(argument.data());
+        }
+        log::setConsoleEnabled(false);
+        const int code = Application::run(static_cast<int>(argv.size()), argv.data());
+        log::setConsoleEnabled(true);
+        return code;
+    }
+
+protected:
+    void onConfigure(Config& config) override { config.set("engine.modules", "window_null,rhi_null,renderer_forward"); }
+    Result<> onStart() override {
+        hadLevelFile = !levelFile().empty();
+        ecs::World& world = scene().world();
+        world.view<scene::Name>().each([&](ecs::Entity entity, const scene::Name& name) {
+            namesAtStart.push_back(name.value);
+            if (const auto* light = world.tryGet<render::PointLight>(entity)) {
+                lampColor = std::format("{} {} {}", light->color.r, light->color.g, light->color.b);
+            }
+        });
+        if (namesAtStart.empty()) {  // a new level
+            const ecs::Entity lamp = scene().createEntity("Lamp");
+            world.emplace<render::PointLight>(lamp).color = Vec3(1.0f, 0.5f, 0.25f);
+            world.get<scene::Transform>(lamp).position = Vec3(1.0f, 2.0f, 3.0f);
+            const ecs::Entity crate = scene().createEntity("Crate");
+            world.emplace<render::ModelInstance>(crate, "models/crate.gltf");
+            const ecs::Entity effect = scene().createEntity("Spark");  // made as the game runs
+            world.emplace<scene::Transient>(effect);
+        }
+        return {};
+    }
+};
+
+}  // namespace
+
+TEST(Application, LevelsAreSavedAndOpenedAgainAfterARestart) {
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() / "phi_level_test";
+    std::filesystem::remove_all(folder);
+    std::filesystem::create_directories(folder);
+    const std::string file = (folder / "first.ini").string();
+
+    // A new level: built by the game, saved with the console's `save`.
+    LevelApp first;
+    ASSERT_EQ(first.run({"--level", file, "--frames", "2", "--exec", "save"}), 0);
+    EXPECT_TRUE(first.hadLevelFile);
+    EXPECT_TRUE(first.namesAtStart.empty());
+    ASSERT_TRUE(std::filesystem::exists(file));
+    const std::string text = *fs::readTextFile(file);
+    EXPECT_NE(text.find("Model.path = models/crate.gltf"), std::string::npos) << text;
+    EXPECT_EQ(text.find("Spark"), std::string::npos) << text;  // Transient
+
+    // The engine restarted: the level is back before onStart.
+    LevelApp second;
+    ASSERT_EQ(second.run({"--level", file, "--frames", "2", "--exec", "save " + (folder / "copy.ini").string()}), 0);
+    std::ranges::sort(second.namesAtStart);
+    EXPECT_EQ(second.namesAtStart, (std::vector<std::string>{"Crate", "Lamp"}));
+    EXPECT_EQ(second.lampColor, "1 0.5 0.25");
+    // `save <file>` wrote another file, which is the level from then on.
+    EXPECT_EQ(*fs::readTextFile(folder / "copy.ini"), text);
+
+    // A damaged level is refused, saying where.
+    {
+        std::ofstream(folder / "broken.ini") << "[entity.0]\nTransform.position = 1 two 3\n";
+    }
+    LevelApp broken;
+    EXPECT_NE(broken.run({"--level", (folder / "broken.ini").string(), "--frames", "1"}), 0);
+    std::filesystem::remove_all(folder);
 }
 
 TEST(Application, StatCommandsDrawTimingsOnScreen) {
