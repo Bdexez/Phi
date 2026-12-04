@@ -524,6 +524,86 @@ TEST(Application, PlayingStartsFromACopyOfTheLevel) {
     EXPECT_EQ(probe.eyeDrawnBack, Vec3(0.0f, 1.7f, 0.0f));
 }
 
+namespace {
+
+/// Asks to close the window at frames 2 and 4, after an edit at frame 1
+/// (or none); counts the frames that ran.
+class CloseProbe final : public app::Application {
+public:
+    bool edit = false;
+    bool save = false;
+    int frames = 0;
+    bool modifiedBeforeSave = false;
+    bool modifiedAfterSave = true;
+    std::filesystem::path level;
+
+    int run(std::vector<std::string> arguments) {
+        arguments.insert(arguments.begin(), "close");
+        std::vector<char*> argv;
+        for (std::string& argument : arguments) {
+            argv.push_back(argument.data());
+        }
+        log::setConsoleEnabled(false);
+        const int code = Application::run(static_cast<int>(argv.size()), argv.data());
+        log::setConsoleEnabled(true);
+        return code;
+    }
+
+protected:
+    void onConfigure(Config& config) override { config.set("engine.modules", "window_null"); }
+    Result<> onStart() override {
+        crate_ = scene().createEntity("Crate");
+        engine().scheduler().add(Phase::PreUpdate, "probe.close", [this](const FrameTime& time) {
+            ecs::World& w = scene().world();
+            if (time.frame == 1 && edit) {
+                auto& transform = w.get<scene::Transform>(crate_);
+                const scene::Transform before = transform;
+                transform.position.x += 1.0f;
+                levelEditor()->record(editor::Editor::Change(crate_, typeId<scene::Transform>(), std::any(before),
+                                                             std::any(transform)));
+                modifiedBeforeSave = levelEditor()->modified();
+                if (save) {
+                    (void)saveLevel(level);
+                    modifiedAfterSave = levelEditor()->modified();
+                }
+            }
+            if (time.frame == 2 || time.frame == 4) {
+                engine().events().publish(platform::WindowCloseRequested{window()});
+            }
+        });
+        return {};
+    }
+    void onUpdate(const FrameTime&) override { ++frames; }
+
+private:
+    ecs::Entity crate_;
+};
+
+}  // namespace
+
+TEST(Application, ClosingWithUnsavedEditsAsksFirst) {
+    CloseProbe untouched;
+    ASSERT_EQ(untouched.run({"--frames", "10"}), 0);
+    EXPECT_EQ(untouched.frames, 3);  // closed at once
+
+    CloseProbe edited;
+    edited.edit = true;
+    ASSERT_EQ(edited.run({"--frames", "10"}), 0);
+    EXPECT_TRUE(edited.modifiedBeforeSave);
+    EXPECT_EQ(edited.frames, 5);  // the first close only warned
+
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() / "phi_close_test";
+    std::filesystem::create_directories(folder);
+    CloseProbe saved;
+    saved.edit = true;
+    saved.save = true;
+    saved.level = folder / "level.ini";
+    ASSERT_EQ(saved.run({"--frames", "10"}), 0);
+    EXPECT_FALSE(saved.modifiedAfterSave);
+    EXPECT_EQ(saved.frames, 3);
+    std::filesystem::remove_all(folder);
+}
+
 TEST(Application, StatCommandsDrawTimingsOnScreen) {
     OverlayProbe quiet;
     EXPECT_EQ(quiet.run({"--frames", "2"}), 0);

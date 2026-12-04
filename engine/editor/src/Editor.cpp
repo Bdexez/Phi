@@ -542,7 +542,8 @@ void Editor::drawPanels(ecs::World& world, render::DebugDraw& draw, const View& 
     if (ui_.button(std::format("Redo (Ctrl+Y)  {}", redo_.size()))) {
         redo(world);
     }
-    if (onSave && ui_.button("Save (Ctrl+S)")) {
+    // A star while there is something to save, as in UE5's tabs.
+    if (onSave && ui_.button(modified() ? "Save (Ctrl+S) *" : "Save (Ctrl+S)")) {
         commitPending(world);
         status_ = "saved";
         onSave();
@@ -888,6 +889,7 @@ void Editor::commitPending(ecs::World& world) {
 }
 
 void Editor::record(Change change) {
+    ++revision_;
     undo_.push_back(std::move(change));
     if (undo_.size() > kMaxUndo) {
         undo_.erase(undo_.begin());
@@ -933,6 +935,7 @@ void Editor::clearHistory() {
     drag_.reset();
     selected_ = {};
     outlinerPage_ = 0;
+    savedRevision_ = revision_;
 }
 
 bool Editor::undo(ecs::World& world) {
@@ -945,6 +948,7 @@ bool Editor::undo(ecs::World& world) {
     Change change = std::move(undo_.back());
     undo_.pop_back();
     apply(world, change, false);
+    ++revision_;
     status_ = std::format("undid: {}", changeTitle(change));
     redo_.push_back(std::move(change));
     return true;
@@ -960,6 +964,7 @@ bool Editor::redo(ecs::World& world) {
     Change change = std::move(redo_.back());
     redo_.pop_back();
     apply(world, change, true);
+    ++revision_;
     status_ = std::format("redid: {}", changeTitle(change));
     undo_.push_back(std::move(change));
     return true;

@@ -141,6 +141,11 @@ public:
     [[nodiscard]] usize redoCount() const { return redo_.size(); }
     /// Forgets the undo history and the selection (another level was opened).
     void clearHistory();
+    /// Whether the level changed since it was last saved (or opened): an
+    /// edit, an undo or a redo since markSaved(), or one under way.
+    [[nodiscard]] bool modified() const { return revision_ != savedRevision_ || pending_.has_value(); }
+    /// The level as it stands was saved.
+    void markSaved() { savedRevision_ = revision_; }
     /// Points the history and the selection at `to[i]` wherever they refer
     /// to `from[i]`: the level was loaded again, as new entities.
     void remapEntities(std::span<const ecs::Entity> from, std::span<const ecs::Entity> to);
@@ -221,6 +226,8 @@ private:
     std::vector<Change> undo_;
     std::vector<Change> redo_;
     std::string status_;
+    u64 revision_ = 0;       ///< Bumped by every edit, undo and redo.
+    u64 savedRevision_ = 0;  ///< revision_ when the level was last saved.
     std::string flyHint_;
     usize outlinerPage_ = 0;
     bool addOpen_ = false;  ///< The Add panel is shown.

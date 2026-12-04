@@ -256,6 +256,7 @@ struct Application::State {
     std::string snapshot;                     ///< The level when play started.
     std::vector<ecs::Entity> snapshotEntities;  ///< Its entities then, in the text's order.
     bool cursorCaptured = false;
+    bool closeWarned = false;  ///< Closing with unsaved edits was refused once.
 
     /// What the editor looks through in the active scene.
     [[nodiscard]] phi::editor::Editor::View editorView() const {
@@ -376,6 +377,10 @@ Result<> Application::saveLevel(const std::filesystem::path& file) {
         return fail("cannot write '{}': {}", target.string(), ec.message());
     }
     setLevelFile(target);
+    if (state_->editor != nullptr) {
+        state_->editor->markSaved();
+    }
+    state_->closeWarned = false;  // later edits are warned about again
     return {};
 }
 
@@ -976,8 +981,20 @@ int Application::run(int argc, char** argv) {
                       });
     }
 
+    // Closing the window with unsaved edits asks first, as UE5 does: the
+    // first close only warns, a second one quits without saving.
     state_->closeSubscription = engine.events().subscribe<platform::WindowCloseRequested>(
-        [&engine](const platform::WindowCloseRequested&) { engine.requestExit(); });
+        [this, &engine](const platform::WindowCloseRequested&) {
+            phi::editor::Editor* editing = state_->editor.get();
+            if (editing != nullptr && editing->modified() && !state_->closeWarned) {
+                state_->closeWarned = true;
+                state_->setEditing(true);
+                editing->setStatus("unsaved: Ctrl+S saves, close again to quit");
+                log::warn("app", "the level has unsaved changes: Ctrl+S saves them, closing again quits without saving");
+                return;
+            }
+            engine.requestExit();
+        });
 
     // --- Level -------------------------------------------------------------------------
     // Every engine component, in level files.
