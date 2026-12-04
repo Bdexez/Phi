@@ -72,6 +72,11 @@ public:
     /// Timing of every task that ran, phase by phase in execution order.
     [[nodiscard]] std::vector<TaskStats> taskStats() const;
     void resetStats();
+    /// Milliseconds spent running `phase` during the last whole frame (a
+    /// frame starts when BeginFrame runs; FixedUpdate's runs add up).
+    [[nodiscard]] f64 lastFramePhaseMs(Phase phase) const {
+        return lastFramePhaseSeconds_[static_cast<usize>(phase)] * 1000.0;
+    }
 
 private:
     struct Entry {
@@ -91,6 +96,8 @@ private:
 
     TraceRecorder* trace_ = nullptr;
     std::array<std::vector<Entry>, static_cast<usize>(Phase::Count)> phases_;
+    std::array<f64, static_cast<usize>(Phase::Count)> phaseSeconds_{};  ///< This frame, so far.
+    std::array<f64, static_cast<usize>(Phase::Count)> lastFramePhaseSeconds_{};
     // Tasks added while a phase runs: inserting them right away could shift
     // the entry being executed.
     std::vector<std::pair<Phase, Entry>> pendingAdds_;

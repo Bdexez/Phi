@@ -72,6 +72,10 @@ void Scheduler::clear() {
 
 void Scheduler::run(Phase phase, const FrameTime& time) {
     auto& entries = phases_[static_cast<usize>(phase)];
+    if (phase == Phase::BeginFrame && runDepth_ == 0) {
+        lastFramePhaseSeconds_ = phaseSeconds_;
+        phaseSeconds_.fill(0.0);
+    }
     const auto phaseStart = std::chrono::steady_clock::now();
     ++runDepth_;
     // Entries neither move nor grow while tasks run (additions are deferred,
@@ -94,8 +98,12 @@ void Scheduler::run(Phase phase, const FrameTime& time) {
         }
     }
     --runDepth_;
+    const auto phaseEnd = std::chrono::steady_clock::now();
+    if (runDepth_ == 0) {
+        phaseSeconds_[static_cast<usize>(phase)] += std::chrono::duration<f64>(phaseEnd - phaseStart).count();
+    }
     if (trace_ != nullptr && !entries.empty()) {
-        trace_->record(phaseName(phase), "phase", phaseStart, std::chrono::steady_clock::now());
+        trace_->record(phaseName(phase), "phase", phaseStart, phaseEnd);
     }
     if (runDepth_ == 0) {
         settle();
