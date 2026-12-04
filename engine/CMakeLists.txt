@@ -13,4 +13,5 @@ add_subdirectory(render)    # renderer interfaces and render components
 add_subdirectory(ui)        # immediate-mode interface on the overlay
 add_subdirectory(physics)   # rigid bodies and collisions
 add_subdirectory(ai)        # navigation, pathfinding, behavior trees
+add_subdirectory(editor)    # in-game level editor: gizmos, details panel, undo
 add_subdirectory(app)       # application framework gluing everything together

@@ -60,6 +60,7 @@ add_executable(phi_tests
     scene/SceneTests.cpp
     scene/SplineTests.cpp
     scene/StreamingTests.cpp
+    editor/ComponentEditorsTests.cpp
     ui/ConsoleOverlayTests.cpp
     ui/UiTests.cpp
     robustness/MutationTests.cpp
@@ -80,6 +81,7 @@ target_link_libraries(phi_tests PRIVATE
     phi::app
     phi::physics
     phi::ai
+    phi::editor
     GTest::gtest
     GTest::gtest_main)
 phi_configure_target(phi_tests)

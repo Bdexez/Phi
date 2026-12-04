@@ -1,0 +1,12 @@
+phi_add_library(editor
+    SOURCES
+        src/ComponentEditors.cpp
+    PUBLIC_DEPS
+        phi::core
+        phi::ecs
+        phi::platform
+        phi::render
+        phi::scene
+        phi::ui
+        phi::physics
+        phi::particles)
