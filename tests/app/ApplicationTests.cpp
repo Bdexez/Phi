@@ -40,6 +40,8 @@ public:
     std::vector<std::pair<std::vector<platform::Key>, std::string>> script;
     std::vector<bool> jumpPressed;   // per frame
     std::vector<bool> leavePressed;  // per frame
+    std::vector<f64> timeScales;     // per frame
+    bool hadEditor = false;
     std::vector<std::pair<u64, f64>> timerFires;  // (frame, game time) when the probe's timers fired
     f32 gameSpeed = 0.0f;  // the probe's own CVar, as a game registers one
 
@@ -103,6 +105,8 @@ protected:
     void onUpdate(const FrameTime&) override {
         ++updates;
         lastTimeScale = engine().timeScale();
+        timeScales.push_back(lastTimeScale);
+        hadEditor = levelEditor() != nullptr;
         if (actions() != nullptr) {
             jumpPressed.push_back(actions()->pressed("jump"));
             leavePressed.push_back(actions()->pressed("leave"));
@@ -194,6 +198,36 @@ TEST(Application, InGameConsoleTakesTheKeyboardWhileOpen) {
     disabled.script = {{{Key::GraveAccent}, "`"}, {{Key::Space}, ""}};
     EXPECT_EQ(disabled.run({"--set", "console.enabled=false", "--frames", "2"}), 0);
     EXPECT_EQ(disabled.jumpPressed, (std::vector<bool>{false, true}));
+}
+
+TEST(Application, LevelEditorPausesTheGameAndTakesItsInput) {
+    using platform::Key;
+    ProbeApp app;
+    app.script = {
+        {{Key::F8}, ""},     // 0: opens the editor
+        {{Key::Space}, ""},  // 1: the editor's, not a jump
+        {{Key::F8}, ""},     // 2: back to the game
+        {{Key::Space}, ""},  // 3: a jump again
+    };
+    EXPECT_EQ(app.run({"--exec", "slomo 0.5", "--frames", "4"}), 0);
+    EXPECT_TRUE(app.hadEditor);
+    // Paused while editing, back to the game's own slow motion after.
+    EXPECT_EQ(app.timeScales, (std::vector<f64>{0.0, 0.0, 0.5, 0.5}));
+    EXPECT_EQ(app.jumpPressed, (std::vector<bool>{false, false, false, true}));
+
+    // From the console, and on another key.
+    ProbeApp commanded;
+    EXPECT_EQ(commanded.run({"--exec", "editor", "--frames", "2"}), 0);
+    EXPECT_DOUBLE_EQ(commanded.lastTimeScale, 0.0);
+    ProbeApp rebound;
+    rebound.script = {{{Key::F8}, ""}, {{Key::Insert}, ""}};
+    EXPECT_EQ(rebound.run({"--set", "editor.key=Insert", "--frames", "2"}), 0);
+    EXPECT_EQ(rebound.timeScales, (std::vector<f64>{1.0, 0.0}));
+
+    // editor.enabled = false: no editor, the key is the game's.
+    ProbeApp disabled;
+    EXPECT_EQ(disabled.run({"--set", "editor.enabled=false", "--frames", "1"}), 0);
+    EXPECT_FALSE(disabled.hadEditor);
 }
 
 namespace {

@@ -13,6 +13,10 @@
 #include <memory>
 #include <string>
 
+namespace phi::editor {
+class Editor;
+}
+
 namespace phi::app {
 
 /// Base class for games and tools. It is a thin composition layer on top of
@@ -85,6 +89,13 @@ protected:
     /// They advance before onUpdate, slow down with slow motion and hold
     /// still while paused.
     [[nodiscard]] TimerManager& timers();
+    /// The level editor over the running game: editor.key (F8 by default)
+    /// or the `editor` console command opens and closes it, pausing game
+    /// time while it is open and blocking actions(). Add the game's own
+    /// components to its Details panel with levelEditor()->components(),
+    /// and give it a save action with onSave. Null without a window module
+    /// (or with editor.enabled = false).
+    [[nodiscard]] phi::editor::Editor* levelEditor();
     /// Aborts with a clear message if no renderer module is loaded.
     [[nodiscard]] render::IRenderer& renderer();
     /// Null when no window module is loaded.

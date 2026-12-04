@@ -7,6 +7,7 @@
 #include <phi/particles/Particles.hpp>
 #include <phi/core/JobSystem.hpp>
 #include <phi/core/Log.hpp>
+#include <phi/editor/Editor.hpp>
 #include <phi/physics/Physics.hpp>
 #include <phi/render/CameraShake.hpp>
 #include <phi/scene/Serialization.hpp>
@@ -187,6 +188,20 @@ void registerEngineCommands(Console& console, Engine& engine) {
                             });
 }
 
+/// The camera the scene is drawn from: the first primary one, else the
+/// first one.
+ecs::Entity primaryCamera(const ecs::World& world) {
+    ecs::Entity found;
+    bool primary = false;
+    world.view<const render::Camera>().each([&](ecs::Entity entity, const render::Camera& camera) {
+        if (!found.valid() || (camera.primary && !primary)) {
+            found = entity;
+            primary = camera.primary;
+        }
+    });
+    return found;
+}
+
 std::string joinModules(const std::vector<std::string>& modules) {
     std::string result;
     for (const std::string& module : modules) {
@@ -209,6 +224,28 @@ struct Application::State {
     Subscription closeSubscription;
     std::unique_ptr<audio::AudioSystem> audio;  ///< When an audio module provides a mixer.
     std::unique_ptr<ui::ConsoleOverlay> consoleOverlay;  ///< When a window module provides input.
+    bool consoleHasKeyboard = false;                     ///< This frame.
+
+    std::unique_ptr<phi::editor::Editor> editor;  ///< When a window module provides input.
+    std::string editorKey;
+    f64 resumeScale = 1.0;  ///< The game's time scale before the editor paused it.
+    bool cursorCaptured = false;
+
+    /// Opens or closes the editor: game time stops while it is open.
+    void setEditing(bool editing) {
+        if (editor == nullptr || editing == editor->active()) {
+            return;
+        }
+        editor->setActive(editing);
+        if (editing) {
+            resumeScale = engine->timeScale();
+            engine->setTimeScale(0.0);
+            log::info("editor", "editing: the game is paused ({} or 'editor' to play)", editorKey);
+        } else {
+            engine->setTimeScale(resumeScale);
+            log::info("editor", "playing");
+        }
+    }
 };
 
 Application::Application() : state_(std::make_unique<State>()) {}
@@ -262,6 +299,10 @@ platform::InputState* Application::input() {
 
 platform::InputActions* Application::actions() {
     return engine().services().tryGet<platform::InputActions>();
+}
+
+phi::editor::Editor* Application::levelEditor() {
+    return state_->editor.get();
 }
 
 platform::IWindow* Application::window() {
@@ -427,8 +468,9 @@ int Application::run(int argc, char** argv) {
                 // closed it would also reach the game (often as "quit").
                 const bool wasOpen = overlay.open();
                 const bool open = overlay.update(*inputState);
+                state_->consoleHasKeyboard = wasOpen || open;
                 if (auto* bindings = running.services().tryGet<platform::InputActions>()) {
-                    bindings->setBlocked(wasOpen || open);
+                    bindings->setBlocked(state_->consoleHasKeyboard);
                 }
             },
             -100);
@@ -443,6 +485,60 @@ int Application::run(int argc, char** argv) {
                                              static_cast<f32>(extent.height));
             }
         });
+    }
+    // The level editor, after the console (which keeps the keyboard while
+    // open) and before the game: while editing, the game's actions are
+    // blocked and its time stands still.
+    if (auto* inputState = services.tryGet<platform::InputState>();
+        inputState != nullptr && config.getBool("editor.enabled", true)) {
+        state_->editorKey = config.getString("editor.key", "F8");
+        platform::Key key = platform::Key::F8;
+        if (const auto parsed = platform::parseKey(state_->editorKey)) {
+            key = *parsed;
+        } else {
+            log::warn("app", "editor.key: unknown key '{}'; using F8", state_->editorKey);
+            state_->editorKey = "F8";
+        }
+        state_->editor = std::make_unique<phi::editor::Editor>();
+        console->registerCommand("editor", "Open or close the level editor (the game pauses while it is open)",
+                                 [this](std::span<const std::string_view>) -> std::string {
+                                     state_->setEditing(!state_->editor->active());
+                                     return state_->editor->active() ? "editing" : "playing";
+                                 });
+        scheduler.add(
+            Phase::Update, "app.editor",
+            [this, inputState, key](const FrameTime& time) {
+                State& state = *state_;
+                ServiceRegistry& running = state.engine->services();
+                phi::editor::Editor& editing = *state.editor;
+                const bool wasActive = editing.active();
+                if (!state.consoleHasKeyboard && inputState->keyPressed(key)) {
+                    state.setEditing(!wasActive);
+                }
+                scene::Scene* active = state.scenes->active();
+                auto* debug = running.tryGet<render::DebugDraw>();
+                if (editing.active() && !state.consoleHasKeyboard && active != nullptr && debug != nullptr) {
+                    const auto* drawer = running.tryGet<render::IRenderer>();
+                    const phi::editor::Editor::View view{primaryCamera(active->world()),
+                                                         drawer != nullptr ? drawer->renderExtent() : Extent2D{1280, 720},
+                                                         drawer};
+                    editing.update(active->world(), *inputState, *debug, view, static_cast<f32>(time.unscaledDelta));
+                }
+                // The cursor stays put while the right mouse button flies the
+                // camera (and is let go when the console takes over).
+                const bool capture = editing.active() && editing.navigating() && !state.consoleHasKeyboard;
+                if (capture != state.cursorCaptured) {
+                    if (platform::IWindow* shown = window()) {
+                        shown->setCursorCaptured(capture);
+                    }
+                    state.cursorCaptured = capture;
+                }
+                // Still blocked the frame it closes, as the console does.
+                if (auto* bindings = running.tryGet<platform::InputActions>()) {
+                    bindings->setBlocked(state.consoleHasKeyboard || wasActive || editing.active());
+                }
+            },
+            -90);
     }
     // Timers that come due this frame fire before the game's update sees it.
     scheduler.add(
@@ -644,6 +740,7 @@ int Application::run(int argc, char** argv) {
     // the shared_ptr's control block) goes away when modules unload.
     state_->audio.reset();
     state_->consoleOverlay.reset();  // its log sink, and the console it uses
+    state_->editor.reset();          // its undo history holds components
     // The services made here must not outlive the modules' libraries: a
     // module that first used a component type created that type's pool in a
     // scene's world, and destroying the pool runs the module's code. Only the
