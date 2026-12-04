@@ -33,7 +33,7 @@ Each library is one CMake target (`phi::<name>`) with its public headers under `
 
 | Library | Contents | Depends on |
 | --- | --- | --- |
-| `core` | `Engine`, `ModuleManager`, `ServiceRegistry`, `EventBus`, `Scheduler`, `Config`, `JobSystem`, `VirtualFileSystem`, JSON parser, runtime `reflect` type registry, hierarchical `GameplayTag`s, `TimerManager`, `Console` (CVars & commands), handles, logging, math aliases | GLM |
+| `core` | `Engine`, `ModuleManager`, `ServiceRegistry`, `EventBus`, `Scheduler`, `Config`, `JobSystem`, `VirtualFileSystem`, JSON parser, runtime `reflect` type registry, hierarchical `GameplayTag`s, `TimerManager`, `Console` (validated CVars & commands), handles, logging, math aliases | GLM |
 | `ecs` | `World`, sparse-set component pools, views, per-world typed Subsystems (`emplaceSubsystem<T>`) | `core` |
 | `platform` | `IWindowSystem`, `IWindow`, input events, `InputState`, UE5-style `EnhancedInput` (prioritized contexts, modifiers, triggers) | `core` |
 | `rhi` | `IDevice`, `ICommandList`, graphics & compute pipelines, storage textures, indirect draw/dispatch, buffer readback | `core`, `platform` |
@@ -45,7 +45,7 @@ Each library is one CMake target (`phi::<name>`) with its public headers under `
 | `render` | `IRenderer`, `IRenderFeature`, `RenderGraph` (RDG with culling & aliasing), PBR `MaterialDesc`, `SkyLight`, `ExponentialHeightFog`, `PostProcessVolume` (SSAO, SSR, DoF, auto-exposure, grading), `Decal`, `InstancedMesh`, `GpuParticleEmitter`, `CameraShake`, `LodGroup`, `SkinnedMesh`, shared GLSL headers (`frame_uniforms`, `shadows`, `environment`, `atmosphere`) | `core`, `ecs`, `rhi`, `assets`, `scene` |
 | `physics` | Rigid bodies, sphere/box/`CapsuleCollider`, `CollisionFilter`, `DistanceConstraint`, triggers, 3D BVH broadphase & `SpatialIndex`, `raycast`, `sphereCast`, `overlapSphere`, `moveAndSlide` with stair step-up, `SpringArm` camera boom | `core`, `ecs`, `scene` |
 | `ai` | `NavGrid` (8-way A* pathfinding, terrain costs, LOS smoothing), `NavAgent`, `Blackboard`, reactive `BehaviorTree`, `PerceptionComponent` (Sight/Hearing), Environment Query System (`EqsQuery`) | `core`, `ecs`, `scene` |
-| `ui` | `Context` (immediate-mode panels, labels, buttons, checkboxes, sliders) and reflection-driven `inspect` Property Inspector | `core`, `platform`, `render` |
+| `ui` | `Context` (immediate-mode panels, labels, buttons, checkboxes, sliders), reflection-driven `inspect` Property Inspector, and the in-game `ConsoleOverlay` | `core`, `platform`, `render` |
 | `app` | `Application`: configuration, services, module loading, main loop | all of the above |
 
 ## The kernel
@@ -213,7 +213,8 @@ modules = window_glfw, rhi_vulkan, renderer_forward, audio_null
 
 - Link against engine libraries only, never against another module.
 - Talk to the rest of the engine through `Engine`: services, events, tasks, configuration.
-- Release in `onShutdown` everything registered in `onInit` (services, tasks, subscriptions). `ScopedTask` and `Subscription` make this automatic.
+- Release in `onShutdown` everything registered in `onInit` (services, tasks, subscriptions, console entries). `ScopedTask` and `Subscription` make this automatic.
+- A module's code is unmapped when it unloads, after every module's `onShutdown` and once the service registry is cleared. Anything still holding module code at that point crashes on destruction: a component pool a module created first in a scene's world (its destructor is the module's), a console callback, a timer callback. `Application` therefore keeps no reference of its own to the services it provides past `onShutdown`.
 - Read settings from your own configuration section and document them at the top of the module's source file.
 - Recoverable failures return `Result` with a message; `PHI_ASSERT` is for programming errors.
 
@@ -264,10 +265,13 @@ Window modules publish keyboard, mouse, and gamepad events; `platform::InputStat
 - `render::rayThroughPixel` and `render::intersect`, with `IRenderer::meshBounds`, for picking.
 - `Scheduler::taskStats()`: CPU time of every task; the `benchmark` sample prints it for a reproducible scene.
 - `ui::Context`: an immediate-mode interface drawn on the overlay, for tools and tweaking: describe panels with labels, buttons, checkboxes and sliders every frame from a `ui::Input` (`fromInputState` reads the mouse), and each widget reports whether it changed; `wantsPointer` tells the game to leave clicks over it alone.
+- `render::CameraShake`: `Application` advances shakes in `PostUpdate` in game time, and the forward renderer draws the primary camera from `applyCameraShake(worldMatrix, shake)`, so the view shakes while the entity's pose, which gameplay and physics read, does not. `addCameraShakeAtLocation` adds trauma around an impact; the sandbox does it for hard collisions.
 - `TraceRecorder` (`Engine::setTrace`, or `--trace <file>` / `app.trace`): every frame, phase and task as a timed span, written in the Chrome trace event format for ui.perfetto.dev or chrome://tracing. Spans nest by time (frame, phase, task), so a slow frame among many shows which task made it slow. Recording is bounded (two million spans by default). The job system's work is on it too, each job and each chunk of a `parallelFor` on the row of the thread that ran it ("main", "worker N"), which shows whether work is really spread: in the sandbox, every chunk stays on main, its scene being too small to share.
 - `IRenderer::reloadShaders()`: rebuilds pipelines from the shader files on disk.
 - `FileWatcher`: reports files modified, created or removed under watched files or directories, by polling their modification times, for hot reloading; the sandbox reloads its lamp model when the file changes and its shaders when they are rebuilt.
 - `log.file`: a copy of the log on disk.
+- `Console` (service, `Application::console()`): typed CVars and commands. `Application` provides it before modules initialize so they register theirs in `onInit` (and `remove` them in `onShutdown`: the callbacks are module code); `addValidator` refuses values a CVar cannot take. The forward renderer registers `r.*` CVars seeded from `renderer.*` and applies them from the next frame, as the defaults `PostProcessVolume`s blend over. `--exec` / `console.exec` runs lines at startup; with a window, `ui::ConsoleOverlay` (the key left of 1) types them in game, showing the log, and `InputActions::setBlocked` keeps the game's actions idle meanwhile, including the frame it closes on.
+- `TimerManager` (service, `Application::timers()`): one-shot and looping timers ticked in game time just before `onUpdate`; deadlines within a nanosecond count as reached, so summed frame deltas do not make a timer slip a frame.
 
 ## Assets
 
@@ -284,7 +288,7 @@ Built-in loaders: `.obj` (`MeshData`), `.png` and `.tga` (`ImageData`, RGBA8), `
 
 `decodeGltf` reads glTF 2.0 scenes, `.gltf` (with buffers and images inline or read through a `UriReader`) or `.glb`, into a renderer-agnostic `ModelData`: a node tree (translation, rotation, scale, or a matrix), meshes of triangle primitives (positions, normals computed when absent, UVs, tangents, any component type, interleaved or not), metallic-roughness materials, PNG images, and animations (translation, rotation and scale channels, linear, step or cubic-spline, sampled with `sampleChannel`). Every offset and count is checked against the data it points into, nodes must form trees, and features it does not read (JPEG images, sparse accessors, other primitive modes) are skipped with a warning or refused with an error. `loadGltf(vfs, "app:/models/ship.gltf")` reads a file and the ones it refers to next to it, through the virtual file system, so a model cannot reach outside its mount point.
 
-In `render`, `uploadModel` turns a `ModelData` into GPU meshes, textures and materials once (`ModelResources`, freed with `releaseModel`), and `instantiateModel(scene, model, resources)` creates as many copies as wanted: an entity per node with `Name`, `Transform` and `Parent` under one root, a `MeshRenderer` per primitive. The forward renderer lights with Blinn-Phong, so `approximateMaterial` maps glTF's metallic-roughness to it: shininess from roughness, specular strength from metalness and smoothness, metals darkening their diffuse color.
+In `render`, `uploadModel` turns a `ModelData` into GPU meshes, textures and materials once (`ModelResources`, freed with `releaseModel`), and `instantiateModel(scene, model, resources)` creates as many copies as wanted: an entity per node with `Name`, `Transform` and `Parent` under one root, a `MeshRenderer` per primitive. glTF's metallic-roughness materials map onto the forward renderer's Cook-Torrance GGX `MaterialDesc`.
 
 `loadAsync` reads and decodes on the `JobSystem` service. It is thread-safe: a request for an asset already being loaded joins that load, a failed load is retried on the next request, and the manager waits for loads still in flight when it is destroyed. Built-in loaders handle OBJ, PNG, TGA, and SPIR-V.
 

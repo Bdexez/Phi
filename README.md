@@ -8,10 +8,10 @@ The project separates engine interfaces from their implementations: windowing, g
 
 ## Features
 
-- **Modular core:** plugin loading, module dependency resolution, a service registry, an event bus, INI configuration, a JSON reader/writer, a C++23 runtime reflection registry (`phi::reflect`), hierarchical `GameplayTag`s, a re-entrant handle-based `TimerManager`, and a runtime `Console` (typed CVars, commands, change listeners, autocomplete).
+- **Modular core:** plugin loading, module dependency resolution, a service registry, an event bus, INI configuration, a JSON reader/writer, a C++23 runtime reflection registry (`phi::reflect`), hierarchical `GameplayTag`s, a re-entrant handle-based `TimerManager` ticked in game time by every application, and a runtime `Console` (typed, validated CVars, commands, change listeners, autocomplete) with an in-game overlay and live `r.*` rendering CVars.
 - **Simulation loop:** ordered execution phases, fixed timestep updates, and a multithreaded job system.
 - **ECS and scenes:** entities with generational handles, typed views, per-world Subsystems (`emplaceSubsystem<T>`), hierarchical transforms, SAH `DynamicBvh`, `Prefab` assets with field overrides, spatial additive `LevelStreamingVolume` / `LevelStreamer`, Centripetal Catmull-Rom 3D `Spline`s with arc-length LUT & `SplineFollower`, versioned `SaveGameManager` (atomic writes + FNV-1a checksums), and a UE5-style Gameplay Ability System (`AttributeSet`, `GameplayEffect`, `GameplayAbility`, `AbilitySystemComponent`).
-- **3D rendering (UE5-inspired Forward+ PBR):** Cook-Torrance GGX PBR materials (metallic/roughness, normal, occlusion, emissive, alpha-mask cutout + alpha-tested shadows, double-sided), `SkyLight` IBL + `ExponentialHeightFog`, physical Rayleigh/Mie `atmosphere.glsl`, Forward+ 3D froxel clustered light culling compute grid (up to 1024 dynamic point lights + 8 spot lights with 4 shadowed + 4-cascade CSM sun shadows), GPU skeletal skinning (`SkinnedMesh`) with animated shadows, GPU-instanced `InstancedMesh` foliage/prop batching, depth-projected `Decal` volumes, GPU compute particles (`GpuParticleEmitter`, Niagara foundation), screen-size mesh `LodGroup`s, `RenderGraph` (RDG with dead-pass culling & resource aliasing), trauma-based `CameraShake`, and HDR post-processing (`PostProcessVolume` spatial blending, half-res SSAO + bilateral blur, half-res Screen-Space Reflections `ssr.frag`, Cinematic Depth of Field `dof.frag`, compute luminance histogram auto-exposure, bloom, ACES/AgX/Reinhard tone mapping, color grading, vignette, chromatic aberration, and FXAA).
+- **3D rendering (UE5-inspired Forward+ PBR):** Cook-Torrance GGX PBR materials (metallic/roughness, normal, occlusion, emissive, alpha-mask cutout + alpha-tested shadows, double-sided), `SkyLight` IBL + `ExponentialHeightFog`, physical Rayleigh/Mie `atmosphere.glsl`, Forward+ 3D froxel clustered light culling compute grid (up to 1024 dynamic point lights + 8 spot lights with 4 shadowed + 4-cascade CSM sun shadows), GPU skeletal skinning (`SkinnedMesh`) with animated shadows, GPU-instanced `InstancedMesh` foliage/prop batching, depth-projected `Decal` volumes, GPU compute particles (`GpuParticleEmitter`, Niagara foundation), screen-size mesh `LodGroup`s, `RenderGraph` (RDG with dead-pass culling & resource aliasing), trauma-based `CameraShake` (applied to the rendered view, never to the camera entity), and HDR post-processing (`PostProcessVolume` spatial blending, half-res SSAO + bilateral blur, half-res Screen-Space Reflections `ssr.frag`, Cinematic Depth of Field `dof.frag`, compute luminance histogram auto-exposure, bloom, ACES/AgX/Reinhard tone mapping, color grading, vignette, chromatic aberration, and FXAA).
 - **Vulkan 1.3 backend:** dynamic rendering, synchronization2, compute pipelines, storage textures, indirect draw/dispatch, buffer readback, Vulkan Memory Allocator, mipmap generation, anisotropic filtering, and PNG screenshots.
 - **Physics:** rigid bodies with gravity, sphere, oriented box, and `CapsuleCollider`s, `CollisionFilter` channels, `DistanceConstraint`s (rods/ropes/springs), tumbling dynamic boxes, triggers, 3D BVH broadphase & `SpatialIndex`, `raycast`, `sphereCast` sweeps, `overlapSphere`, a collide-and-slide character controller with stair step-up, and a `SpringArm` third-person camera boom with collision probe and lag interpolation.
 - **Audio:** a software mixer with any number of voices, resampling, pitch, looping, 3D panning/attenuation, weighted non-repeating `SoundCue`s, and spatial `AudioVolume` dampening zones.
@@ -126,6 +126,7 @@ The demo features a textured ground plane, a sphere, animated cubes, and two moo
 | `C` | Throw a tumbling crate (a dynamic box). |
 | `G` | Walk instead of flying: the camera gets a body that falls, walks on what it stands on (collide and slide), rides the moving platform, and jumps with `Space`; `G` again to fly. |
 | `F12` | Toggle the stats panel: frame rate, GPU time, entity and voice counts. |
+| `` ` `` / `²` (the key left of `1`) | Open the console: type a CVar or a command (`r.ssao 1`, `r.tonemap agx`, `slomo 0.25`, `camera.shake 0.8`, `help r.`), `Tab` to complete, `Up`/`Down` for history, `Escape` to close. The game ignores the keyboard while it is open. |
 | `F11` | Toggle fullscreen (or start with `window.fullscreen = true`). |
 | `Escape` | Quit. |
 
@@ -215,11 +216,26 @@ The scene is rendered in HDR and tone mapped for display: `renderer.exposure` sc
 | `--headless` | Use the virtual window module. |
 | `--frames <n>` | Stop after the given number of frames. |
 | `--screenshot <file>` | Save a PNG screenshot; limits the run to three frames if no frame limit is set. |
+| `--exec "<line>; <line>"` | Run console lines once the application has started (repeatable; also `console.exec` in the INI file), e.g. `--exec "r.ssao 1; slomo 0.5"`. |
 | `--trace <file>` | Record every frame, phase and task, and the job system's work on each worker thread, as a timeline in Chrome trace JSON: open it in [ui.perfetto.dev](https://ui.perfetto.dev) to find what made a frame slow. |
 | `--log-level <level>` | Choose from `trace`, `debug`, `info`, `warn`, `error`, and `off`. |
 | `--log-file <file>` | Also write the log to a file (`log.file`), flushed line by line. |
 | `--strict` | Return exit code `3` if the graphics backend reports validation errors. |
 | `--help` | Show usage information. |
+
+### Console and CVars
+
+Every application has a console (`Application::console()`, also the `phi::Console` service). It holds typed console variables and commands, as in UE5:
+
+- the engine's commands: `quit`, `slomo <scale>`, `pause`, `log.level <level>`, `camera.shake <trauma>`, and `help [prefix]` / `reset <cvar>`;
+- the renderer's `r.*` CVars, each starting from its `renderer.*` key and applied from the next frame: `r.exposure`, `r.tonemap` (`aces`, `agx`, `reinhard`, `none`), `r.bloom` / `r.bloom.intensity`, `r.ssao` / `r.ssao.intensity` / `r.ssao.radius`, `r.ssr` / `r.ssr.intensity` / `r.ssr.max_distance`, `r.dof` / `r.dof.focus_distance` / `r.dof.focus_range` / `r.dof.max_blur`, `r.auto_exposure`, `r.vignette`, `r.saturation`, `r.contrast`, `r.chromatic_aberration`, `r.fxaa`, `r.shadows`, `r.shadow_distance`. Values outside what the renderer accepts are refused with the accepted range;
+- the game's own, registered in `onStart` with `console().registerFloat("game.speed", 1.0f, "...")` and `onChanged`.
+
+With a window, the key left of `1` (`console.key`, default `GraveAccent`; `console.enabled=false` turns it off) opens the console in game; it shows the log, suggests matching names with their values, and blocks the game's input actions while open. Without one, `--exec` runs the same lines:
+
+```sh
+./build/bin/sandbox --headless --exec "r.ssao 1; r.vignette 0.3" --screenshot /tmp/phi-ssao.png
+```
 
 Request Vulkan diagnostics during a headless run:
 
