@@ -1,6 +1,7 @@
 #include <phi/render/Serialization.hpp>
 
 #include <phi/render/Components.hpp>
+#include <phi/render/ModelLibrary.hpp>
 
 namespace phi::render {
 
@@ -22,6 +23,9 @@ Result<> parseAll(Parsers&&... parsers) {
 }  // namespace
 
 void addComponentSerializers(scene::ComponentSerializers& serializers) {
+    serializers.add<ModelInstance>(
+        "Model", [](const ModelInstance& model, Fields& out, const EntityRefs&) { out["path"] = model.path; },
+        [](ModelInstance& model, const Fields& in, const EntityRefs&) { return parseField(in, "path", model.path); });
     serializers.add<Camera>(
         "Camera",
         [](const Camera& camera, Fields& out, const EntityRefs&) {

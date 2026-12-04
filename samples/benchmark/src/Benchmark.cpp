@@ -11,19 +11,15 @@
 //   bench.warmup     frames run before measuring (default 30)
 //   bench.frames     frames measured after the warm-up (default 200)
 //   bench.model      a .gltf / .glb file imported on the first measured
-//                    frame: reports the longest frame, the time the
-//                    application stops responding, and the frames until
-//                    the model is drawn
+//                    frame, as a level places one: reports the longest
+//                    frame (how long the application stops responding)
+//                    and the time until the model is drawn
 //
 // Rendering features are those of the renderer configuration, so e.g.
 // --set renderer.shadows=false measures without shadows.
 
 #include <phi/app/Application.hpp>
-#include <phi/assets/Gltf.hpp>
-#include <phi/core/FileSystem.hpp>
-#include <phi/core/JobSystem.hpp>
 #include <phi/core/Log.hpp>
-#include <phi/render/Model.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -90,33 +86,36 @@ protected:
             engine().scheduler().resetStats();  // measure from here
             importModel();
         }
+        watchImport();
         if (time.frame + 1 == warmup_ + measured_) {
             engine().requestExit();  // after this frame
         }
     }
 
-    /// Imports bench.model as an application does: decode, upload, place.
+    /// Places bench.model in the scene as a level does: imported in the
+    /// background by the application's model library.
     void importModel() {
         const std::string path = engine().config().getString("bench.model");
-        if (path.empty() || !engine().services().has<render::IRenderer>()) {
+        if (path.empty() || models() == nullptr) {
             return;
         }
-        const std::filesystem::path file = std::filesystem::absolute(path);
-        auto& vfs = engine().services().get<VirtualFileSystem>();
-        vfs.mount("bench", file.parent_path());
-        const auto start = std::chrono::steady_clock::now();
-        auto model = assets::loadGltf(vfs, "bench:/" + file.filename().string(), &engine().services().get<JobSystem>());
-        const auto decoded = std::chrono::steady_clock::now();
-        if (!model) {
-            log::error("bench", "{}", model.error().message);
-            return;
-        }
-        const render::ModelResources resources = render::uploadModel(renderer(), *model);
-        render::instantiateModel(scene(), *model, resources, "model");
-        const auto placed = std::chrono::steady_clock::now();
-        decodeMs_ = std::chrono::duration<f64, std::milli>(decoded - start).count();
-        uploadMs_ = std::chrono::duration<f64, std::milli>(placed - decoded).count();
+        const ecs::Entity entity = scene().createEntity("Imported model");
+        scene().world().emplace<render::ModelInstance>(entity, std::filesystem::absolute(path).string());
+        world_ = &scene().world();
+        model_ = entity;
+        importStart_ = std::chrono::steady_clock::now();
         imported_ = true;
+    }
+
+    /// When the model's nodes appeared: the time until it is drawn.
+    void watchImport() {
+        if (!imported_ || visibleMs_ >= 0.0) {
+            return;
+        }
+        if (const auto* parts = world_->tryGet<render::ModelInstanceParts>(model_); parts != nullptr) {
+            visibleMs_ = std::chrono::duration<f64, std::milli>(std::chrono::steady_clock::now() - importStart_).count();
+            visibleFrames_ = frameMs_.size();
+        }
     }
 
     void onStop() override {
@@ -128,8 +127,8 @@ protected:
             std::vector<f64> sorted = frameMs_;
             std::ranges::sort(sorted);
             const f64 median = sorted.empty() ? 0.0 : sorted[sorted.size() / 2];
-            log::info("bench", "import: longest frame {:.1f} ms (median {:.2f} ms); decode {:.1f} ms, upload {:.1f} ms "
-                               "on the main thread", longest, median, decodeMs_, uploadMs_);
+            log::info("bench", "import: longest frame {:.1f} ms (median {:.2f} ms); drawn after {:.1f} ms ({} frames)",
+                      longest, median, visibleMs_, visibleFrames_);
         }
         f64 total = 0.0;
         for (const TaskStats& task : engine().scheduler().taskStats()) {
@@ -151,8 +150,11 @@ private:
     std::chrono::steady_clock::time_point lastFrame_;
     std::vector<f64> frameMs_;
     bool imported_ = false;
-    f64 decodeMs_ = 0.0;
-    f64 uploadMs_ = 0.0;
+    ecs::World* world_ = nullptr;
+    ecs::Entity model_;
+    std::chrono::steady_clock::time_point importStart_;
+    f64 visibleMs_ = -1.0;
+    usize visibleFrames_ = 0;
 };
 
 }  // namespace

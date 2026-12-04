@@ -10,6 +10,7 @@
 #include <phi/editor/Editor.hpp>
 #include <phi/physics/Physics.hpp>
 #include <phi/render/CameraShake.hpp>
+#include <phi/render/ModelLibrary.hpp>
 #include <phi/scene/Serialization.hpp>
 #include <phi/platform/Events.hpp>
 #include <phi/ui/ConsoleOverlay.hpp>
@@ -19,6 +20,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <format>
 #include <optional>
 #include <string_view>
@@ -228,6 +230,7 @@ struct Application::State {
     bool consoleHasKeyboard = false;                     ///< This frame.
     ui::StatsOverlay stats;                              ///< `stat unit`, `stat gpu`, `stat tasks`.
 
+    render::ModelLibrary* models = nullptr;  ///< When a renderer module is loaded.
     std::unique_ptr<phi::editor::Editor> editor;  ///< When a window module provides input.
     std::string editorKey;
     f64 resumeScale = 1.0;  ///< The game's time scale before the editor paused it.
@@ -253,6 +256,10 @@ struct Application::State {
 Application::Application() : state_(std::make_unique<State>()) {}
 
 Application::~Application() = default;
+
+render::ModelLibrary* Application::models() {
+    return state_->models;
+}
 
 Engine& Application::engine() {
     PHI_ASSERT(state_->engine != nullptr, "the engine only exists while run() is executing");
@@ -436,6 +443,14 @@ int Application::run(int argc, char** argv) {
     if (const auto initialized = engine.initialize(); !initialized) {
         log::error("app", "{}", initialized.error().message);
         return kExitStartupFailure;
+    }
+
+    // --- Models placed in levels ----------------------------------------------------------
+    if (auto* drawer = services.tryGet<render::IRenderer>()) {
+        auto models = std::make_shared<render::ModelLibrary>(*drawer, jobs.get());
+        models->setBaseDirectory(std::filesystem::current_path());
+        state_->models = models.get();
+        services.provide<render::ModelLibrary>(models);
     }
 
     // --- Input actions -----------------------------------------------------------------
@@ -636,6 +651,18 @@ int Application::run(int argc, char** argv) {
             }
         },
         100);
+    // Models imported in the background are uploaded and given to the
+    // entities placing them, before animations and transforms see them.
+    scheduler.add(
+        Phase::PostUpdate, "models.update",
+        [this](const FrameTime&) {
+            scene::Scene* active = state_->scenes->active();
+            if (state_->models != nullptr && active != nullptr) {
+                state_->models->update();
+                render::updateModelInstances(*active, *state_->models);
+            }
+        },
+        800);
     // Animations pose their nodes before world transforms are derived.
     scheduler.add(
         Phase::PostUpdate, "animation.update",
@@ -799,6 +826,10 @@ int Application::run(int argc, char** argv) {
     state_->audio.reset();
     state_->consoleOverlay.reset();  // its log sink, and the console it uses
     state_->editor.reset();          // its undo history holds components
+    // Waits for imports under way and releases the models' GPU side while
+    // the renderer is still there.
+    services.remove<render::ModelLibrary>();
+    state_->models = nullptr;
     // The services made here must not outlive the modules' libraries: a
     // module that first used a component type created that type's pool in a
     // scene's world, and destroying the pool runs the module's code. Only the

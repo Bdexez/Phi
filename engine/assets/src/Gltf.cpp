@@ -10,6 +10,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <fstream>
+#include <iterator>
 #include <optional>
 
 namespace phi::assets {
@@ -792,6 +794,53 @@ Vec4 sampleChannel(const AnimationChannel& channel, f32 time) {
     return key(previous) + (key(next) - key(previous)) * t;
 }
 
+namespace {
+
+/// A glTF URI's percent-encoding decoded ("my%20ship.bin").
+std::string decodeUri(std::string_view uri) {
+    std::string path;
+    for (usize i = 0; i < uri.size(); ++i) {
+        if (uri[i] == '%' && i + 2 < uri.size()) {
+            const std::string hex(uri.substr(i + 1, 2));
+            char* end = nullptr;
+            const long value = std::strtol(hex.c_str(), &end, 16);
+            if (end == hex.c_str() + 2) {
+                path += static_cast<char>(value);
+                i += 2;
+                continue;
+            }
+        }
+        path += uri[i];
+    }
+    return path;
+}
+
+Result<std::vector<u8>> readFile(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        return fail("cannot open '{}'", path.string());
+    }
+    std::vector<u8> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    return bytes;
+}
+
+}  // namespace
+
+Result<ModelData> loadGltfFile(const std::filesystem::path& file, JobSystem* jobs) {
+    const auto bytes = readFile(file);
+    if (!bytes) {
+        return std::unexpected(bytes.error());
+    }
+    const std::filesystem::path directory = file.parent_path();
+    return decodeGltf(*bytes, [&](std::string_view uri) -> Result<std::vector<u8>> {
+        const std::filesystem::path relative = std::filesystem::path(decodeUri(uri)).lexically_normal();
+        if (relative.empty() || relative.is_absolute() || relative.has_root_name() || *relative.begin() == "..") {
+            return fail("gltf: '{}' is outside the model's folder", uri);
+        }
+        return readFile(directory / relative);
+    }, jobs);
+}
+
 Result<ModelData> loadGltf(const VirtualFileSystem& vfs, std::string_view virtualPath, JobSystem* jobs) {
     const auto bytes = vfs.readBinary(virtualPath);
     if (!bytes) {
@@ -801,21 +850,7 @@ Result<ModelData> loadGltf(const VirtualFileSystem& vfs, std::string_view virtua
     const std::string directory(slash == std::string_view::npos ? std::string_view{} : virtualPath.substr(0, slash + 1));
     return decodeGltf(*bytes, [&](std::string_view uri) -> Result<std::vector<u8>> {
         // URIs are percent-encoded ("my%20ship.bin").
-        std::string path = directory;
-        for (usize i = 0; i < uri.size(); ++i) {
-            if (uri[i] == '%' && i + 2 < uri.size()) {
-                const std::string hex(uri.substr(i + 1, 2));
-                char* end = nullptr;
-                const long value = std::strtol(hex.c_str(), &end, 16);
-                if (end == hex.c_str() + 2) {
-                    path += static_cast<char>(value);
-                    i += 2;
-                    continue;
-                }
-            }
-            path += uri[i];
-        }
-        return vfs.readBinary(path);
+        return vfs.readBinary(directory + decodeUri(uri));
     }, jobs);
 }
 

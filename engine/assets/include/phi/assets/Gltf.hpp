@@ -6,6 +6,7 @@
 #include <phi/core/Math.hpp>
 #include <phi/core/Result.hpp>
 
+#include <filesystem>
 #include <functional>
 #include <span>
 #include <string>
@@ -134,5 +135,10 @@ using UriReader = std::function<Result<std::vector<u8>>(std::string_view uri)>;
 /// outside its mount point.
 [[nodiscard]] Result<ModelData> loadGltf(const VirtualFileSystem& vfs, std::string_view virtualPath,
                                          JobSystem* jobs = nullptr);
+
+/// Reads and decodes a .gltf or .glb file on disk, as a user imports one;
+/// the files it refers to are read next to it, never above it (a URI with
+/// ".." or an absolute path is refused).
+[[nodiscard]] Result<ModelData> loadGltfFile(const std::filesystem::path& file, JobSystem* jobs = nullptr);
 
 }  // namespace phi::assets

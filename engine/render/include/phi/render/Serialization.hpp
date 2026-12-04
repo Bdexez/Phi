@@ -5,7 +5,8 @@
 namespace phi::render {
 
 /// Registers Camera, DirectionalLight, PointLight, SpotLight, SkyLight and
-/// ExponentialHeightFog with scene files.
+/// ExponentialHeightFog with scene files, and ModelInstance (as "Model",
+/// by path).
 /// MeshRenderer is left out: its handles only mean something to the
 /// renderer that created them; addMeshRendererSerializer (ResourceNames.hpp)
 /// saves it by name.

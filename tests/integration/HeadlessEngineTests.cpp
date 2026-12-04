@@ -16,6 +16,8 @@
 #include <phi/platform/Window.hpp>
 #include <phi/render/DebugDraw.hpp>
 #include <phi/render/Model.hpp>
+#include <phi/render/ModelLibrary.hpp>
+#include <phi/core/JobSystem.hpp>
 #include <phi/particles/Particles.hpp>
 #include <phi/render/Renderer.hpp>
 #include <phi/render/ResourceNames.hpp>
@@ -33,6 +35,7 @@
 #include <thread>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <utility>
@@ -652,6 +655,139 @@ TEST(HeadlessEngine, ModelsBecomeEntityTreesSharingGpuResources) {
     EXPECT_EQ(names.material("robot/0"), resources.materials[0]);  // unnamed: its index
     EXPECT_EQ(names.material("robot/default"), resources.defaultMaterial);
     render::releaseModel(test.renderer(), resources);
+}
+
+namespace {
+
+/// Writes a one-triangle glTF named "Tri" with its buffer in "<bin>".
+void writeTriangleModel(const std::filesystem::path& gltf, std::string_view bin) {
+    const f32 positions[] = {0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
+    std::ofstream(gltf.parent_path() / "tri.bin", std::ios::binary)
+        .write(reinterpret_cast<const char*>(positions), sizeof(positions));
+    std::ofstream(gltf) << std::format(R"({{"asset": {{"version": "2.0"}}, "scene": 0, "scenes": [{{"nodes": [0]}}],
+        "nodes": [{{"name": "Tri", "mesh": 0}}], "meshes": [{{"primitives": [{{"attributes": {{"POSITION": 0}}}}]}}],
+        "buffers": [{{"uri": "{}", "byteLength": 36}}], "bufferViews": [{{"buffer": 0, "byteLength": 36}}],
+        "accessors": [{{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                        "min": [0, 0, 0], "max": [1, 1, 0]}}]}})", bin);
+}
+
+}  // namespace
+
+TEST(HeadlessEngine, ModelInstancesImportInTheBackgroundAndComeBackWithTheirScene) {
+    TestEngine test(kNullStack);
+    ASSERT_TRUE(test.ready()) << test.loadError << test.initError;
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() / "phi_model_library_test";
+    std::filesystem::create_directories(folder);
+    writeTriangleModel(folder / "tri.gltf", "tri.bin");
+    writeTriangleModel(folder / "sneaky.gltf", "../tri.bin");
+
+    JobSystem jobs(2);
+    {
+        render::ModelLibrary library(test.renderer(), &jobs);
+        library.setBaseDirectory(folder);
+        ecs::World& world = test.world();
+        const ecs::Entity first = test.scene().createEntity("Crate A");
+        const ecs::Entity second = test.scene().createEntity("Crate B");
+        world.emplace<render::ModelInstance>(first, "tri.gltf");
+        world.emplace<render::ModelInstance>(second, "tri.gltf");
+
+        // Requested on the first update, made once decoded, never blocking.
+        render::updateModelInstances(test.scene(), library);
+        for (int frame = 0; frame < 2000 && !world.has<render::ModelInstanceParts>(first); ++frame) {
+            library.update();
+            render::updateModelInstances(test.scene(), library);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        ASSERT_TRUE(world.has<render::ModelInstanceParts>(first));
+        ASSERT_EQ(world.get<render::ModelInstanceParts>(first).entities.size(), 1u);
+        ASSERT_EQ(world.get<render::ModelInstanceParts>(second).entities.size(), 1u);
+        const ecs::Entity part = world.get<render::ModelInstanceParts>(first).entities[0];
+        EXPECT_EQ(world.get<scene::Name>(part).value, "Tri");
+        EXPECT_TRUE(world.has<scene::Transient>(part));
+        EXPECT_EQ(world.get<scene::Parent>(part).entity, first);
+        // One upload for both instances.
+        EXPECT_EQ(world.get<render::MeshRenderer>(part).mesh,
+                  world.get<render::MeshRenderer>(world.get<render::ModelInstanceParts>(second).entities[0]).mesh);
+
+        // Scene files keep the path, not the parts.
+        scene::ComponentSerializers serializers = scene::ComponentSerializers::withSceneComponents();
+        render::addComponentSerializers(serializers);
+        const std::string text = serializers.save(world);
+        EXPECT_NE(text.find("Model.path = tri.gltf"), std::string::npos) << text;
+        EXPECT_EQ(text.find("Tri"), std::string::npos) << text;
+
+        // Loaded again, the instance gets its parts on the next update.
+        scene::Scene reloaded("reloaded");
+        const auto loaded = serializers.load(reloaded.world(), text);
+        ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
+        render::updateModelInstances(reloaded, library);
+        usize withParts = 0;
+        reloaded.world().view<render::ModelInstanceParts>().each(
+            [&](ecs::Entity, const render::ModelInstanceParts& parts) { withParts += parts.entities.size(); });
+        EXPECT_EQ(withParts, 2u);
+
+        // Another file replaces the parts; one that cannot load leaves none.
+        world.get<render::ModelInstance>(first).path = "missing.gltf";
+        library.request("missing.gltf");
+        library.finishAll();
+        render::updateModelInstances(test.scene(), library);
+        EXPECT_FALSE(world.alive(part));
+        EXPECT_TRUE(world.get<render::ModelInstanceParts>(first).entities.empty());
+        EXPECT_EQ(library.find("missing.gltf")->state, render::ModelLibrary::State::Failed);
+
+        // A model may only read files in its folder and below.
+        library.request("sneaky.gltf");
+        library.finishAll();
+        const render::ModelLibrary::Entry* sneaky = library.find("sneaky.gltf");
+        ASSERT_NE(sneaky, nullptr);
+        EXPECT_EQ(sneaky->state, render::ModelLibrary::State::Failed);
+        EXPECT_NE(sneaky->error.find("outside"), std::string::npos) << sneaky->error;
+        EXPECT_FALSE(library.loading());
+    }
+    std::filesystem::remove_all(folder);
+}
+
+TEST(HeadlessEngine, ModelLibraryUploadsOneTexturePerFrame) {
+    TestEngine test(kNullStack);
+    ASSERT_TRUE(test.ready()) << test.loadError << test.initError;
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() / "phi_model_upload_test";
+    std::filesystem::create_directories(folder);
+    writeTriangleModel(folder / "tri.gltf", "tri.bin");
+    // The same triangle, with a base color and an emissive image, and the
+    // base color image used again as a normal map (linear: another texture).
+    std::string gltf;
+    {
+        std::ifstream in(folder / "tri.gltf");
+        gltf.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    const assets::ImageData pixel = assets::makeSolidImage(1, 1, {200, 100, 50, 255});
+    for (const char* name : {"a.png", "b.png"}) {
+        const std::vector<u8> png = assets::encodePng(pixel);
+        std::ofstream(folder / name, std::ios::binary).write(reinterpret_cast<const char*>(png.data()),
+                                                             static_cast<std::streamsize>(png.size()));
+    }
+    gltf.replace(gltf.rfind('}'), 1, R"(, "images": [{"uri": "a.png"}, {"uri": "b.png"}],
+        "textures": [{"source": 0}, {"source": 1}],
+        "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}},
+                       "normalTexture": {"index": 0}, "emissiveTexture": {"index": 1}}]})");
+    gltf.replace(gltf.find(R"("attributes")"), 0, R"("material": 0, )");
+    std::ofstream(folder / "textured.gltf") << gltf;
+
+    // Without a JobSystem, request() decodes at once; the upload still
+    // takes one texture per update, then the materials and meshes.
+    render::ModelLibrary library(test.renderer(), nullptr);
+    library.setBaseDirectory(folder);
+    library.request("textured.gltf");
+    EXPECT_TRUE(library.update().empty());
+    EXPECT_TRUE(library.update().empty());
+    EXPECT_TRUE(library.loading());
+    EXPECT_EQ(library.update(), std::vector<std::string>{"textured.gltf"});
+    EXPECT_FALSE(library.loading());
+    const render::ModelLibrary::Entry* entry = library.find("textured.gltf");
+    ASSERT_EQ(entry->state, render::ModelLibrary::State::Ready) << entry->error;
+    ASSERT_EQ(entry->resources.textures.size(), 3u);  // albedo, normal (same image, linear), emissive
+    ASSERT_EQ(entry->resources.materials.size(), 1u);
+    std::filesystem::remove_all(folder);
 }
 
 TEST(HeadlessEngine, ParticlesAreDrawnPerBlendMode) {

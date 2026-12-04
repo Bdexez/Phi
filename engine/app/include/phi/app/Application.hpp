@@ -7,6 +7,7 @@
 #include <phi/platform/Actions.hpp>
 #include <phi/platform/Input.hpp>
 #include <phi/platform/Window.hpp>
+#include <phi/render/ModelLibrary.hpp>
 #include <phi/render/Renderer.hpp>
 #include <phi/scene/Scene.hpp>
 
@@ -77,6 +78,10 @@ protected:
     [[nodiscard]] scene::Scene& scene();
     [[nodiscard]] const scene::Scene& scene() const;
     [[nodiscard]] assets::AssetManager& assets();
+    /// glTF files placed in levels with render::ModelInstance, imported in
+    /// the background (the models.update task gives instances their nodes).
+    /// Null without a renderer module.
+    [[nodiscard]] render::ModelLibrary* models();
     /// CVars and commands (also the `phi::Console` service), with the
     /// engine's own: quit, slomo, pause, log.level, and the modules' (r.*
     /// for the renderer). Register the game's in onStart. With a window,
