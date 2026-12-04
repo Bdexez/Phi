@@ -13,6 +13,7 @@ phi_add_library(app
         phi::audio
         phi::animation
         phi::particles
+        phi::gameplay
         phi::ui
         phi::editor)
 # The audio module loaded by default: OpenAL when it was found, else silent.

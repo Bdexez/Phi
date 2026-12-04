@@ -64,6 +64,7 @@ add_executable(phi_tests
     editor/ComponentEditorsTests.cpp
     editor/EditorTests.cpp
     editor/GizmoTests.cpp
+    gameplay/GameplayTests.cpp
     ui/ConsoleOverlayTests.cpp
     ui/StatsOverlayTests.cpp
     ui/UiTests.cpp
@@ -71,6 +72,7 @@ add_executable(phi_tests
     integration/HeadlessEngineTests.cpp)
 target_include_directories(phi_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(phi_tests PRIVATE
+    phi::gameplay
     phi::core
     phi::ecs
     phi::platform

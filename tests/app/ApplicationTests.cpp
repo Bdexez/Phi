@@ -7,6 +7,8 @@
 #include <phi/core/FileSystem.hpp>
 #include <phi/core/Json.hpp>
 #include <phi/core/Log.hpp>
+#include <phi/editor/Editor.hpp>
+#include <phi/gameplay/Gameplay.hpp>
 #include <phi/physics/Physics.hpp>
 #include <phi/platform/Events.hpp>
 #include <phi/render/CameraShake.hpp>
@@ -410,6 +412,100 @@ TEST(Application, LevelsAreSavedAndOpenedAgainAfterARestart) {
     LevelApp broken;
     EXPECT_NE(broken.run({"--level", (folder / "broken.ini").string(), "--frames", "1"}), 0);
     std::filesystem::remove_all(folder);
+}
+
+namespace {
+
+/// Edits a level, plays it (picking up a coin), and comes back to the
+/// editor, with editor.play_snapshot.
+class PlayProbe final : public app::Application {
+public:
+    std::vector<std::string> collectedNames;
+    usize coinsWhilePlaying = 99;
+    usize coinsBackInEditor = 99;
+    Vec3 crateAfterUndo{-1.0f};
+    bool undid = false;
+
+    int run(std::vector<std::string> arguments) {
+        arguments.insert(arguments.begin(), "play");
+        std::vector<char*> argv;
+        for (std::string& argument : arguments) {
+            argv.push_back(argument.data());
+        }
+        log::setConsoleEnabled(false);
+        const int code = Application::run(static_cast<int>(argv.size()), argv.data());
+        log::setConsoleEnabled(true);
+        return code;
+    }
+
+protected:
+    void onConfigure(Config& config) override {
+        config.set("engine.modules", "window_null");
+        config.set("editor.play_snapshot", "true");
+    }
+    Result<> onStart() override {
+        ecs::World& world = scene().world();
+        const ecs::Entity eye = scene().createEntity("Camera");
+        world.emplace<render::Camera>(eye);
+        world.get<scene::Transform>(eye).position = Vec3(0.0f, 1.7f, 0.0f);
+        const ecs::Entity coin = scene().createEntity("Coin");
+        world.get<scene::Transform>(coin).position = Vec3(6.0f, 1.7f, 0.0f);
+        world.emplace<gameplay::Collectible>(coin);
+        crate_ = scene().createEntity("Crate");
+        collected_ = engine().events().subscribe<gameplay::Collected>(
+            [this](const gameplay::Collected& item) { collectedNames.push_back(item.name); });
+        engine().scheduler().add(Phase::PreUpdate, "probe.play", [this](const FrameTime& time) {
+            EventBus& events = engine().events();
+            ecs::World& w = scene().world();
+            const auto press = [&] {
+                events.publish(platform::KeyEvent{platform::Key::F8, platform::KeyAction::Press});
+                events.publish(platform::KeyEvent{platform::Key::F8, platform::KeyAction::Release});
+            };
+            switch (time.frame) {
+                case 0: press(); break;  // edit
+                case 1: {                // move the crate, as the gizmo does
+                    auto& transform = w.get<scene::Transform>(crate_);
+                    const scene::Transform before = transform;
+                    transform.position = Vec3(2.0f, 0.0f, 0.0f);
+                    levelEditor()->record(editor::Editor::Change(crate_, typeId<scene::Transform>(), std::any(before),
+                                                                 std::any(transform)));
+                    break;
+                }
+                case 2: press(); break;  // play
+                case 3:                  // walk to the coin
+                    w.get<scene::Transform>(scene().findAll("Camera").front()).position = Vec3(5.5f, 1.7f, 0.0f);
+                    break;
+                case 5: coinsWhilePlaying = gameplay::collectibleCount(w); press(); break;  // edit again
+                case 7: {
+                    coinsBackInEditor = gameplay::collectibleCount(w);
+                    undid = levelEditor()->undo(w);  // the crate's move, on the restored crate
+                    const auto crates = scene().findAll("Crate");
+                    if (!crates.empty()) {
+                        crateAfterUndo = w.get<scene::Transform>(crates.front()).position;
+                    }
+                    break;
+                }
+                default: break;
+            }
+        });
+        return {};
+    }
+
+private:
+    ecs::Entity crate_;
+    Subscription collected_;
+};
+
+}  // namespace
+
+TEST(Application, PlayingStartsFromACopyOfTheLevel) {
+    PlayProbe probe;
+    ASSERT_EQ(probe.run({"--frames", "9"}), 0);
+    EXPECT_EQ(probe.collectedNames, std::vector<std::string>{"Coin"});
+    EXPECT_EQ(probe.coinsWhilePlaying, 0u);
+    EXPECT_EQ(probe.coinsBackInEditor, 1u);  // the level as it was before playing
+    EXPECT_TRUE(probe.undid);
+    EXPECT_EQ(probe.crateAfterUndo, Vec3(0.0f));
 }
 
 TEST(Application, StatCommandsDrawTimingsOnScreen) {

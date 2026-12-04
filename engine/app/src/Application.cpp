@@ -8,6 +8,7 @@
 #include <phi/core/JobSystem.hpp>
 #include <phi/core/Log.hpp>
 #include <phi/editor/Editor.hpp>
+#include <phi/gameplay/Gameplay.hpp>
 #include <phi/physics/Physics.hpp>
 #include <phi/render/CameraShake.hpp>
 #include <phi/render/ModelLibrary.hpp>
@@ -248,6 +249,12 @@ struct Application::State {
     std::unique_ptr<phi::editor::Editor> editor;  ///< When a window module provides input.
     std::string editorKey;
     f64 resumeScale = 1.0;  ///< The game's time scale before the editor paused it.
+    /// editor.play_snapshot: playing starts from a copy of the level, which
+    /// comes back as it was when the editor opens again (UE5's Play in
+    /// Editor), instead of editing the game where it stands.
+    bool playSnapshot = false;
+    std::string snapshot;                     ///< The level when play started.
+    std::vector<ecs::Entity> snapshotEntities;  ///< Its entities then, in the text's order.
     bool cursorCaptured = false;
 
     /// What the editor looks through in the active scene.
@@ -295,11 +302,29 @@ struct Application::State {
             return;
         }
         editor->setActive(editing);
+        scene::Scene* active = scenes->active();
         if (editing) {
             resumeScale = engine->timeScale();
             engine->setTimeScale(0.0);
-            log::info("editor", "editing: the game is paused ({} or 'editor' to play)", editorKey);
+            if (!snapshot.empty() && active != nullptr) {
+                // Back to the level as it was before playing.
+                active->world().clear();
+                if (const auto loaded = levelSerializers.load(active->world(), snapshot); loaded) {
+                    editor->remapEntities(snapshotEntities, *loaded);
+                } else {
+                    log::error("editor", "could not restore the level: {}", loaded.error().message);
+                }
+                snapshot.clear();
+                snapshotEntities.clear();
+                log::info("editor", "editing: the level is back as it was before playing ({} to play)", editorKey);
+            } else {
+                log::info("editor", "editing: the game is paused ({} or 'editor' to play)", editorKey);
+            }
         } else {
+            if (playSnapshot && active != nullptr) {
+                snapshotEntities = levelSerializers.written(active->world());
+                snapshot = levelSerializers.saveEntities(active->world(), snapshotEntities);
+            }
             engine->setTimeScale(resumeScale);
             log::info("editor", "playing");
         }
@@ -636,6 +661,18 @@ int Application::run(int argc, char** argv) {
         }
         state_->editor = std::make_unique<phi::editor::Editor>();
         state_->editor->serializers = &state_->levelSerializers;
+        state_->playSnapshot = config.getBool("editor.play_snapshot", false);
+        // The ready-made gameplay components, in the Details panel.
+        phi::editor::ComponentEditors& editors = state_->editor->components();
+        editors.add<gameplay::Rotator>("Rotator")
+            .property("axis", &gameplay::Rotator::axis).range(-1.0, 1.0)
+            .property("speed", &gameplay::Rotator::speed).displayName("speed (rad/s)").range(-10.0, 10.0);
+        editors.add<gameplay::Collectible>("Collectible")
+            .property("radius", &gameplay::Collectible::radius).range(0.1, 10.0)
+            .property("points", &gameplay::Collectible::points).range(0.0, 100.0);
+        editors.add<gameplay::Player>("Player");
+        editors.allowAdding<gameplay::Rotator>();
+        editors.allowAdding<gameplay::Collectible>();
         console->registerCommand("import", "Place a glTF model (.gltf or .glb) in front of the camera: import <file>",
                                  [this](std::span<const std::string_view> args) -> std::string {
                                      return args.empty() ? std::string("import <file>")
@@ -812,6 +849,40 @@ int Application::run(int argc, char** argv) {
             }
         },
         1000);
+    // Ready-made gameplay: rotators turn in game time (still while editing);
+    // collectibles are picked up by the player, or the camera, in play.
+    scheduler.add(
+        Phase::Update, "gameplay.rotators",
+        [this](const FrameTime& time) {
+            if (scene::Scene* active = state_->scenes->active()) {
+                gameplay::updateRotators(active->world(), static_cast<f32>(time.delta));
+            }
+        },
+        50);
+    scheduler.add(
+        Phase::PostUpdate, "gameplay.collectibles",
+        [this](const FrameTime&) {
+            scene::Scene* active = state_->scenes->active();
+            if (active == nullptr || (state_->editor != nullptr && state_->editor->active())) {
+                return;
+            }
+            ecs::World& world = active->world();
+            ecs::Entity player;
+            world.view<const gameplay::Player>().each([&](ecs::Entity entity, const gameplay::Player&) { player = entity; });
+            if (!player.valid()) {
+                player = primaryCamera(world);
+            }
+            const auto* placed = world.tryGet<scene::WorldTransform>(player);
+            if (placed == nullptr) {
+                return;
+            }
+            for (const gameplay::Collected& item :
+                 gameplay::updateCollectibles(world, Vec3(placed->matrix[3]))) {
+                log::info("gameplay", "collected {} ({} left)", item.name, item.remaining);
+                this->engine().events().publish(item);
+            }
+        },
+        1100);
     // Camera shakes advance in game time: slow motion slows them, a pause
     // holds them. Renderers draw shaking cameras from applyCameraShake.
     scheduler.add(
@@ -910,6 +981,7 @@ int Application::run(int argc, char** argv) {
     audio::addComponentSerializers(state_->levelSerializers);
     particles::addComponentSerializers(state_->levelSerializers);
     animation::addComponentSerializers(state_->levelSerializers, state_->clips);
+    gameplay::addComponentSerializers(state_->levelSerializers);
     render::addMeshRendererSerializer(state_->levelSerializers, state_->resourceNames);
     console->registerCommand("save", "Save the level (to its file, or to the one given): save [file]",
                              [this](std::span<const std::string_view> args) -> std::string {
