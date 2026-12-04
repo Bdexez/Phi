@@ -18,7 +18,7 @@ The project separates engine interfaces from their implementations: windowing, g
 - **Particles:** emitters with rates and bursts, cones, gravity, drag, and colors and sizes over life, drawn as soft additive or blended sprites.
 - **Animation & Input:** glTF keyframe animations (linear, step, cubic spline), smooth crossfade pose blending, `AnimNotify` events, `AnimationStateMachine`, glTF skeletal skins, analytical Two-Bone & Aim IK solvers (`solveTwoBoneIk`, `solveAimIk`), multi-track `LevelSequence` / `SequencePlayer` cinematic timelines, and UE5-style `EnhancedInput` (prioritized contexts, modifiers, triggers).
 - **AI:** `NavGrid` 8-way A* pathfinding with terrain costs and LOS path smoothing, `NavAgent` steering, typed `Blackboard`, reactive `BehaviorTree` (`Selector`, `Sequence`, `Parallel`, `Inverter`, `Cooldown`, `Condition`, `Action`), `PerceptionComponent` (Sight cone hysteresis, Hearing noise events, memory decay), and Environment Query System (`EqsQuery` Donut/Grid generators & weighted tactical tests).
-- **Assets:** a virtual file system, asset caching, glTF 2.0 (`.gltf`, `.glb`), OBJ, PNG, TGA, WAV, and SPIR-V loaders, procedural cubes/planes/spheres/textures/tones, and `Heightfield` terrain (Landscape foundation with FBM generation, smooth-normal mesh building, and raycasting).
+- **Assets:** a virtual file system, asset caching, glTF 2.0 (`.gltf`, `.glb`), OBJ, PNG, baseline JPEG, TGA, WAV, and SPIR-V loaders, procedural cubes/planes/spheres/textures/tones, and `Heightfield` terrain (Landscape foundation with FBM generation, smooth-normal mesh building, and raycasting).
 - **Tools:** debug lines, shapes and text in the world or on screen, immediate-mode UI with reflection-driven Property Inspector, per-task CPU and per-pass GPU timings, Chrome/Perfetto traces of whole runs, hot reloading of changed files, and robustness tests fuzzing every loader.
 - **Headless execution:** offscreen Vulkan rendering or a `null` graphics backend for tests without a GPU.
 
@@ -38,9 +38,10 @@ engine/
 ├── animation/  Keyframe animation, crossfading, notifies, and state machines
 ├── particles/  Particle emitters and simulation
 ├── render/     Rendering interfaces, RenderGraph, PBR/post/LOD/skinning components
-├── ui/         Immediate-mode UI and reflection-driven Property Inspector
+├── ui/         Immediate-mode UI, reflection-driven Property Inspector, console and stats overlays
 ├── physics/    Rigid bodies, sphere/box/capsule colliders, constraints, and BVH spatial queries
 ├── ai/         A* NavGrid pathfinding, NavAgent, Blackboard, and BehaviorTree
+├── editor/     In-game level editor: picking, transform gizmo, Outliner, Details panel, undo
 └── app/        Configuration, initialization, and application loop
 modules/        Implementations of engine interfaces
 samples/        3D sandbox and sample shaders
@@ -228,7 +229,7 @@ The scene is rendered in HDR and tone mapped for display: `renderer.exposure` sc
 
 Every application has a console (`Application::console()`, also the `phi::Console` service). It holds typed console variables and commands, as in UE5:
 
-- the engine's commands: `quit`, `slomo <scale>`, `pause`, `log.level <level>`, `camera.shake <trauma>`, and `help [prefix]` / `reset <cvar>`;
+- the engine's commands: `quit`, `slomo <scale>`, `pause`, `log.level <level>`, `camera.shake <trauma>`, `editor`, `stat unit` / `stat gpu` / `stat tasks` / `stat none`, and `help [prefix]` / `reset <cvar>`;
 - the renderer's `r.*` CVars, each starting from its `renderer.*` key and applied from the next frame: `r.exposure`, `r.tonemap` (`aces`, `agx`, `reinhard`, `none`), `r.bloom` / `r.bloom.intensity`, `r.ssao` / `r.ssao.intensity` / `r.ssao.radius`, `r.ssr` / `r.ssr.intensity` / `r.ssr.max_distance`, `r.dof` / `r.dof.focus_distance` / `r.dof.focus_range` / `r.dof.max_blur`, `r.auto_exposure`, `r.vignette`, `r.saturation`, `r.contrast`, `r.chromatic_aberration`, `r.fxaa`, `r.shadows`, `r.shadow_distance`. Values outside what the renderer accepts are refused with the accepted range;
 - the game's own, registered in `onStart` with `console().registerFloat("game.speed", 1.0f, "...")` and `onChanged`.
 
@@ -236,6 +237,25 @@ With a window, the key left of `1` (`console.key`, default `GraveAccent`; `conso
 
 ```sh
 ./build/bin/sandbox --headless --exec "r.ssao 1; r.vignette 0.3" --screenshot /tmp/phi-ssao.png
+```
+
+`stat unit` shows, in the top-right corner, the frame time (with frames per second and the slowest frame of the last two seconds), the CPU time of the game and of rendering, the GPU time, and draw and triangle counts; `stat gpu` adds each render pass's GPU time and `stat tasks` the slowest CPU tasks. Each toggles; `stat none` hides them:
+
+```sh
+./build/bin/sandbox --headless --frames 120 --exec "stat unit; stat gpu" --screenshot /tmp/phi-stats.png
+```
+
+### Level editor
+
+With a window, `F8` (`editor.key`; `editor.enabled=false` turns it off) or the `editor` console command opens the level editor over the running game, which pauses until it closes. Click an object, or pick it in the Outliner, to select it; drag the gizmo's handles to move it along a world axis (`W`) or turn it about one (`E`), snapped to 0.25 m or 15 degrees while Snap is ticked; edit its components in the Details panel. Hold the right mouse button to fly (`W A S D`, `Q` / `E` down and up, `Shift` faster, the wheel sets the speed), and press `F` to frame the selection. Each drag or edit is one step for `Ctrl+Z` / `Ctrl+Y`; `Ctrl+S` saves when the game provides saving (the sandbox writes `sandbox_scene.ini`, as `F5` does). Shortcuts are keys by their position on a US keyboard, as input bindings are; the toolbar has buttons for them.
+
+Applications show their own components in the Details panel by reflecting them:
+
+```cpp
+if (editor::Editor* editing = levelEditor()) {
+    editing->components().add<Spin>("Spin").property("speed", &Spin::speed).range(-10.0, 10.0);
+    editing->onSave = [this] { saveLevel(); };
+}
 ```
 
 Request Vulkan diagnostics during a headless run:
@@ -273,7 +293,7 @@ With GoogleTest installed and `PHI_BUILD_TESTS=ON`:
 ctest --test-dir build --output-on-failure
 ```
 
-Tests cover the core, plugin loading, ECS, assets, scenes, physics, audio, animation, and renderer integration with the `null` and Vulkan backends. Vulkan tests run offscreen and are skipped if no usable Vulkan device is available. Robustness tests feed tens of thousands of deterministic corruptions of valid files to every loader of outside data (PNG, TGA, WAV, OBJ, glTF, JSON, config and scene files, then a few physics steps over what loaded); they must never crash or throw, which the `asan` preset checks down to memory accesses and undefined behavior (any UBSan report, float-to-integer overflows included, fails the run). Leaks fail it too; [`tests/sanitizers/lsan.supp`](tests/sanitizers/lsan.supp) only silences leaks inside system libraries, such as PipeWire's when the OpenAL test opens a desktop's audio device. The `tsan` preset runs the same tests under ThreadSanitizer, for races between the job system's threads, the audio thread and the game; [`tests/sanitizers/tsan.supp`](tests/sanitizers/tsan.supp) likewise silences only OpenAL's and PipeWire's own threads.
+Tests cover the core, plugin loading, ECS, assets, scenes, physics, audio, animation, and renderer integration with the `null` and Vulkan backends. Vulkan tests run offscreen and are skipped if no usable Vulkan device is available. Robustness tests feed tens of thousands of deterministic corruptions of valid files to every loader of outside data (PNG, JPEG, TGA, WAV, OBJ, glTF, JSON, config and scene files, then a few physics steps over what loaded); they must never crash or throw, which the `asan` preset checks down to memory accesses and undefined behavior (any UBSan report, float-to-integer overflows included, fails the run). Leaks fail it too; [`tests/sanitizers/lsan.supp`](tests/sanitizers/lsan.supp) only silences leaks inside system libraries, such as PipeWire's when the OpenAL test opens a desktop's audio device. The `tsan` preset runs the same tests under ThreadSanitizer, for races between the job system's threads, the audio thread and the game; [`tests/sanitizers/tsan.supp`](tests/sanitizers/tsan.supp) likewise silences only OpenAL's and PipeWire's own threads.
 
 If GoogleTest is missing, CMake prints a warning and continues configuration without building the tests.
 
