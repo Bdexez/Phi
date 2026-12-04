@@ -720,7 +720,8 @@ Vec3 Editor::placement(const ecs::World& world, const View& view) const {
 std::vector<ecs::Entity> Editor::savedBranch(const ecs::World& world, ecs::Entity root) const {
     std::vector<ecs::Entity> members = scene::branch(world, root);
     std::erase_if(members, [&](ecs::Entity member) { return world.has<scene::Transient>(member); });
-    return members;
+    // What the text will hold, in its order.
+    return serializers != nullptr ? serializers->written(world, members) : members;
 }
 
 ecs::Entity Editor::place(ecs::World& world, const View& view, std::string_view name,
@@ -808,6 +809,34 @@ bool Editor::deleteSelected(ecs::World& world) {
     return true;
 }
 
+void Editor::remapEntities(std::span<const ecs::Entity> from, std::span<const ecs::Entity> to) {
+    const auto remap = [&](ecs::Entity& entity) {
+        for (usize i = 0; i < from.size() && i < to.size(); ++i) {
+            if (entity == from[i]) {
+                entity = to[i];
+                return;
+            }
+        }
+    };
+    const auto remapChange = [&](Change& change) {
+        remap(change.entity);
+        remap(change.parent);
+        for (ecs::Entity& member : change.members) {
+            remap(member);
+        }
+    };
+    for (Change& change : undo_) {
+        remapChange(change);
+    }
+    for (Change& change : redo_) {
+        remapChange(change);
+    }
+    if (pending_) {
+        remap(pending_->entity);
+    }
+    remap(selected_);
+}
+
 void Editor::restore(ecs::World& world, Change& change) {
     if (serializers == nullptr) {
         return;
@@ -820,34 +849,17 @@ void Editor::restore(ecs::World& world, Change& change) {
     if (world.alive(change.parent) && !made->empty()) {
         world.emplace<scene::Parent>(made->front(), change.parent);
     }
-    // The history refers to the old handles: point it at the new entities.
-    const auto remap = [&](ecs::Entity& entity) {
-        for (usize i = 0; i < change.members.size(); ++i) {
-            if (entity == change.members[i]) {
-                entity = (*made)[i];
-                return;
-            }
-        }
-    };
-    const auto remapChange = [&](Change& other) {
-        remap(other.entity);
-        remap(other.parent);
-        for (ecs::Entity& member : other.members) {
-            remap(member);
-        }
-    };
-    for (Change& other : undo_) {
-        if (&other != &change) {
-            remapChange(other);
+    // The history refers to the old handles: point it at the new entities
+    // (`change` is out of it while it is applied).
+    const std::vector<ecs::Entity> old = change.members;
+    remapEntities(old, *made);
+    change.entity = made->front();
+    for (usize i = 0; i < old.size(); ++i) {
+        if (change.parent == old[i]) {
+            change.parent = (*made)[i];
         }
     }
-    for (Change& other : redo_) {
-        if (&other != &change) {
-            remapChange(other);
-        }
-    }
-    remap(selected_);
-    remapChange(change);
+    change.members = *made;
 }
 
 std::string Editor::changeTitle(const Change& change) const {

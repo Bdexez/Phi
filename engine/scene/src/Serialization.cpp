@@ -245,10 +245,8 @@ ComponentSerializers ComponentSerializers::withSceneComponents() {
     return serializers;
 }
 
-std::string ComponentSerializers::saveEntities(const ecs::World& world,
-                                               std::span<const ecs::Entity> entities) const {
-    EntityRefs refs;
-    refs.world_ = &world;
+std::vector<ecs::Entity> ComponentSerializers::written(const ecs::World& world,
+                                                       std::span<const ecs::Entity> entities) const {
     std::vector<ecs::Entity> saved;
     saved.reserve(entities.size());
     std::unordered_set<u32> seenSlots;
@@ -259,9 +257,37 @@ std::string ComponentSerializers::saveEntities(const ecs::World& world,
         const bool known = std::any_of(entries_.begin(), entries_.end(),
                                        [&](const Entry& entry) { return entry.has(world, entity); });
         if (known) {
-            refs.fileIdOfSlot_[entity.index] = static_cast<u32>(saved.size());
             saved.push_back(entity);
         }
+    }
+    return saved;
+}
+
+std::vector<ecs::Entity> ComponentSerializers::written(const ecs::World& world) const {
+    // Transient entities stay out, with everything below them.
+    std::unordered_set<u32> transient;
+    world.view<const Transient>().each([&](ecs::Entity root, const Transient&) {
+        for (const ecs::Entity part : branch(world, root)) {
+            transient.insert(part.index);
+        }
+    });
+    std::vector<ecs::Entity> candidates;
+    for (u32 slot = 0; slot < world.slotCount(); ++slot) {
+        const ecs::Entity entity = world.entityAt(slot);
+        if (world.alive(entity) && !transient.contains(slot)) {
+            candidates.push_back(entity);
+        }
+    }
+    return written(world, candidates);
+}
+
+std::string ComponentSerializers::saveEntities(const ecs::World& world,
+                                               std::span<const ecs::Entity> entities) const {
+    EntityRefs refs;
+    refs.world_ = &world;
+    const std::vector<ecs::Entity> saved = written(world, entities);
+    for (usize id = 0; id < saved.size(); ++id) {
+        refs.fileIdOfSlot_[saved[id].index] = static_cast<u32>(id);
     }
 
     std::string text = "# phi scene\n";
@@ -285,21 +311,7 @@ std::string ComponentSerializers::saveEntities(const ecs::World& world,
 }
 
 std::string ComponentSerializers::save(const ecs::World& world) const {
-    // Transient entities stay out, with everything below them.
-    std::unordered_set<u32> transient;
-    world.view<const Transient>().each([&](ecs::Entity root, const Transient&) {
-        for (const ecs::Entity part : branch(world, root)) {
-            transient.insert(part.index);
-        }
-    });
-    std::vector<ecs::Entity> candidates;
-    for (u32 slot = 0; slot < world.slotCount(); ++slot) {
-        const ecs::Entity entity = world.entityAt(slot);
-        if (world.alive(entity) && !transient.contains(slot)) {
-            candidates.push_back(entity);
-        }
-    }
-    return saveEntities(world, candidates);
+    return saveEntities(world, written(world));
 }
 
 Result<std::vector<ecs::Entity>> ComponentSerializers::load(ecs::World& world, std::string_view text) const {

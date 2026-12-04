@@ -13,6 +13,7 @@
 #include <any>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -140,6 +141,9 @@ public:
     [[nodiscard]] usize redoCount() const { return redo_.size(); }
     /// Forgets the undo history and the selection (another level was opened).
     void clearHistory();
+    /// Points the history and the selection at `to[i]` wherever they refer
+    /// to `from[i]`: the level was loaded again, as new entities.
+    void remapEntities(std::span<const ecs::Entity> from, std::span<const ecs::Entity> to);
     /// A line shown under the toolbar ("Saved level.ini").
     void setStatus(std::string status) { status_ = std::move(status); }
     [[nodiscard]] const std::string& status() const { return status_; }
