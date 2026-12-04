@@ -10,15 +10,24 @@
 //   bench.materials  distinct materials among them (default 4)
 //   bench.warmup     frames run before measuring (default 30)
 //   bench.frames     frames measured after the warm-up (default 200)
+//   bench.model      a .gltf / .glb file imported on the first measured
+//                    frame: reports the longest frame, the time the
+//                    application stops responding, and the frames until
+//                    the model is drawn
 //
 // Rendering features are those of the renderer configuration, so e.g.
 // --set renderer.shadows=false measures without shadows.
 
 #include <phi/app/Application.hpp>
+#include <phi/assets/Gltf.hpp>
+#include <phi/core/FileSystem.hpp>
 #include <phi/core/Log.hpp>
+#include <phi/render/Model.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <format>
 #include <vector>
 
@@ -71,16 +80,56 @@ protected:
     }
 
     void onUpdate(const FrameTime& time) override {
+        const auto now = std::chrono::steady_clock::now();
+        if (time.frame > warmup_) {
+            frameMs_.push_back(std::chrono::duration<f64, std::milli>(now - lastFrame_).count());
+        }
+        lastFrame_ = now;
         if (time.frame == warmup_) {
             engine().scheduler().resetStats();  // measure from here
+            importModel();
         }
         if (time.frame + 1 == warmup_ + measured_) {
             engine().requestExit();  // after this frame
         }
     }
 
+    /// Imports bench.model as an application does: decode, upload, place.
+    void importModel() {
+        const std::string path = engine().config().getString("bench.model");
+        if (path.empty() || !engine().services().has<render::IRenderer>()) {
+            return;
+        }
+        const std::filesystem::path file = std::filesystem::absolute(path);
+        auto& vfs = engine().services().get<VirtualFileSystem>();
+        vfs.mount("bench", file.parent_path());
+        const auto start = std::chrono::steady_clock::now();
+        auto model = assets::loadGltf(vfs, "bench:/" + file.filename().string());
+        const auto decoded = std::chrono::steady_clock::now();
+        if (!model) {
+            log::error("bench", "{}", model.error().message);
+            return;
+        }
+        const render::ModelResources resources = render::uploadModel(renderer(), *model);
+        render::instantiateModel(scene(), *model, resources, "model");
+        const auto placed = std::chrono::steady_clock::now();
+        decodeMs_ = std::chrono::duration<f64, std::milli>(decoded - start).count();
+        uploadMs_ = std::chrono::duration<f64, std::milli>(placed - decoded).count();
+        imported_ = true;
+    }
+
     void onStop() override {
         log::info("bench", "{} entities, {} frames measured after {} of warm-up", entities_, measured_, warmup_);
+        if (imported_) {
+            // Frame k is the time from update k-1 to update k: the import
+            // happened during the first measured frame's update.
+            const f64 longest = frameMs_.empty() ? 0.0 : *std::ranges::max_element(frameMs_);
+            std::vector<f64> sorted = frameMs_;
+            std::ranges::sort(sorted);
+            const f64 median = sorted.empty() ? 0.0 : sorted[sorted.size() / 2];
+            log::info("bench", "import: longest frame {:.1f} ms (median {:.2f} ms); decode {:.1f} ms, upload {:.1f} ms "
+                               "on the main thread", longest, median, decodeMs_, uploadMs_);
+        }
         f64 total = 0.0;
         for (const TaskStats& task : engine().scheduler().taskStats()) {
             log::info("bench", "  {:<32} {:>8.3f} ms", task.name, task.averageMs);
@@ -98,6 +147,11 @@ private:
     u32 entities_ = 0;
     u64 warmup_ = 0;
     u64 measured_ = 0;
+    std::chrono::steady_clock::time_point lastFrame_;
+    std::vector<f64> frameMs_;
+    bool imported_ = false;
+    f64 decodeMs_ = 0.0;
+    f64 uploadMs_ = 0.0;
 };
 
 }  // namespace
