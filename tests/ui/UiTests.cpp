@@ -3,6 +3,9 @@
 
 #include <gtest/gtest.h>
 
+#include <format>
+#include <vector>
+
 using namespace phi;
 
 namespace {
@@ -146,4 +149,48 @@ TEST(Ui, InspectorEditsReflectedPropertiesAndCyclesEnums) {
     EXPECT_FALSE(runFrame(at(100, 98, true, true)));
     EXPECT_TRUE(runFrame(at(100, 98, false, false, true)));
     EXPECT_EQ(target.mode, Mode::Quality);
+}
+
+TEST(Ui, TallPanelsScrollWithTheWheel) {
+    ui::Context context;
+    render::DebugDraw draw;
+    std::vector<f32> values(10, 0.0f);
+    const auto frame = [&](const ui::Input& input) {
+        bool changed = false;
+        draw.clear();
+        context.begin(input, draw);
+        // Ten sliders (26 each under a 26 title) in at most 120: three fit.
+        context.panel("Long", Vec2(10.0f), 200.0f, 120.0f);
+        for (usize i = 0; i < values.size(); ++i) {
+            changed |= context.slider(std::format("value {}", i), values[i], 0.0f, 1.0f);
+        }
+        context.endPanel();
+        context.end();
+        return changed;
+    };
+    frame(at(-1, -1));
+    // Below the panel's 120: not there, even where the 5th slider would be.
+    frame(at(100, 36.0f + 4.0f * 26.0f + 10.0f, true, true));
+    EXPECT_EQ(values[4], 0.0f);
+    frame(at(100, 300, false, false, true));
+
+    // Two wheel steps down over the panel: six rows further.
+    ui::Input wheel = at(100, 60);
+    wheel.scroll = -2.0f;
+    frame(wheel);
+    frame(at(-1, -1));
+    // The first row in sight is now the 7th slider: pressing at its place
+    // sets it, not the 1st.
+    frame(at(200, 46, true, true));
+    EXPECT_GT(values[6], 0.9f);
+    EXPECT_EQ(values[0], 0.0f);
+    frame(at(200, 46, false, false, true));
+
+    // Never past the end (scrolled 286 - 120 = 166): the last slider ends
+    // at the panel's bottom, rows 104-124.
+    wheel.scroll = -10.0f;
+    frame(wheel);
+    frame(at(-1, -1));
+    frame(at(200, 114, true, true));
+    EXPECT_GT(values[9], 0.9f);
 }

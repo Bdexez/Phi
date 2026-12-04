@@ -16,6 +16,7 @@ struct Input {
     bool down = false;      ///< The primary button is held.
     bool pressed = false;   ///< It went down this frame.
     bool released = false;  ///< It came up this frame.
+    f32 scroll = 0.0f;      ///< Wheel steps this frame, positive away from the user.
 };
 
 /// The left mouse button and the cursor, from a window's input.
@@ -38,7 +39,9 @@ public:
     void end();
 
     /// Starts a panel whose top-left corner is at `at`; widgets stack in it.
-    void panel(std::string_view title, const Vec2& at, f32 width);
+    /// With a `maxHeight`, a panel taller than that shows the rows that fit
+    /// and scrolls with the wheel over it.
+    void panel(std::string_view title, const Vec2& at, f32 width, f32 maxHeight = 0.0f);
     void endPanel();
 
     void label(std::string_view text);
@@ -67,7 +70,8 @@ private:
     };
 
     [[nodiscard]] u64 idOf(std::string_view text) const;
-    /// The next row of the current panel.
+    /// The next row of the current panel; rowShown_ tells whether it is in
+    /// sight (scrolled out, it is neither drawn nor used).
     [[nodiscard]] Rect row();
     void text(const Vec2& at, std::string_view text, const Vec4& color);
 
@@ -77,6 +81,10 @@ private:
     Vec2 panelAt_{0.0f};
     f32 panelWidth_ = 0.0f;
     f32 cursor_ = 0.0f;  ///< Where the next row starts.
+    f32 maxHeight_ = 0.0f;
+    f32 scroll_ = 0.0f;     ///< The current panel's.
+    bool rowShown_ = true;  ///< Whether the last row() is in sight.
+    std::unordered_map<std::string, f32> scrolls_;  ///< How far each panel is scrolled down.
     u64 active_ = 0;     ///< The widget being pressed or dragged.
     std::unordered_map<std::string, f32> heights_;  ///< Each panel's, last frame: its background.
     std::vector<Rect> panels_;      ///< This frame's.

@@ -613,7 +613,9 @@ void Editor::drawOutliner(ecs::World& world, f32 top) {
 }
 
 void Editor::drawDetails(ecs::World& world, const View& view) {
-    ui_.panel("Details", Vec2(static_cast<f32>(view.extent.width) - kDetailsWidth - kMargin, kMargin), kDetailsWidth);
+    // As tall as the window allows; the wheel scrolls what does not fit.
+    ui_.panel("Details", Vec2(static_cast<f32>(view.extent.width) - kDetailsWidth - kMargin, kMargin), kDetailsWidth,
+              static_cast<f32>(view.extent.height) - 2.0f * kMargin);
     if (!world.alive(selected_)) {
         ui_.label("Click something to select it");
         ui_.endPanel();
