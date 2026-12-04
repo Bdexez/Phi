@@ -1,5 +1,6 @@
 #include <phi/assets/Gltf.hpp>
 
+#include <phi/core/JobSystem.hpp>
 #include <phi/core/Json.hpp>
 
 #include <glm/gtx/matrix_decompose.hpp>
@@ -318,7 +319,7 @@ Vec3 vec3(const json::Value& value, Vec3 fallback) {
 
 }  // namespace
 
-Result<ModelData> decodeGltf(std::span<const u8> bytes, const UriReader& readUri) {
+Result<ModelData> decodeGltf(std::span<const u8> bytes, const UriReader& readUri, JobSystem* jobs) {
     // Container: GLB chunks, or the JSON text itself.
     std::string_view text;
     std::vector<u8> binaryChunk;
@@ -387,25 +388,44 @@ Result<ModelData> decodeGltf(std::span<const u8> bytes, const UriReader& readUri
     }
     const Decoder decoder(root, std::move(buffers));
 
-    // Images (PNG or JPEG), and textures pointing at them.
-    for (usize i = 0; i < root["images"].size(); ++i) {
+    // Images (PNG or JPEG), and textures pointing at them. The files are
+    // read in order, then decoded in parallel with `jobs`: decoding is
+    // most of the time a textured model takes to load.
+    const usize imageCount = root["images"].size();
+    std::vector<std::vector<u8>> imageBytes(imageCount);
+    for (usize i = 0; i < imageCount; ++i) {
         const json::Value& image = root["images"][i];
-        std::vector<u8> data;
         if (const json::Value* uri = image.find("uri")) {
             if (auto loaded = loadUri(uri->asString(), readUri)) {
-                data = std::move(*loaded);
+                imageBytes[i] = std::move(*loaded);
             } else {
                 model.warnings.push_back(loaded.error().message);
             }
         } else if (const auto viewIndex = integer(image["bufferView"])) {
             if (auto view = decoder.view(*viewIndex)) {
-                data.assign(view->begin(), view->end());
+                imageBytes[i].assign(view->begin(), view->end());
             } else {
                 return std::unexpected(view.error());
             }
         }
-        auto decoded = data.empty() ? Result<ImageData>(std::unexpected(Error{"gltf: image without data"}))
-                                    : decodeImage(data);
+    }
+    std::vector<Result<ImageData>> decodedImages(imageCount, std::unexpected(Error{"gltf: image without data"}));
+    const auto decodeRange = [&](usize begin, usize end) {
+        for (usize i = begin; i < end; ++i) {
+            if (!imageBytes[i].empty()) {
+                decodedImages[i] = decodeImage(imageBytes[i]);
+                imageBytes[i] = {};  // the decoded image replaces it
+            }
+        }
+    };
+    if (jobs != nullptr && imageCount > 1) {
+        jobs->parallelFor(imageCount, 1, decodeRange);
+    } else {
+        decodeRange(0, imageCount);
+    }
+    for (usize i = 0; i < imageCount; ++i) {
+        const json::Value& image = root["images"][i];
+        auto& decoded = decodedImages[i];
         if (decoded) {
             model.images.push_back(std::move(*decoded));
         } else {
@@ -772,7 +792,7 @@ Vec4 sampleChannel(const AnimationChannel& channel, f32 time) {
     return key(previous) + (key(next) - key(previous)) * t;
 }
 
-Result<ModelData> loadGltf(const VirtualFileSystem& vfs, std::string_view virtualPath) {
+Result<ModelData> loadGltf(const VirtualFileSystem& vfs, std::string_view virtualPath, JobSystem* jobs) {
     const auto bytes = vfs.readBinary(virtualPath);
     if (!bytes) {
         return std::unexpected(bytes.error());
@@ -796,7 +816,7 @@ Result<ModelData> loadGltf(const VirtualFileSystem& vfs, std::string_view virtua
             path += uri[i];
         }
         return vfs.readBinary(path);
-    });
+    }, jobs);
 }
 
 }  // namespace phi::assets

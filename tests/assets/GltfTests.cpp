@@ -1,4 +1,5 @@
 #include <phi/assets/Gltf.hpp>
+#include <phi/core/JobSystem.hpp>
 #include <phi/core/Json.hpp>
 
 #include <gtest/gtest.h>
@@ -237,14 +238,23 @@ TEST(Gltf, DecodesEmbeddedPngsAndJpegsAndReportsOtherImages) {
                           {"pbrMetallicRoughness", json::Object{{"baseColorTexture", json::Object{{"index", 0}}}}},
                           {"normalTexture", json::Object{{"index", 1}, {"scale", 0.5}}}}}},
     };
-    const auto model = decodeGltf(glb(json::write(json::Value(root)), buffer.bytes),
-                                  [](std::string_view uri) -> Result<std::vector<u8>> {
-                                      if (uri == "photo.jpg") {
-                                          return kGray;
-                                      }
-                                      return kProgressive;
-                                  });
+    const auto read = [](std::string_view uri) -> Result<std::vector<u8>> {
+        if (uri == "photo.jpg") {
+            return kGray;
+        }
+        return kProgressive;
+    };
+    const auto model = decodeGltf(glb(json::write(json::Value(root)), buffer.bytes), read);
     ASSERT_TRUE(model.has_value()) << model.error().message;
+    // Decoding the images in parallel gives the same model, warnings in order.
+    JobSystem jobs(3);
+    const auto parallel = decodeGltf(glb(json::write(json::Value(root)), buffer.bytes), read, &jobs);
+    ASSERT_TRUE(parallel.has_value()) << parallel.error().message;
+    ASSERT_EQ(parallel->images.size(), model->images.size());
+    for (usize i = 0; i < model->images.size(); ++i) {
+        EXPECT_EQ(parallel->images[i].pixels, model->images[i].pixels) << i;
+    }
+    EXPECT_EQ(parallel->warnings, model->warnings);
     ASSERT_EQ(model->images.size(), 3u);
     ASSERT_TRUE(model->images[0].valid());
     EXPECT_EQ(model->images[0].pixels[1], 20);

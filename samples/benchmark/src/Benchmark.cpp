@@ -21,6 +21,7 @@
 #include <phi/app/Application.hpp>
 #include <phi/assets/Gltf.hpp>
 #include <phi/core/FileSystem.hpp>
+#include <phi/core/JobSystem.hpp>
 #include <phi/core/Log.hpp>
 #include <phi/render/Model.hpp>
 
@@ -104,7 +105,7 @@ protected:
         auto& vfs = engine().services().get<VirtualFileSystem>();
         vfs.mount("bench", file.parent_path());
         const auto start = std::chrono::steady_clock::now();
-        auto model = assets::loadGltf(vfs, "bench:/" + file.filename().string());
+        auto model = assets::loadGltf(vfs, "bench:/" + file.filename().string(), &engine().services().get<JobSystem>());
         const auto decoded = std::chrono::steady_clock::now();
         if (!model) {
             log::error("bench", "{}", model.error().message);

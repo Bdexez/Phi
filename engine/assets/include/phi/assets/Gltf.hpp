@@ -12,6 +12,10 @@
 #include <string_view>
 #include <vector>
 
+namespace phi {
+class JobSystem;
+}  // namespace phi
+
 namespace phi::assets {
 
 /// How a material's alpha channel is interpreted (glTF 2.0 alphaMode).
@@ -119,11 +123,16 @@ using UriReader = std::function<Result<std::vector<u8>>(std::string_view uri)>;
 /// `readUri`. Everything is bounds-checked: a malformed file is an error,
 /// never a crash. Unsupported features (other primitive modes, sparse
 /// accessors, skins, animations) are skipped or reported.
-[[nodiscard]] Result<ModelData> decodeGltf(std::span<const u8> bytes, const UriReader& readUri = {});
+///
+/// With `jobs`, the images are decoded in parallel (it may be called from
+/// one of its jobs).
+[[nodiscard]] Result<ModelData> decodeGltf(std::span<const u8> bytes, const UriReader& readUri = {},
+                                           JobSystem* jobs = nullptr);
 
 /// Reads and decodes a .gltf or .glb file of the virtual file system; the
 /// files it refers to are read next to it ("app:/ships/hull.bin"), never
 /// outside its mount point.
-[[nodiscard]] Result<ModelData> loadGltf(const VirtualFileSystem& vfs, std::string_view virtualPath);
+[[nodiscard]] Result<ModelData> loadGltf(const VirtualFileSystem& vfs, std::string_view virtualPath,
+                                         JobSystem* jobs = nullptr);
 
 }  // namespace phi::assets
