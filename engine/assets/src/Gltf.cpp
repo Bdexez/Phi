@@ -387,7 +387,7 @@ Result<ModelData> decodeGltf(std::span<const u8> bytes, const UriReader& readUri
     }
     const Decoder decoder(root, std::move(buffers));
 
-    // Images (PNG), and textures pointing at them.
+    // Images (PNG or JPEG), and textures pointing at them.
     for (usize i = 0; i < root["images"].size(); ++i) {
         const json::Value& image = root["images"][i];
         std::vector<u8> data;
@@ -405,7 +405,7 @@ Result<ModelData> decodeGltf(std::span<const u8> bytes, const UriReader& readUri
             }
         }
         auto decoded = data.empty() ? Result<ImageData>(std::unexpected(Error{"gltf: image without data"}))
-                                    : decodePng(data);
+                                    : decodeImage(data);
         if (decoded) {
             model.images.push_back(std::move(*decoded));
         } else {

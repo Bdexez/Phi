@@ -43,6 +43,7 @@ add_executable(phi_tests
     physics/PhysicsTests.cpp
     platform/InputTests.cpp
     assets/AssetTests.cpp
+    assets/JpegTests.cpp
     assets/AudioTests.cpp
     assets/GltfTests.cpp
     assets/HeightfieldTests.cpp

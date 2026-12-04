@@ -214,7 +214,11 @@ TEST(Gltf, ReadsInterleavedNormalizedAttributesAndHierarchies) {
     EXPECT_EQ(model->meshes[0].primitives[0].material, -1);
 }
 
-TEST(Gltf, DecodesEmbeddedPngsAndReportsOtherImages) {
+namespace {
+#include "JpegVectors.inc"
+}  // namespace
+
+TEST(Gltf, DecodesEmbeddedPngsAndJpegsAndReportsOtherImages) {
     ImageData pixel;
     pixel.width = 1;
     pixel.height = 1;
@@ -227,20 +231,28 @@ TEST(Gltf, DecodesEmbeddedPngsAndReportsOtherImages) {
         {"buffers", json::Array{json::Object{{"byteLength", static_cast<f64>(buffer.bytes.size())}}}},
         {"bufferViews", buffer.views},
         {"images", json::Array{json::Object{{"bufferView", static_cast<f64>(view)}, {"mimeType", "image/png"}},
-                               json::Object{{"uri", "photo.jpg"}}}},
+                               json::Object{{"uri", "photo.jpg"}}, json::Object{{"uri", "broken.jpg"}}}},
         {"textures", json::Array{json::Object{{"source", 0}}, json::Object{{"source", 1}}}},
         {"materials", json::Array{json::Object{
                           {"pbrMetallicRoughness", json::Object{{"baseColorTexture", json::Object{{"index", 0}}}}},
                           {"normalTexture", json::Object{{"index", 1}, {"scale", 0.5}}}}}},
     };
     const auto model = decodeGltf(glb(json::write(json::Value(root)), buffer.bytes),
-                                  [](std::string_view) -> Result<std::vector<u8>> { return std::vector<u8>{0xFF, 0xD8}; });
+                                  [](std::string_view uri) -> Result<std::vector<u8>> {
+                                      if (uri == "photo.jpg") {
+                                          return kGray;
+                                      }
+                                      return kProgressive;
+                                  });
     ASSERT_TRUE(model.has_value()) << model.error().message;
-    ASSERT_EQ(model->images.size(), 2u);
+    ASSERT_EQ(model->images.size(), 3u);
     ASSERT_TRUE(model->images[0].valid());
     EXPECT_EQ(model->images[0].pixels[1], 20);
-    EXPECT_FALSE(model->images[1].valid());  // a JPEG: kept as a gap, reported
+    ASSERT_TRUE(model->images[1].valid());  // a baseline JPEG
+    EXPECT_EQ(model->images[1].width, 13u);
+    EXPECT_FALSE(model->images[2].valid());  // a progressive one: kept as a gap, reported
     ASSERT_EQ(model->warnings.size(), 1u);
+    EXPECT_NE(model->warnings[0].find("progressive"), std::string::npos);
     EXPECT_EQ(model->materials[0].baseColorImage, 0);
     EXPECT_EQ(model->materials[0].normalImage, 1);
     EXPECT_FLOAT_EQ(model->materials[0].normalScale, 0.5f);

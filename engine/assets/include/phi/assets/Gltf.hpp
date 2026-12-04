@@ -99,8 +99,9 @@ struct ModelData {
     std::vector<u32> roots;  ///< Nodes of the default scene.
     std::vector<ModelMesh> meshes;
     std::vector<ModelMaterial> materials;
-    /// Decoded images; an image the engine cannot decode (JPEG...) is left
-    /// empty (not valid()) and named in `warnings`.
+    /// Decoded images (PNG or baseline JPEG); one the engine cannot decode
+    /// (a progressive JPEG, a WebP...) is left empty (not valid()) and
+    /// named in `warnings`.
     std::vector<ImageData> images;
     std::vector<ModelSkin> skins;
     std::vector<ModelAnimation> animations;

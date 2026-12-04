@@ -19,6 +19,8 @@ AssetManager::AssetManager(const VirtualFileSystem& vfs, JobSystem* jobs)
 
     registerLoader<ImageData>(".tga", [](std::span<const u8> bytes) { return decodeTga(bytes); });
     registerLoader<ImageData>(".png", [](std::span<const u8> bytes) { return decodePng(bytes); });
+    registerLoader<ImageData>(".jpg", [](std::span<const u8> bytes) { return decodeJpeg(bytes); });
+    registerLoader<ImageData>(".jpeg", [](std::span<const u8> bytes) { return decodeJpeg(bytes); });
     registerLoader<AudioData>(".wav", [](std::span<const u8> bytes) { return decodeWav(bytes); });
 
     registerLoader<ShaderBinary>(".spv", [](std::span<const u8> bytes) -> Result<ShaderBinary> {
