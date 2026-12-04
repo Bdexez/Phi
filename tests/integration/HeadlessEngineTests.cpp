@@ -726,6 +726,51 @@ TEST(HeadlessEngine, ModelInstancesImportInTheBackgroundAndComeBackWithTheirScen
             [&](ecs::Entity, const render::ModelInstanceParts& parts) { withParts += parts.entities.size(); });
         EXPECT_EQ(withParts, 2u);
 
+        // An override gives one instance its own material; the other keeps the model's.
+        const ecs::Entity secondPart = world.get<render::ModelInstanceParts>(second).entities[0];
+        const render::MaterialHandle shared = world.get<render::MeshRenderer>(secondPart).material;
+        render::MaterialOverride gold;
+        gold.tint = Vec3(1.0f, 0.8f, 0.3f);
+        gold.metallic = 1.0f;
+        world.emplace<render::MaterialOverride>(second, gold);
+        render::updateModelInstances(test.scene(), library);
+        const render::MaterialHandle own = world.get<render::MeshRenderer>(secondPart).material;
+        EXPECT_NE(own, shared);
+        EXPECT_EQ(world.get<render::MeshRenderer>(part).material, shared);
+        EXPECT_EQ(library.instanceMaterialCount(), 1u);
+        // Changed: remade (the old one released); unchanged: left alone.
+        world.get<render::MaterialOverride>(second).roughness = 0.2f;
+        render::updateModelInstances(test.scene(), library);
+        EXPECT_EQ(library.instanceMaterialCount(), 1u);
+        const render::MaterialHandle remade = world.get<render::MeshRenderer>(secondPart).material;
+        render::updateModelInstances(test.scene(), library);
+        EXPECT_EQ(world.get<render::MeshRenderer>(secondPart).material, remade);
+        // Saved with the level.
+        {
+            scene::ComponentSerializers withLook = scene::ComponentSerializers::withSceneComponents();
+            render::addComponentSerializers(withLook);
+            const std::vector<ecs::Entity> chosen{second};
+            const std::string saved = withLook.saveEntities(world, chosen);
+            EXPECT_NE(saved.find("MaterialOverride.tint = 1 0.8 0.3"), std::string::npos) << saved;
+            scene::Scene copy("copy");
+            ASSERT_TRUE(withLook.load(copy.world(), saved).has_value());
+            copy.world().view<render::MaterialOverride>().each([&](ecs::Entity, const render::MaterialOverride& look) {
+                EXPECT_EQ(look, world.get<render::MaterialOverride>(second));
+            });
+        }
+        // Taken away: back to the model's, the instance's released.
+        world.remove<render::MaterialOverride>(second);
+        render::updateModelInstances(test.scene(), library);
+        EXPECT_EQ(world.get<render::MeshRenderer>(secondPart).material, shared);
+        EXPECT_EQ(library.instanceMaterialCount(), 0u);
+        // An overridden instance deleted: its material goes with it.
+        world.emplace<render::MaterialOverride>(second, gold);
+        render::updateModelInstances(test.scene(), library);
+        EXPECT_EQ(library.instanceMaterialCount(), 1u);
+        scene::destroyHierarchy(world, second);
+        render::updateModelInstances(test.scene(), library);
+        EXPECT_EQ(library.instanceMaterialCount(), 0u);
+
         // Another file replaces the parts; one that cannot load leaves none.
         world.get<render::ModelInstance>(first).path = "missing.gltf";
         library.request("missing.gltf");

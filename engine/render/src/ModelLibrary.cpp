@@ -3,6 +3,7 @@
 #include <phi/core/JobSystem.hpp>
 #include <phi/core/Log.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <optional>
 
@@ -20,6 +21,58 @@ ModelLibrary::~ModelLibrary() {
             renderer_->destroyTexture(texture);
         }
     }
+    for (const auto& [key, materials] : instanceMaterials_) {
+        for (const MaterialHandle material : materials) {
+            renderer_->destroyMaterial(material);
+        }
+    }
+}
+
+MaterialDesc applyOverride(MaterialDesc desc, const MaterialOverride& override) {
+    desc.baseColor = Vec4(Vec3(desc.baseColor) * override.tint, desc.baseColor.a);
+    if (override.metallic >= 0.0f) {
+        desc.metallic = std::min(override.metallic, 1.0f);
+    }
+    if (override.roughness >= 0.0f) {
+        desc.roughness = std::min(override.roughness, 1.0f);
+    }
+    desc.emissive += override.emissive;
+    return desc;
+}
+
+void ModelLibrary::setInstanceMaterials(const ecs::World& world, ecs::Entity entity,
+                                        std::vector<MaterialHandle> materials) {
+    const InstanceKey key{&world, entity};
+    if (const auto found = instanceMaterials_.find(key); found != instanceMaterials_.end()) {
+        for (const MaterialHandle material : found->second) {
+            renderer_->destroyMaterial(material);
+        }
+        instanceMaterials_.erase(found);
+    }
+    if (!materials.empty()) {
+        instanceMaterials_.emplace(key, std::move(materials));
+    }
+}
+
+void ModelLibrary::releaseUnused(const ecs::World& world) {
+    for (auto it = instanceMaterials_.begin(); it != instanceMaterials_.end();) {
+        if (it->first.world == &world && !world.has<ModelInstanceParts>(it->first.entity)) {
+            for (const MaterialHandle material : it->second) {
+                renderer_->destroyMaterial(material);
+            }
+            it = instanceMaterials_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+usize ModelLibrary::instanceMaterialCount() const {
+    usize count = 0;
+    for (const auto& [key, materials] : instanceMaterials_) {
+        count += materials.size();
+    }
+    return count;
 }
 
 namespace {
@@ -176,7 +229,8 @@ void updateModelInstances(scene::Scene& scene, ModelLibrary& library) {
         if (entry == nullptr || entry->state == ModelLibrary::State::Loading) {
             continue;  // next frame
         }
-        // Replacing: the previous file's parts go.
+        // Replacing: the previous file's parts go, and the materials made for them.
+        library.setInstanceMaterials(world, attach.entity, {});
         if (ModelInstanceParts* old = world.tryGet<ModelInstanceParts>(attach.entity)) {
             for (const ecs::Entity part : old->entities) {
                 if (world.alive(part)) {
@@ -184,9 +238,13 @@ void updateModelInstances(scene::Scene& scene, ModelLibrary& library) {
                 }
             }
         }
-        ModelInstanceParts parts{attach.path, {}};
+        ModelInstanceParts parts{attach.path, {}, {}, std::nullopt};
         if (entry->state == ModelLibrary::State::Ready) {
             parts.entities = attachModel(scene, *entry->model, entry->resources, attach.entity);
+            for (const ecs::Entity part : parts.entities) {
+                const MeshRenderer* mesh = world.tryGet<MeshRenderer>(part);
+                parts.modelMaterials.push_back(mesh != nullptr ? mesh->material : MaterialHandle{});
+            }
         }
         if (world.has<ModelInstanceParts>(attach.entity)) {
             world.get<ModelInstanceParts>(attach.entity) = std::move(parts);
@@ -194,6 +252,53 @@ void updateModelInstances(scene::Scene& scene, ModelLibrary& library) {
             world.emplace<ModelInstanceParts>(attach.entity, std::move(parts));
         }
     }
+
+    // Overrides added, changed or taken away since the materials were made.
+    std::vector<ecs::Entity> restyled;
+    world.view<ModelInstanceParts>().each([&](ecs::Entity entity, const ModelInstanceParts& parts) {
+        const MaterialOverride* wanted = world.tryGet<MaterialOverride>(entity);
+        const bool same = wanted == nullptr ? !parts.applied.has_value() : parts.applied == *wanted;
+        if (!same && !parts.entities.empty()) {
+            restyled.push_back(entity);
+        }
+    });
+    for (const ecs::Entity entity : restyled) {
+        ModelInstanceParts& parts = world.get<ModelInstanceParts>(entity);
+        const MaterialOverride* wanted = world.tryGet<MaterialOverride>(entity);
+        const ModelLibrary::Entry* entry = library.find(parts.path);
+        std::vector<std::pair<MaterialHandle, MaterialHandle>> made;  // the model's, the instance's
+        for (usize i = 0; i < parts.entities.size(); ++i) {
+            MeshRenderer* mesh = world.tryGet<MeshRenderer>(parts.entities[i]);
+            if (mesh == nullptr) {
+                continue;
+            }
+            const MaterialHandle shared = parts.modelMaterials[i];
+            if (wanted == nullptr || entry == nullptr) {
+                mesh->material = shared;
+                continue;
+            }
+            const auto known = std::ranges::find(made, shared, &std::pair<MaterialHandle, MaterialHandle>::first);
+            if (known != made.end()) {
+                mesh->material = known->second;
+                continue;
+            }
+            const auto& models = entry->resources.materials;
+            const auto index = static_cast<usize>(std::ranges::find(models, shared) - models.begin());
+            const MaterialDesc desc = index < entry->resources.materialDescs.size()
+                                          ? entry->resources.materialDescs[index]
+                                          : MaterialDesc{};
+            mesh->material = library.renderer().createMaterial(applyOverride(desc, *wanted));
+            made.emplace_back(shared, mesh->material);
+        }
+        std::vector<MaterialHandle> own;
+        for (const auto& [shared, instance] : made) {
+            own.push_back(instance);
+        }
+        // Releases the instance's previous ones, now unused.
+        library.setInstanceMaterials(world, entity, std::move(own));
+        parts.applied = wanted != nullptr ? std::optional(*wanted) : std::nullopt;
+    }
+    library.releaseUnused(world);
 }
 
 }  // namespace phi::render

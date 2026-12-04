@@ -15,6 +15,8 @@ namespace phi::render {
 struct ModelResources {
     std::vector<std::vector<MeshHandle>> meshes;  ///< Per mesh, per primitive.
     std::vector<MaterialHandle> materials;
+    /// What each of `materials` was made from (textures included).
+    std::vector<MaterialDesc> materialDescs;
     MaterialHandle defaultMaterial;  ///< For primitives without one.
     std::vector<TextureHandle> textures;
 };

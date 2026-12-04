@@ -7,8 +7,10 @@
 #include <future>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace phi {
@@ -28,11 +30,30 @@ struct ModelInstance {
     std::string path;
 };
 
+/// Changes how one ModelInstance looks without changing its file, as a
+/// UE5 material instance on a component does: the instance gets its own
+/// copies of the model's materials, made by updateModelInstances.
+struct MaterialOverride {
+    Vec3 tint{1.0f};        ///< Multiplies the base color.
+    f32 metallic = -1.0f;   ///< 0 to 1 replaces the model's; below 0 keeps it.
+    f32 roughness = -1.0f;  ///< 0 to 1 replaces the model's; below 0 keeps it.
+    /// Light given off, added to the model's (above 1 glows with HDR).
+    Vec3 emissive{0.0f};
+    bool operator==(const MaterialOverride&) const = default;
+};
+
+/// `desc` changed by `override`.
+[[nodiscard]] MaterialDesc applyOverride(MaterialDesc desc, const MaterialOverride& override);
+
 /// The children updateModelInstances made for an entity's ModelInstance,
 /// and from which file (runtime only, never saved).
 struct ModelInstanceParts {
     std::string path;
     std::vector<ecs::Entity> entities;
+    /// Each part's material from the model, which overrides start from.
+    std::vector<MaterialHandle> modelMaterials;
+    /// The MaterialOverride the parts' materials were made with, if any.
+    std::optional<MaterialOverride> applied;
 };
 
 /// Models by file, imported in the background, as UE5 streams assets in:
@@ -75,6 +96,16 @@ public:
     [[nodiscard]] const Entry* find(std::string_view path) const;
     [[nodiscard]] bool loading() const;
 
+    [[nodiscard]] IRenderer& renderer() const { return *renderer_; }
+    /// Gives one instance the materials made for its MaterialOverride,
+    /// releasing those it had; kept here so they are released with the
+    /// instance (see releaseUnused).
+    void setInstanceMaterials(const ecs::World& world, ecs::Entity entity, std::vector<MaterialHandle> materials);
+    /// Releases the instance materials of `world`'s entities that are gone
+    /// or no longer have parts.
+    void releaseUnused(const ecs::World& world);
+    [[nodiscard]] usize instanceMaterialCount() const;
+
 private:
     struct Slot {
         Entry entry;
@@ -92,11 +123,22 @@ private:
     JobSystem* jobs_;
     std::filesystem::path base_;
     std::map<std::string, Slot, std::less<>> slots_;
+    struct InstanceKey {
+        const ecs::World* world;
+        ecs::Entity entity;
+        auto operator<=>(const InstanceKey& other) const {
+            return std::tie(world, entity.index, entity.generation) <=>
+                   std::tie(other.world, other.entity.index, other.entity.generation);
+        }
+        bool operator==(const InstanceKey& other) const = default;
+    };
+    std::map<InstanceKey, std::vector<MaterialHandle>> instanceMaterials_;
 };
 
 /// Gives each entity with a ModelInstance its model's nodes as Transient
 /// children, requesting the model from `library` first; a changed path
-/// replaces them. Call once a frame after library.update().
+/// replaces them. A MaterialOverride (added, changed or removed) remakes
+/// the instance's own materials. Call once a frame after library.update().
 void updateModelInstances(scene::Scene& scene, ModelLibrary& library);
 
 /// Creates the model's nodes under `owner` (as instantiateModel does under

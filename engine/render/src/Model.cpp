@@ -106,6 +106,7 @@ ModelResources uploadModel(IRenderer& renderer, const assets::ModelData& model, 
         desc.occlusionMap = textureFor(material.occlusionImage, TextureColorSpace::Linear);
         desc.emissiveMap = textureFor(material.emissiveImage, TextureColorSpace::Srgb);
         resources.materials.push_back(renderer.createMaterial(desc));
+        resources.materialDescs.push_back(desc);
         if (names != nullptr) {
             names->name(resources.materials.back(), std::format("{}/{}", prefix, itemName(model.materials, index)));
         }

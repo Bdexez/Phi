@@ -4,6 +4,7 @@
 #include <phi/physics/Physics.hpp>
 #include <phi/render/CameraShake.hpp>
 #include <phi/render/Components.hpp>
+#include <phi/render/ModelLibrary.hpp>
 #include <phi/scene/Components.hpp>
 
 namespace phi::editor {
@@ -32,6 +33,12 @@ ComponentEditors ComponentEditors::withEngineComponents() {
         .property("far", &render::Camera::farPlane).range(10.0, 5000.0)
         .property("primary", &render::Camera::primary);
     editors.add<render::MeshRenderer>("Mesh").property("visible", &render::MeshRenderer::visible);
+    editors.add<render::ModelInstance>("Model").property("file", &render::ModelInstance::path).readOnly();
+    editors.add<render::MaterialOverride>("Material")
+        .property("tint", &render::MaterialOverride::tint).color()
+        .property("metallic", &render::MaterialOverride::metallic).displayName("metallic (<0: model)").range(-1.0, 1.0)
+        .property("roughness", &render::MaterialOverride::roughness).displayName("roughness (<0: model)").range(-1.0, 1.0)
+        .property("emissive", &render::MaterialOverride::emissive).range(0.0, 20.0);
 
     editors.add<render::PointLight>("Point light")
         .property("color", &render::PointLight::color).color()

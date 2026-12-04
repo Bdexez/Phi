@@ -26,6 +26,20 @@ void addComponentSerializers(scene::ComponentSerializers& serializers) {
     serializers.add<ModelInstance>(
         "Model", [](const ModelInstance& model, Fields& out, const EntityRefs&) { out["path"] = model.path; },
         [](ModelInstance& model, const Fields& in, const EntityRefs&) { return parseField(in, "path", model.path); });
+    serializers.add<MaterialOverride>(
+        "MaterialOverride",
+        [](const MaterialOverride& look, Fields& out, const EntityRefs&) {
+            out["tint"] = formatField(look.tint);
+            out["metallic"] = formatField(look.metallic);
+            out["roughness"] = formatField(look.roughness);
+            out["emissive"] = formatField(look.emissive);
+        },
+        [](MaterialOverride& look, const Fields& in, const EntityRefs&) {
+            return parseAll([&] { return parseField(in, "tint", look.tint); },
+                            [&] { return parseField(in, "metallic", look.metallic); },
+                            [&] { return parseField(in, "roughness", look.roughness); },
+                            [&] { return parseField(in, "emissive", look.emissive); });
+        });
     serializers.add<Camera>(
         "Camera",
         [](const Camera& camera, Fields& out, const EntityRefs&) {
