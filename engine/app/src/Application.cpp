@@ -460,6 +460,14 @@ int Application::run(int argc, char** argv) {
     // Shares the mixer, which the audio module made: the module's code (and
     // the shared_ptr's control block) goes away when modules unload.
     state_->audio.reset();
+    // The services made here must not outlive the modules' libraries: a
+    // module that first used a component type created that type's pool in a
+    // scene's world, and destroying the pool runs the module's code. Only the
+    // registry holds them now, and it lets go before the libraries unload.
+    sceneManager.reset();
+    assetManager.reset();
+    jobs.reset();
+    vfs.reset();
     engine.shutdown();
     state_->scenes = nullptr;
     state_->assets = nullptr;

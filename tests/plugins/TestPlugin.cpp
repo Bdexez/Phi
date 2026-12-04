@@ -2,11 +2,18 @@
 
 #include <phi/core/Engine.hpp>
 #include <phi/core/Module.hpp>
+#include <phi/scene/Scene.hpp>
 
 #include <memory>
 
 namespace phi::tests {
 namespace {
+
+/// A component only this plugin knows: its pool, and the code that destroys
+/// it, live in the plugin's library.
+struct PluginOnlyComponent {
+    int value = 0;
+};
 
 class TestService final : public ITestService {
 public:
@@ -47,8 +54,9 @@ public:
 
         updateTask_ = ScopedTask(engine.scheduler(),
                                  engine.scheduler().add(Phase::Update, "test_plugin.update",
-                                                        [this](const FrameTime&) {
+                                                        [this, &engine](const FrameTime&) {
                                                             ++service_->updates;
+                                                            touchActiveWorld(engine);
                                                         }));
         return {};
     }
@@ -61,6 +69,22 @@ public:
     }
 
 private:
+    /// With `test_plugin.touch_world`, gives an entity of the active scene a
+    /// component of the plugin's own type, as a renderer or gameplay module
+    /// does when it first looks at a component type nobody used yet.
+    static void touchActiveWorld(Engine& engine) {
+        if (!engine.config().getBool("test_plugin.touch_world", false)) {
+            return;
+        }
+        auto* scenes = engine.services().tryGet<scene::SceneManager>();
+        scene::Scene* active = scenes != nullptr ? scenes->active() : nullptr;
+        if (active == nullptr) {
+            return;
+        }
+        const ecs::Entity entity = active->createEntity("plugin entity");
+        active->world().emplace<PluginOnlyComponent>(entity, PluginOnlyComponent{7});
+    }
+
     std::shared_ptr<TestService> service_;
     Subscription pingSubscription_;
     ScopedTask updateTask_;

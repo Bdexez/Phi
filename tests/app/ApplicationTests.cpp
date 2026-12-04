@@ -91,6 +91,18 @@ TEST(Application, CommandLineOverridesFileOverridesDefaults) {
     std::filesystem::remove(file);
 }
 
+// A module that is first to use a component type creates that type's pool in
+// the scene's world, with code from the module's library. The scenes must go
+// before the library is unloaded, or closing the application crashes (the
+// sandbox did, whenever the renderer had looked for decals or particles).
+TEST(Application, ClosesCleanlyWhenAModuleAddedComponentsToTheScene) {
+    ProbeApp app;
+    EXPECT_EQ(app.run({"--modules", "window_null,test_plugin", "--set", "test_plugin.touch_world=true",
+                       "--frames", "3"}),
+              0);
+    EXPECT_EQ(app.trace, (std::vector<std::string>{"start", "stop"}));
+}
+
 TEST(Application, ReportsProblemsThroughExitCodes) {
     ProbeApp badOption;
     EXPECT_EQ(badOption.run({"--no-such-option"}), 2);

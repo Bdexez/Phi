@@ -9,7 +9,7 @@ include(GoogleTest)
 # plugin in shared builds, statically registered otherwise).
 phi_add_module(test_plugin
     SOURCES plugins/TestPlugin.cpp
-    DEPS phi::core)
+    DEPS phi::core phi::scene)
 target_include_directories(phi_module_test_plugin PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 add_executable(phi_tests
