@@ -26,7 +26,7 @@ constexpr Vec4 kAxisColors[3] = {
 };
 constexpr Vec4 kHot{1.0f, 0.85f, 0.2f, 1.0f};
 constexpr Vec4 kSelection{1.0f, 0.62f, 0.15f, 1.0f};
-constexpr f32 kToolbarWidth = 200.0f;
+constexpr f32 kToolbarWidth = 220.0f;
 constexpr f32 kDetailsWidth = 300.0f;
 constexpr f32 kMargin = 12.0f;
 
@@ -454,10 +454,10 @@ void Editor::drawGizmo(const ecs::World& world, render::DebugDraw& draw, const r
 void Editor::drawPanels(ecs::World& world, render::DebugDraw& draw, const View& view) {
     ui_.begin(currentInput_, draw);
     ui_.panel("Editor", Vec2(kMargin), kToolbarWidth);
-    ui_.label(std::format("{}   snap {}", mode_ == GizmoMode::Translate ? "MOVE" : "ROTATE",
-                          snapping ? (mode_ == GizmoMode::Translate ? std::format("{:g} m", translateSnap)
-                                                                    : std::format("{:g} deg", glm::degrees(rotateSnap)))
-                                   : "off"));
+    ui_.label(std::format("{}, snap {}", mode_ == GizmoMode::Translate ? "Move" : "Rotate",
+                          !snapping                         ? std::string("off")
+                          : mode_ == GizmoMode::Translate   ? std::format("{:g} m", translateSnap)
+                                                            : std::format("{:g} deg", glm::degrees(rotateSnap))));
     if (ui_.button("Move (W)")) {
         mode_ = GizmoMode::Translate;
     }
@@ -480,7 +480,8 @@ void Editor::drawPanels(ecs::World& world, render::DebugDraw& draw, const View& 
         ui_.label(status_);
     }
     ui_.endPanel();
-    const f32 rows = 5.0f + (onSave ? 1.0f : 0.0f) + (status_.empty() ? 0.0f : 1.0f);
+    // Under the toolbar: its title, then a label, five widgets, Save and the status.
+    const f32 rows = 6.0f + (onSave ? 1.0f : 0.0f) + (status_.empty() ? 0.0f : 1.0f);
     drawOutliner(world, kMargin + ui::Context::kRowHeight + ui::Context::kPadding +
                             rows * (ui::Context::kRowHeight + ui::Context::kPadding) + 8.0f);
     drawDetails(world, view);
