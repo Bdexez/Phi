@@ -37,6 +37,34 @@ TEST(InputState, TracksKeyTransitionsPerFrame) {
     EXPECT_FALSE(input.keyDown(Key::Space));
 }
 
+TEST(InputState, CollectsTypedTextAndKeyRepeatsPerFrame) {
+    EventBus events;
+    InputState input(events);
+
+    input.beginFrame();
+    events.publish(TextEntered{'r'});
+    events.publish(TextEntered{'.'});
+    events.publish(TextEntered{0xe9});     // é: two UTF-8 bytes
+    events.publish(TextEntered{0x20ac});   // €: three
+    events.publish(TextEntered{0x1f600});  // an emoji: four
+    events.publish(TextEntered{'\b'});     // control characters are not text
+    events.publish(TextEntered{0xd800});   // nor lone surrogates
+    EXPECT_EQ(input.typedText(), "r.\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80");
+    input.beginFrame();
+    EXPECT_TRUE(input.typedText().empty());
+
+    // A held key repeats: a text field's Backspace acts on each repeat.
+    events.publish(KeyEvent{Key::Backspace, KeyAction::Press});
+    EXPECT_TRUE(input.keyRepeated(Key::Backspace));
+    input.beginFrame();
+    EXPECT_FALSE(input.keyRepeated(Key::Backspace));
+    EXPECT_FALSE(input.keyPressed(Key::Backspace));
+    events.publish(KeyEvent{Key::Backspace, KeyAction::Repeat});
+    EXPECT_TRUE(input.keyRepeated(Key::Backspace));
+    EXPECT_FALSE(input.keyPressed(Key::Backspace));  // still one press
+    EXPECT_TRUE(input.keyDown(Key::Backspace));
+}
+
 TEST(InputState, TracksMouseButtonTransitionsPerFrame) {
     EventBus events;
     InputState input(events);
@@ -150,6 +178,33 @@ TEST(InputActions, BindsKeysAndButtonsFromConfiguration) {
     events.publish(MouseButtonEvent{MouseButton::Left, false});
     EXPECT_FALSE(actions.down("fire"));
     EXPECT_TRUE(actions.released("fire"));
+}
+
+TEST(InputActions, BlockedActionsReadAsIdle) {
+    EventBus events;
+    InputState input(events);
+    InputActions actions(input);
+    ASSERT_TRUE(actions.bind("move_forward", "W, LeftStickUp").has_value());
+
+    input.beginFrame();
+    events.publish(KeyEvent{Key::W, KeyAction::Press});
+    ASSERT_TRUE(actions.down("move_forward"));
+
+    // Typing "w" into a console must not walk the player forward.
+    actions.setBlocked(true);
+    EXPECT_TRUE(actions.blocked());
+    EXPECT_FALSE(actions.down("move_forward"));
+    EXPECT_FALSE(actions.pressed("move_forward"));
+    EXPECT_FLOAT_EQ(actions.value("move_forward"), 0.0f);
+    input.beginFrame();
+    events.publish(KeyEvent{Key::W, KeyAction::Release});
+    EXPECT_FALSE(actions.released("move_forward"));
+
+    actions.setBlocked(false);
+    input.beginFrame();
+    events.publish(KeyEvent{Key::W, KeyAction::Press});
+    EXPECT_TRUE(actions.pressed("move_forward"));
+    EXPECT_FLOAT_EQ(actions.value("move_forward"), 1.0f);
 }
 
 TEST(InputActions, RebindingReplacesBindings) {

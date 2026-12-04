@@ -6,6 +6,8 @@
 
 #include <array>
 #include <bitset>
+#include <string>
+#include <string_view>
 
 namespace phi::platform {
 
@@ -31,6 +33,11 @@ public:
     [[nodiscard]] bool keyPressed(Key key) const;
     /// True only during the frame the key went up.
     [[nodiscard]] bool keyReleased(Key key) const;
+    /// True during a frame the key went down or auto-repeated while held, as
+    /// a text field's Backspace or arrow keys act.
+    [[nodiscard]] bool keyRepeated(Key key) const;
+    /// Text typed since beginFrame(), UTF-8 encoded (TextEntered events).
+    [[nodiscard]] std::string_view typedText() const { return typedText_; }
 
     [[nodiscard]] bool mouseButtonDown(MouseButton button) const;
     /// True only during the frame the button went down.
@@ -59,6 +66,8 @@ private:
     std::bitset<kKeyCount> keysDown_;
     std::bitset<kKeyCount> keysPressed_;
     std::bitset<kKeyCount> keysReleased_;
+    std::bitset<kKeyCount> keysRepeated_;
+    std::string typedText_;
     std::bitset<kButtonCount> buttonsDown_;
     std::bitset<kButtonCount> buttonsPressed_;
     std::bitset<kButtonCount> buttonsReleased_;
@@ -79,6 +88,7 @@ private:
     bool hasMousePosition_ = false;
 
     Subscription keySubscription_;
+    Subscription textSubscription_;
     Subscription buttonSubscription_;
     Subscription moveSubscription_;
     Subscription scrollSubscription_;

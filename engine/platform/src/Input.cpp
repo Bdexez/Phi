@@ -13,9 +13,34 @@ InputState::InputState(EventBus& events) {
         if (event.action == KeyAction::Press) {
             keysDown_.set(index);
             keysPressed_.set(index);
+            keysRepeated_.set(index);
+        } else if (event.action == KeyAction::Repeat) {
+            keysRepeated_.set(index);
         } else if (event.action == KeyAction::Release) {
             keysDown_.reset(index);
             keysReleased_.set(index);
+        }
+    });
+
+    textSubscription_ = events.subscribe<TextEntered>([this](const TextEntered& event) {
+        const u32 c = event.codepoint;
+        if (c < 0x20 || c == 0x7f || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff)) {
+            return;  // control characters and invalid code points are not text
+        }
+        if (c < 0x80) {
+            typedText_.push_back(static_cast<char>(c));
+        } else if (c < 0x800) {
+            typedText_.push_back(static_cast<char>(0xc0 | (c >> 6)));
+            typedText_.push_back(static_cast<char>(0x80 | (c & 0x3f)));
+        } else if (c < 0x10000) {
+            typedText_.push_back(static_cast<char>(0xe0 | (c >> 12)));
+            typedText_.push_back(static_cast<char>(0x80 | ((c >> 6) & 0x3f)));
+            typedText_.push_back(static_cast<char>(0x80 | (c & 0x3f)));
+        } else {
+            typedText_.push_back(static_cast<char>(0xf0 | (c >> 18)));
+            typedText_.push_back(static_cast<char>(0x80 | ((c >> 12) & 0x3f)));
+            typedText_.push_back(static_cast<char>(0x80 | ((c >> 6) & 0x3f)));
+            typedText_.push_back(static_cast<char>(0x80 | (c & 0x3f)));
         }
     });
 
@@ -92,6 +117,8 @@ InputState::InputState(EventBus& events) {
 void InputState::beginFrame() {
     keysPressed_.reset();
     keysReleased_.reset();
+    keysRepeated_.reset();
+    typedText_.clear();
     buttonsPressed_.reset();
     buttonsReleased_.reset();
     for (Gamepad& pad : gamepads_) {
@@ -115,6 +142,11 @@ bool InputState::keyPressed(Key key) const {
 bool InputState::keyReleased(Key key) const {
     const usize index = static_cast<usize>(key);
     return index < kKeyCount && keysReleased_.test(index);
+}
+
+bool InputState::keyRepeated(Key key) const {
+    const usize index = static_cast<usize>(key);
+    return index < kKeyCount && keysRepeated_.test(index);
 }
 
 bool InputState::mouseButtonDown(MouseButton button) const {

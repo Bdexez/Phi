@@ -70,6 +70,9 @@ public:
                                                                  : KeyAction::Repeat;
             from(window).events_->publish(KeyEvent{translated, keyAction});
         });
+        glfwSetCharCallback(handle_, [](GLFWwindow* window, unsigned int codepoint) {
+            from(window).events_->publish(TextEntered{codepoint});
+        });
         glfwSetMouseButtonCallback(handle_, [](GLFWwindow* window, int button, int action, int) {
             if (button < 0 || button >= static_cast<int>(MouseButton::Count)) {
                 return;

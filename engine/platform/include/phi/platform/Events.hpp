@@ -28,6 +28,12 @@ struct KeyEvent {
     KeyAction action = KeyAction::Press;
 };
 
+/// A character typed, after the keyboard layout and dead keys did their work
+/// (what a text field shows, unlike KeyEvent, which names physical keys).
+struct TextEntered {
+    u32 codepoint = 0;  ///< Unicode code point.
+};
+
 struct MouseButtonEvent {
     MouseButton button = MouseButton::Left;
     bool pressed = false;
