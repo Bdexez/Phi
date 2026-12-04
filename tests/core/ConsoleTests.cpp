@@ -78,3 +78,62 @@ TEST(Console, ExecutesCommandsAutocompletesAndListsHelp) {
     EXPECT_FALSE(console.execute("does.not.exist").has_value());
     EXPECT_FALSE(console.execute("r.Exposure not_a_float").has_value());
 }
+
+TEST(Console, ValidatorsRefuseValuesAndKeepTheCurrentOne) {
+    Console console;
+    ASSERT_TRUE(console.registerString("r.tonemap", "aces"));
+    ASSERT_TRUE(console.registerFloat("r.exposure", 1.0f));
+    int notified = 0;
+    ASSERT_TRUE(console.onChanged("r.tonemap", [&](const CVarValue&) { ++notified; }));
+    ASSERT_TRUE(console.addValidator("r.tonemap", [](const CVarValue& value) -> Result<> {
+        const std::string& name = std::get<std::string>(value);
+        if (name == "aces" || name == "agx") {
+            return {};
+        }
+        return fail("unknown tone mapper '{}'", name);
+    }));
+    EXPECT_FALSE(console.addValidator("no.such.cvar", [](const CVarValue&) -> Result<> { return {}; }));
+
+    const auto refused = console.execute("r.tonemap filmic");
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_NE(refused.error().message.find("filmic"), std::string::npos);
+    EXPECT_EQ(console.getString("r.tonemap"), "aces");
+    EXPECT_EQ(notified, 0);
+
+    EXPECT_TRUE(console.execute("r.tonemap agx").has_value());
+    EXPECT_EQ(console.getString("r.tonemap"), "agx");
+    EXPECT_EQ(notified, 1);
+
+    // Typed setters go through the same checks.
+    EXPECT_FALSE(console.setString("r.tonemap", "sepia").has_value());
+    EXPECT_EQ(console.getString("r.tonemap"), "agx");
+
+    // A float CVar never takes a value that is not a number.
+    EXPECT_FALSE(console.execute("r.exposure nan").has_value());
+    EXPECT_FALSE(console.execute("r.exposure inf").has_value());
+    EXPECT_FLOAT_EQ(console.getFloat("r.exposure"), 1.0f);
+}
+
+TEST(Console, RemovesCVarsAndCommands) {
+    Console console;
+    int calls = 0;
+    ASSERT_TRUE(console.registerBool("r.ssao", false));
+    ASSERT_TRUE(console.onChanged("r.ssao", [&](const CVarValue&) { ++calls; }));
+    ASSERT_TRUE(console.registerCommand("r.reload", "", [&](std::span<const std::string_view>) {
+        ++calls;
+        return std::string{};
+    }));
+
+    EXPECT_TRUE(console.remove("r.ssao"));
+    EXPECT_TRUE(console.remove("r.reload"));
+    EXPECT_FALSE(console.remove("r.ssao"));  // already gone
+    EXPECT_FALSE(console.hasCVar("r.ssao"));
+    EXPECT_FALSE(console.hasCommand("r.reload"));
+    EXPECT_FALSE(console.execute("r.ssao 1").has_value());
+    EXPECT_FALSE(console.execute("r.reload").has_value());
+    EXPECT_EQ(calls, 0);
+    EXPECT_TRUE(console.complete("r.").empty());
+
+    // The name is free again, for a module loaded anew.
+    EXPECT_TRUE(console.registerBool("r.ssao", true));
+}
