@@ -8,6 +8,7 @@
 #include <phi/core/JobSystem.hpp>
 #include <phi/core/Log.hpp>
 #include <phi/physics/Physics.hpp>
+#include <phi/render/CameraShake.hpp>
 #include <phi/scene/Serialization.hpp>
 #include <phi/platform/Events.hpp>
 #include <phi/ui/ConsoleOverlay.hpp>
@@ -486,6 +487,37 @@ int Application::run(int argc, char** argv) {
             }
         },
         1000);
+    // Camera shakes advance in game time: slow motion slows them, a pause
+    // holds them. Renderers draw shaking cameras from applyCameraShake.
+    scheduler.add(
+        Phase::PostUpdate, "camera_shake.update",
+        [this](const FrameTime& time) {
+            if (scene::Scene* active = state_->scenes->active()) {
+                render::updateCameraShakes(active->world(), static_cast<f32>(time.delta));
+            }
+        },
+        1010);
+    console->registerCommand(
+        "camera.shake", "Add trauma in [0, 1] to every CameraShake of the active scene: 'camera.shake 0.6'",
+        [this](std::span<const std::string_view> args) -> std::string {
+            f32 trauma = 0.5f;
+            if (!args.empty()) {
+                const auto [end, error] = std::from_chars(args[0].data(), args[0].data() + args[0].size(), trauma);
+                if (error != std::errc{} || end != args[0].data() + args[0].size() || !std::isfinite(trauma)) {
+                    return std::format("camera.shake: expected a trauma in [0, 1], got '{}'", args[0]);
+                }
+            }
+            scene::Scene* active = state_->scenes->active();
+            u32 shaken = 0;
+            if (active != nullptr) {
+                active->world().view<render::CameraShake>().each([&](render::CameraShake& shake) {
+                    shake.addTrauma(trauma);
+                    ++shaken;
+                });
+            }
+            return shaken == 0 ? std::string("camera.shake: no CameraShake in the active scene")
+                               : std::format("camera.shake: {} camera(s) shaken", shaken);
+        });
     // Particles leave from where their emitters now are.
     scheduler.add(
         Phase::PostUpdate, "particles.update",

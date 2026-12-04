@@ -9,6 +9,8 @@
 #include <phi/core/Log.hpp>
 #include <phi/physics/Physics.hpp>
 #include <phi/platform/Events.hpp>
+#include <phi/render/CameraShake.hpp>
+#include <phi/render/Renderer.hpp>
 
 #include <gtest/gtest.h>
 
@@ -181,6 +183,99 @@ TEST(Application, InGameConsoleTakesTheKeyboardWhileOpen) {
     disabled.script = {{{Key::GraveAccent}, "`"}, {{Key::Space}, ""}};
     EXPECT_EQ(disabled.run({"--set", "console.enabled=false", "--frames", "2"}), 0);
     EXPECT_EQ(disabled.jumpPressed, (std::vector<bool>{false, true}));
+}
+
+namespace {
+
+/// Records where the renderer put the eye, frame after frame.
+class EyeProbe final : public render::IRenderFeature {
+public:
+    explicit EyeProbe(std::vector<Vec3>& eyes) : eyes_(&eyes) {}
+    [[nodiscard]] std::string_view name() const override { return "probe.eye"; }
+    [[nodiscard]] i32 order() const override { return 0; }
+    Result<> onAttach(const render::RenderSetupContext&) override { return {}; }
+    void onDetach(rhi::IDevice&) override {}
+    void render(const render::RenderFrameContext& context) override { eyes_->push_back(context.camera.position); }
+
+private:
+    std::vector<Vec3>* eyes_;
+};
+
+class ShakeApp final : public app::Application {
+public:
+    std::vector<Vec3> eyes;      // where the renderer drew from
+    std::vector<Vec3> poses;     // where the camera entity was
+    std::string consoleLine;     // run after the first frame
+    std::string consoleReply;
+
+    int run(std::vector<std::string> arguments) {
+        arguments.insert(arguments.begin(), "probe");
+        std::vector<char*> argv;
+        for (std::string& argument : arguments) {
+            argv.push_back(argument.data());
+        }
+        log::setConsoleEnabled(false);
+        const int code = Application::run(static_cast<int>(argv.size()), argv.data());
+        log::setConsoleEnabled(true);
+        return code;
+    }
+
+protected:
+    void onConfigure(Config& config) override {
+        config.set("engine.modules", "window_null,rhi_null,renderer_forward");
+        config.set("engine.forced_delta", "0.1");
+    }
+    Result<> onStart() override {
+        if (const auto added = renderer().addFeature(std::make_unique<EyeProbe>(eyes)); !added) {
+            return added;
+        }
+        camera_ = scene().createEntity("camera");
+        scene().world().emplace<render::Camera>(camera_);
+        scene().world().get<scene::Transform>(camera_).position = Vec3(0.0f, 2.0f, 5.0f);
+        scene().world().emplace<render::CameraShake>(camera_).decayRate = 2.0f;  // calm after 0.5 s of trauma
+        return {};
+    }
+    void onUpdate(const FrameTime& time) override {
+        poses.push_back(scene().world().get<scene::Transform>(camera_).position);
+        if (time.frame == 1) {
+            const auto reply = console().execute(consoleLine);
+            consoleReply = reply ? *reply : reply.error().message;
+        }
+    }
+
+private:
+    ecs::Entity camera_;
+};
+
+}  // namespace
+
+TEST(Application, CameraShakesMoveTheViewNotTheCamera) {
+    ShakeApp app;
+    app.consoleLine = "camera.shake 1";
+    ASSERT_EQ(app.run({"--frames", "16"}), 0);
+    EXPECT_NE(app.consoleReply.find("1 camera"), std::string::npos) << app.consoleReply;
+    ASSERT_EQ(app.eyes.size(), 16u);
+
+    const Vec3 rest(0.0f, 2.0f, 5.0f);
+    EXPECT_EQ(app.eyes[0], rest);  // no trauma yet
+    // Shaken while the trauma lasts, by no more than the shake's offsets.
+    f32 largest = 0.0f;
+    for (usize frame = 2; frame < 6; ++frame) {
+        largest = std::max(largest, glm::length(app.eyes[frame] - rest));
+        EXPECT_LT(glm::length(app.eyes[frame] - rest), 0.25f);
+    }
+    EXPECT_GT(largest, 0.01f);
+    // Gameplay never saw the camera move, and the view settles back.
+    for (const Vec3& pose : app.poses) {
+        EXPECT_EQ(pose, rest);
+    }
+    EXPECT_EQ(app.eyes.back(), rest);
+
+    // Paused, a shake holds still instead of running on.
+    ShakeApp paused;
+    paused.consoleLine = "camera.shake 1";
+    ASSERT_EQ(paused.run({"--exec", "pause", "--frames", "6"}), 0);
+    EXPECT_EQ(paused.eyes[4], paused.eyes[5]);
 }
 
 TEST(Application, ReportsProblemsThroughExitCodes) {

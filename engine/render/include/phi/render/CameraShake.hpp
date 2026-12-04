@@ -10,8 +10,10 @@ class World;
 namespace phi::render {
 
 /// Trauma-based procedural camera shake (UE5 UCameraShakeBase / GDC trauma^2 model).
-/// Attach alongside `Camera` and call `updateCameraShakes(world, dt)`; apply
-/// `currentOffset` and `currentRotation` on top of the camera's base transform.
+/// Attach alongside `Camera`: Application runs `updateCameraShakes` every
+/// frame in game time (a pause freezes it) and renderers draw from
+/// `applyCameraShake` of the camera's WorldTransform, so the entity's own
+/// pose, which gameplay and physics read, never shakes.
 struct CameraShake {
     f32 trauma = 0.0f;                 ///< Current trauma in [0, 1]; intensity = trauma^2.
     f32 decayRate = 1.5f;              ///< Trauma decay per second.
@@ -25,6 +27,11 @@ struct CameraShake {
     void addTrauma(f32 amount);
     [[nodiscard]] f32 intensity() const { return trauma * trauma; }
 };
+
+/// The point of view a shaking camera sees from: `cameraWorld` moved by
+/// `currentOffset` and turned by `currentRotation`, both in the camera's
+/// own frame (x right, y up, z backward).
+[[nodiscard]] Mat4 applyCameraShake(const Mat4& cameraWorld, const CameraShake& shake);
 
 /// Advances all `CameraShake` components in `world`, decaying trauma and
 /// computing smooth multi-harmonic translational/rotational shake offsets.

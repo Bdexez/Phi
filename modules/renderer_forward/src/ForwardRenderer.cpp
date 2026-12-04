@@ -8,6 +8,7 @@
 #include <phi/assets/AssetManager.hpp>
 #include <phi/assets/Image.hpp>
 #include <phi/core/Log.hpp>
+#include <phi/render/CameraShake.hpp>
 #include <phi/render/Model.hpp>
 #include <phi/render/PostProcess.hpp>
 #include <phi/render/Shadows.hpp>
@@ -17,6 +18,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <utility>
 
 namespace phi::forward {
 
@@ -1386,7 +1388,10 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
                 [&](ecs::Entity entity, const render::Camera& candidate,
                     const scene::WorldTransform& transform) {
                     if (candidate.primary && entity.index < chosen) {
-                        camera = render::makeCameraData(transform.matrix, candidate, aspect);
+                        const auto* shake = std::as_const(*activeWorld).tryGet<render::CameraShake>(entity);
+                        camera = render::makeCameraData(
+                            shake != nullptr ? render::applyCameraShake(transform.matrix, *shake) : transform.matrix,
+                            candidate, aspect);
                         activeLens = candidate;
                         chosen = entity.index;
                     }
