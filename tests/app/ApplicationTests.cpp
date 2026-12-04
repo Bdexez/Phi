@@ -405,6 +405,13 @@ TEST(Application, LevelsAreSavedAndOpenedAgainAfterARestart) {
     // `save <file>` wrote another file, which is the level from then on.
     EXPECT_EQ(*fs::readTextFile(folder / "copy.ini"), text);
 
+    // `import` finds a relative name in the level's folder too.
+    std::filesystem::create_directories(folder / "models");
+    { std::ofstream(folder / "models" / "rock.gltf") << "{}"; }
+    LevelApp third;
+    ASSERT_EQ(third.run({"--level", file, "--frames", "2", "--exec", "import models/rock.gltf; save"}), 0);
+    EXPECT_NE(fs::readTextFile(file)->find("Model.path = models/rock.gltf"), std::string::npos);
+
     // A damaged level is refused, saying where.
     {
         std::ofstream(folder / "broken.ini") << "[entity.0]\nTransform.position = 1 two 3\n";
@@ -424,6 +431,8 @@ public:
     usize coinsWhilePlaying = 99;
     usize coinsBackInEditor = 99;
     Vec3 crateAfterUndo{-1.0f};
+    Vec3 eyeBack{-1.0f};       ///< The camera's position back in the editor.
+    Vec3 eyeDrawnBack{-1.0f};  ///< Where it is drawn from then.
     bool undid = false;
 
     int run(std::vector<std::string> arguments) {
@@ -483,6 +492,11 @@ protected:
                     if (!crates.empty()) {
                         crateAfterUndo = w.get<scene::Transform>(crates.front()).position;
                     }
+                    const auto eyes = scene().findAll("Camera");
+                    if (!eyes.empty()) {
+                        eyeBack = w.get<scene::Transform>(eyes.front()).position;
+                        eyeDrawnBack = Vec3(w.get<scene::WorldTransform>(eyes.front()).matrix[3]);
+                    }
                     break;
                 }
                 default: break;
@@ -506,6 +520,8 @@ TEST(Application, PlayingStartsFromACopyOfTheLevel) {
     EXPECT_EQ(probe.coinsBackInEditor, 1u);  // the level as it was before playing
     EXPECT_TRUE(probe.undid);
     EXPECT_EQ(probe.crateAfterUndo, Vec3(0.0f));
+    EXPECT_EQ(probe.eyeBack, Vec3(0.0f, 1.7f, 0.0f));  // where it was before playing
+    EXPECT_EQ(probe.eyeDrawnBack, Vec3(0.0f, 1.7f, 0.0f));
 }
 
 TEST(Application, StatCommandsDrawTimingsOnScreen) {

@@ -39,9 +39,14 @@ struct Collected {
 
 void updateRotators(ecs::World& world, f32 delta);
 
-/// Collects what is within reach of `player` (a world position); returns
-/// what was collected, in no particular order.
-std::vector<Collected> updateCollectibles(ecs::World& world, const Vec3& player);
+/// How far the player's body reaches below their eyes.
+inline constexpr f32 kPlayerHeight = 1.7f;
+
+/// Collects what is within reach of the player, whose eyes are at `eyes`
+/// (a world position) and whose body stands `height` below them: what is
+/// within its radius of that upright segment, on the ground as well as at
+/// eye level. Returns what was collected, in no particular order.
+std::vector<Collected> updateCollectibles(ecs::World& world, const Vec3& eyes, f32 height = kPlayerHeight);
 
 [[nodiscard]] usize collectibleCount(const ecs::World& world);
 

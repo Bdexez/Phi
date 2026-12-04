@@ -44,6 +44,16 @@ TEST(Gameplay, CollectiblesArePickedUpWithinReach) {
     EXPECT_FALSE(world.alive(part));
     EXPECT_TRUE(world.alive(far));
     EXPECT_TRUE(gameplay::updateCollectibles(world, Vec3(0.0f)).empty());
+
+    // On the ground, under eyes 1.7 m up: the body reaches it.
+    const ecs::Entity low = coin("Low", Vec3(0.5f, 0.0f, 20.0f), 1.0f);
+    EXPECT_TRUE(gameplay::updateCollectibles(world, Vec3(0.0f, 1.7f, 18.0f)).empty());  // 2 m away
+    EXPECT_EQ(gameplay::updateCollectibles(world, Vec3(0.0f, 1.7f, 20.0f)).size(), 1u);
+    EXPECT_FALSE(world.alive(low));
+    // Over the head: only within the radius of the eyes.
+    coin("High", Vec3(0.0f, 4.0f, 30.0f), 1.0f);
+    EXPECT_TRUE(gameplay::updateCollectibles(world, Vec3(0.0f, 1.7f, 30.0f)).empty());
+    EXPECT_EQ(gameplay::updateCollectibles(world, Vec3(0.0f, 3.2f, 30.0f)).size(), 1u);
 }
 
 TEST(Gameplay, ComponentsAreSavedWithTheLevel) {

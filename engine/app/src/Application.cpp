@@ -286,12 +286,18 @@ struct Application::State {
         if (extension != ".gltf" && extension != ".glb" && extension != ".GLTF" && extension != ".GLB") {
             return std::format("'{}' is not a glTF model (.gltf or .glb)", file.string());
         }
+        // A relative name is looked for from where the engine runs, then
+        // from the level's folder (where the level keeps its models).
         std::error_code ec;
-        if (!std::filesystem::exists(file, ec)) {
+        std::filesystem::path found = file;
+        if (!std::filesystem::exists(found, ec) && file.is_relative() && !levelFile.empty()) {
+            found = levelFile.parent_path() / file;
+        }
+        if (!std::filesystem::exists(found, ec)) {
             return std::format("'{}' does not exist", file.string());
         }
         setEditing(true);
-        const std::string path = modelPath(file);
+        const std::string path = modelPath(found);
         editor->placeModel(scenes->active()->world(), editorView(), path);
         return std::format("placed {}", path);
     }

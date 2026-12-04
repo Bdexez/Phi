@@ -1,5 +1,7 @@
 #include <phi/gameplay/Gameplay.hpp>
 
+#include <algorithm>
+
 #include <phi/scene/Components.hpp>
 #include <phi/scene/Scene.hpp>
 
@@ -16,11 +18,14 @@ void updateRotators(ecs::World& world, f32 delta) {
     });
 }
 
-std::vector<Collected> updateCollectibles(ecs::World& world, const Vec3& player) {
+std::vector<Collected> updateCollectibles(ecs::World& world, const Vec3& eyes, f32 height) {
     std::vector<ecs::Entity> reached;
     std::as_const(world).view<const Collectible, const scene::WorldTransform>().each(
         [&](ecs::Entity entity, const Collectible& collectible, const scene::WorldTransform& placed) {
-            if (glm::length(Vec3(placed.matrix[3]) - player) <= collectible.radius) {
+            const Vec3 at(placed.matrix[3]);
+            // The body's point nearest to it, from the feet up to the eyes.
+            const Vec3 body(eyes.x, std::clamp(at.y, eyes.y - std::max(height, 0.0f), eyes.y), eyes.z);
+            if (glm::length(at - body) <= collectible.radius) {
                 reached.push_back(entity);
             }
         });
