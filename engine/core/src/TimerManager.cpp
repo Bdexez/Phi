@@ -4,6 +4,14 @@
 #include <cmath>
 
 namespace phi {
+namespace {
+
+/// Deadlines within this of the clock count as reached: summing frame
+/// deltas leaves rounding error (0.25 - 5 x 0.05 is 1.4e-17, not 0), and a
+/// timer must not slip a whole frame for it.
+constexpr f64 kDueTolerance = 1e-9;
+
+}  // namespace
 
 TimerHandle TimerManager::setTimer(f64 rateSeconds, Callback callback, bool loop, f64 firstDelay) {
     if (!callback) {
@@ -87,7 +95,7 @@ void TimerManager::tick(f64 deltaSeconds) {
             continue;
         }
         entry->remaining -= deltaSeconds;
-        if (entry->remaining > 0.0) {
+        if (entry->remaining > kDueTolerance) {
             continue;
         }
 
@@ -106,7 +114,7 @@ void TimerManager::tick(f64 deltaSeconds) {
         int fired = 0;
         while (fired < kMaxFiresPerTick) {
             TimerEntry* current = timers_.get(handle);
-            if (current == nullptr || current->paused || current->remaining > 0.0) {
+            if (current == nullptr || current->paused || current->remaining > kDueTolerance) {
                 break;
             }
             current->remaining += current->rate;
