@@ -270,8 +270,9 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
         wantSsr && (!ssrTarget_.valid() || boundDepth_ != depthTarget);
     const bool needDofAllocation =
         wantDof && (!dofTarget_.valid() || boundDepth_ != depthTarget);
+    const bool needFxaaAllocation = settings_.antialiasing && !toneMapped_.valid();
     if (scene_.valid() && sceneExtent_ == extent && !needBloomAllocation &&
-        !needSsaoAllocation && !needSsrAllocation && !needDofAllocation) {
+        !needSsaoAllocation && !needSsrAllocation && !needDofAllocation && !needFxaaAllocation) {
         return scene_;
     }
     releaseTargets(device);
@@ -576,7 +577,7 @@ void PostProcess::prepare(rhi::ICommandList& commands, rhi::BindGroupHandle fram
 
 void PostProcess::apply(rhi::ICommandList& commands, rhi::TextureHandle output, Extent2D extent,
                         const render::PostProcessSettings& active) const {
-    if (!toneMapped_.valid()) {
+    if (!settings_.antialiasing || !toneMapped_.valid()) {
         toneMap(commands, output, extent, active);
         return;
     }

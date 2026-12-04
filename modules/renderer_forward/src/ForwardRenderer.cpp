@@ -370,7 +370,11 @@ Result<> ForwardRenderer::initialize() {
     if (const auto added = addFeature(std::make_unique<MeshFeature>(*this)); !added) {
         return added;
     }
-    return addFeature(std::make_unique<ParticleFeature>());
+    if (const auto added = addFeature(std::make_unique<ParticleFeature>()); !added) {
+        return added;
+    }
+    registerConsoleVariables();
+    return {};
 }
 
 void ForwardRenderer::shutdown() {
@@ -378,6 +382,7 @@ void ForwardRenderer::shutdown() {
         return;
     }
     initialized_ = false;
+    unregisterConsoleVariables();
     device_.waitIdle();
 
     for (auto& feature : features_) {

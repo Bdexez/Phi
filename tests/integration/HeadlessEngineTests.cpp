@@ -7,6 +7,7 @@
 #include <phi/assets/Audio.hpp>
 #include <phi/audio/Mixer.hpp>
 #include <phi/assets/Image.hpp>
+#include <phi/core/Console.hpp>
 #include <phi/core/Engine.hpp>
 #include <phi/core/FileSystem.hpp>
 #include <phi/core/Log.hpp>
@@ -57,6 +58,8 @@ struct TestEngine {
         vfs->mount("engine", fs::executableDirectory() / "assets" / "engine");
         engine->services().provide<VirtualFileSystem>(vfs);
         engine->services().provide<assets::AssetManager>(std::make_shared<assets::AssetManager>(*vfs));
+        console = std::make_shared<Console>();
+        engine->services().provide<Console>(console);
         auto sceneManager = std::make_shared<scene::SceneManager>();
         scenes = sceneManager.get();
         scenes->create("main");
@@ -108,6 +111,7 @@ struct TestEngine {
     }
 
     std::unique_ptr<Engine> engine;
+    std::shared_ptr<Console> console;  ///< Outlives the engine, to check what modules leave in it.
     scene::SceneManager* scenes = nullptr;
     std::string loadError;
     std::string initError;
@@ -2919,5 +2923,100 @@ TEST(VulkanHeadless, InstancedMeshDrawsBatchInSingleDrawCall) {
     const u8* center = img->pixels.data() + ((img->height / 2) * img->width + img->width / 2) * 4;
     EXPECT_GT(center[1], 180);
     EXPECT_EQ(test.device().lastFrameStats().drawCalls, 1u);
+    EXPECT_EQ(test.device().validationErrorCount(), 0u);
+}
+
+TEST(HeadlessEngine, RendererRegistersConsoleVariablesAndRemovesThemOnShutdown) {
+    Config config;
+    config.set("renderer.hdr", "true");
+    config.set("renderer.ssao", "true");
+    config.set("renderer.tonemap", "agx");
+    TestEngine test({"window_null", "rhi_null", "renderer_forward"}, config);
+    ASSERT_TRUE(test.ready()) << test.loadError << test.initError;
+    const std::shared_ptr<Console> console = test.console;
+
+    // Startup values come from the renderer.* configuration.
+    EXPECT_TRUE(console->getBool("r.ssao"));
+    EXPECT_EQ(console->getString("r.tonemap"), "agx");
+    EXPECT_FLOAT_EQ(console->getFloat("r.exposure"), 1.0f);
+    EXPECT_GE(console->complete("r.").size(), 20u);
+
+    // Values outside what the renderer takes are refused, and say why.
+    const auto badTonemap = console->execute("r.tonemap filmic");
+    ASSERT_FALSE(badTonemap.has_value());
+    EXPECT_NE(badTonemap.error().message.find("aces"), std::string::npos);
+    EXPECT_FALSE(console->execute("r.bloom.intensity 3").has_value());
+    EXPECT_TRUE(console->execute("r.ssr 1").has_value());
+    test.populate(1);
+    test.engine->tick();  // renders with the new settings
+
+    test.engine->shutdown();
+    EXPECT_FALSE(console->hasCVar("r.ssao"));
+    EXPECT_TRUE(console->complete("r.").empty());
+}
+
+TEST(VulkanHeadless, ConsoleVariablesChangeTheImageWhileRunning) {
+    Config config;
+    config.set("rhi.validation", "true");
+    config.set("renderer.hdr", "true");
+    config.set("renderer.bloom", "false");
+    config.set("renderer.antialiasing", "none");
+    config.set("renderer.tonemap", "none");
+    log::setLevel(log::Level::Warn);
+    TestEngine test({"window_null", "rhi_vulkan", "renderer_forward"}, config);
+    log::setLevel(log::Level::Info);
+    if (!test.ready()) {
+        GTEST_SKIP() << "Vulkan is not available here: " << test.loadError << test.initError;
+    }
+    test.populate(0);  // camera at z = 6 looking down -Z
+    const ecs::Entity sun = test.scene().createEntity("sun");
+    test.world().emplace<render::DirectionalLight>(
+        sun, render::DirectionalLight{.direction = Vec3(0.0f, 0.0f, -1.0f),
+                                      .color = Vec3(1.0f),
+                                      .intensity = 1.0f,
+                                      .ambient = Vec3(0.0f),
+                                      .castShadows = false});
+    render::MaterialDesc red;
+    red.baseColor = Vec4(0.8f, 0.1f, 0.05f, 1.0f);
+    red.specular = 0.0f;
+    const ecs::Entity wall = test.scene().createEntity("wall");
+    test.world().get<scene::Transform>(wall).scale = Vec3(20.0f, 20.0f, 1.0f);
+    test.world().emplace<render::MeshRenderer>(wall, test.renderer().createMesh(assets::makeCube()),
+                                               test.renderer().createMaterial(red));
+
+    const auto center = [&]() -> std::array<int, 3> {
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "phi_tests_cvars.png";
+        test.renderer().requestScreenshot(path);
+        test.engine->tick();
+        const auto png = fs::readBinaryFile(path);
+        std::filesystem::remove(path);
+        const auto image = png ? assets::decodePng(*png) : Result<assets::ImageData>{};
+        if (!image) {
+            return {-1, -1, -1};
+        }
+        const u8* pixel = image->pixels.data() + ((image->height / 2) * image->width + image->width / 2) * 4;
+        return {pixel[0], pixel[1], pixel[2]};
+    };
+
+    test.engine->tick();
+    const auto lit = center();
+    ASSERT_GT(lit[0], 60);
+    EXPECT_GT(lit[0], lit[1] + 40);  // red
+
+    // Same scene, same frame setup: only the console changed.
+    ASSERT_TRUE(test.console->execute("r.exposure 0.25").has_value());
+    const auto darker = center();
+    EXPECT_LT(darker[0], lit[0] - 30);
+
+    ASSERT_TRUE(test.console->execute("r.exposure 1").has_value());
+    ASSERT_TRUE(test.console->execute("r.saturation 0").has_value());
+    const auto gray = center();
+    EXPECT_NEAR(gray[0], gray[1], 3);
+    EXPECT_NEAR(gray[1], gray[2], 3);
+
+    // Turning FXAA on at run time makes its target on the next frame.
+    ASSERT_TRUE(test.console->execute("r.fxaa 1").has_value());
+    const auto smoothed = center();
+    EXPECT_NEAR(smoothed[0], gray[0], 3);
     EXPECT_EQ(test.device().validationErrorCount(), 0u);
 }
