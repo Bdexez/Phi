@@ -39,6 +39,7 @@ ComponentEditors ComponentEditors::withEngineComponents() {
         .property("metallic", &render::MaterialOverride::metallic).displayName("metallic (<0: model)").range(-1.0, 1.0)
         .property("roughness", &render::MaterialOverride::roughness).displayName("roughness (<0: model)").range(-1.0, 1.0)
         .property("emissive", &render::MaterialOverride::emissive).range(0.0, 20.0);
+    editors.allowAdding<render::MaterialOverride>();
 
     editors.add<render::PointLight>("Point light")
         .property("color", &render::PointLight::color).color()
@@ -132,6 +133,8 @@ ComponentEditors ComponentEditors::withEngineComponents() {
         .property("end size", &particles::ParticleEmitter::endSize).range(0.0, 5.0)
         .property("additive", &particles::ParticleEmitter::additive)
         .property("emitting", &particles::ParticleEmitter::emitting);
+    editors.allowAdding<render::PointLight>();
+    editors.allowAdding<render::SpotLight>();
     return editors;
 }
 

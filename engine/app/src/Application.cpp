@@ -234,6 +234,7 @@ struct Application::State {
     Console* console = nullptr;
     TimerManager* timers = nullptr;
     Subscription closeSubscription;
+    Subscription dropSubscription;
     std::unique_ptr<audio::AudioSystem> audio;  ///< When an audio module provides a mixer.
     std::unique_ptr<ui::ConsoleOverlay> consoleOverlay;  ///< When a window module provides input.
     bool consoleHasKeyboard = false;                     ///< This frame.
@@ -248,6 +249,45 @@ struct Application::State {
     std::string editorKey;
     f64 resumeScale = 1.0;  ///< The game's time scale before the editor paused it.
     bool cursorCaptured = false;
+
+    /// What the editor looks through in the active scene.
+    [[nodiscard]] phi::editor::Editor::View editorView() const {
+        const auto* drawer = engine->services().tryGet<render::IRenderer>();
+        return {primaryCamera(scenes->active()->world()), drawer != nullptr ? drawer->renderExtent() : Extent2D{1280, 720},
+                drawer};
+    }
+
+    /// A model file as a level refers to it: from the level's folder when
+    /// it is inside it (the level can then move with its models).
+    [[nodiscard]] std::string modelPath(const std::filesystem::path& file) const {
+        const std::filesystem::path absolute = std::filesystem::absolute(file).lexically_normal();
+        if (!levelFile.empty()) {
+            const std::filesystem::path relative = absolute.lexically_relative(levelFile.parent_path());
+            if (!relative.empty() && *relative.begin() != "..") {
+                return relative.generic_string();
+            }
+        }
+        return absolute.generic_string();
+    }
+
+    /// Places a model file in front of the camera, the editor open.
+    std::string importModel(const std::filesystem::path& file) {
+        if (editor == nullptr || scenes->active() == nullptr) {
+            return "no level editor here";
+        }
+        const std::string extension = file.extension().string();
+        if (extension != ".gltf" && extension != ".glb" && extension != ".GLTF" && extension != ".GLB") {
+            return std::format("'{}' is not a glTF model (.gltf or .glb)", file.string());
+        }
+        std::error_code ec;
+        if (!std::filesystem::exists(file, ec)) {
+            return std::format("'{}' does not exist", file.string());
+        }
+        setEditing(true);
+        const std::string path = modelPath(file);
+        editor->placeModel(scenes->active()->world(), editorView(), path);
+        return std::format("placed {}", path);
+    }
 
     /// Opens or closes the editor: game time stops while it is open.
     void setEditing(bool editing) {
@@ -595,6 +635,18 @@ int Application::run(int argc, char** argv) {
             state_->editorKey = "F8";
         }
         state_->editor = std::make_unique<phi::editor::Editor>();
+        state_->editor->serializers = &state_->levelSerializers;
+        console->registerCommand("import", "Place a glTF model (.gltf or .glb) in front of the camera: import <file>",
+                                 [this](std::span<const std::string_view> args) -> std::string {
+                                     return args.empty() ? std::string("import <file>")
+                                                         : state_->importModel(std::filesystem::path(args[0]));
+                                 });
+        state_->dropSubscription = engine.events().subscribe<platform::FilesDropped>(
+            [this](const platform::FilesDropped& dropped) {
+                for (const std::string& path : dropped.paths) {
+                    log::info("editor", "{}", state_->importModel(path));
+                }
+            });
         console->registerCommand("editor", "Open or close the level editor (the game pauses while it is open)",
                                  [this](std::span<const std::string_view>) -> std::string {
                                      state_->setEditing(!state_->editor->active());
@@ -949,6 +1001,7 @@ int Application::run(int argc, char** argv) {
     }
 
     state_->closeSubscription.reset();
+    state_->dropSubscription.reset();
     services.remove<platform::InputActions>();  // refers to the window module's InputState
     // Shares the mixer, which the audio module made: the module's code (and
     // the shared_ptr's control block) goes away when modules unload.

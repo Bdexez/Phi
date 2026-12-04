@@ -28,6 +28,13 @@ public:
         /// A copy of a component, and putting one back.
         std::function<std::any(const void*)> copy;
         std::function<void(void*, const std::any&)> assign;
+        /// Gives the entity the component (a copy of `value`), and takes it away.
+        std::function<void(ecs::World&, ecs::Entity, const std::any&)> put;
+        std::function<void(ecs::World&, ecs::Entity)> remove;
+        /// A default-made one, for adding it from the Details panel.
+        std::function<std::any()> make;
+        /// Offered by the Details panel's "Add" buttons.
+        bool addable = false;
     };
 
     /// Registers `T` under `title`; declare its editable properties on the
@@ -43,6 +50,15 @@ public:
             .assign = [](void* component, const std::any& value) {
                 *static_cast<T*>(component) = std::any_cast<const T&>(value);
             },
+            .put = [](ecs::World& world, ecs::Entity entity, const std::any& value) {
+                if (T* existing = world.tryGet<T>(entity)) {
+                    *existing = std::any_cast<const T&>(value);
+                } else {
+                    world.emplace<T>(entity, std::any_cast<const T&>(value));
+                }
+            },
+            .remove = [](ecs::World& world, ecs::Entity entity) { world.remove<T>(entity); },
+            .make = [] { return std::any(T{}); },
         });
         return registry_.registerType<T>(std::move(title));
     }
@@ -58,6 +74,15 @@ public:
     /// sky and fog, post-process volumes, decals, camera shakes, rigid
     /// bodies and colliders, particle emitters.
     [[nodiscard]] static ComponentEditors withEngineComponents();
+
+    /// Lets the Details panel add `T` to entities that lack it (lights,
+    /// a material override...).
+    template <class T>
+    void allowAdding() {
+        for (Entry& entry : entries_) {
+            entry.addable = entry.addable || entry.type == typeId<T>();
+        }
+    }
 
     [[nodiscard]] const reflect::TypeRegistry& registry() const { return registry_; }
     [[nodiscard]] std::span<const Entry> entries() const { return entries_; }

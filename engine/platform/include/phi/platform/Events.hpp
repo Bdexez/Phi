@@ -3,6 +3,9 @@
 #include <phi/core/Types.hpp>
 #include <phi/platform/KeyCodes.hpp>
 
+#include <string>
+#include <vector>
+
 namespace phi::platform {
 
 class IWindow;
@@ -21,6 +24,12 @@ struct WindowResized {
 struct WindowFocusChanged {
     IWindow* window = nullptr;
     bool focused = false;
+};
+
+/// Files dragged from the desktop and dropped on the window.
+struct FilesDropped {
+    IWindow* window = nullptr;
+    std::vector<std::string> paths;
 };
 
 struct KeyEvent {

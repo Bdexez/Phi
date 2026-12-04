@@ -5,9 +5,14 @@
 #include <phi/platform/Events.hpp>
 #include <phi/platform/Window.hpp>
 #include <phi/render/Components.hpp>
+#include <phi/render/ModelLibrary.hpp>
+#include <phi/render/Serialization.hpp>
+#include <phi/scene/Serialization.hpp>
 #include <phi/scene/Components.hpp>
 
 #include <gtest/gtest.h>
+
+#include <algorithm>
 
 using namespace phi;
 using platform::Key;
@@ -291,4 +296,104 @@ TEST_F(EditorScene, PicksInFramebufferPixelsOnHighDpiDisplays) {
     EXPECT_EQ(editor.pick(world, dense, platform::toFramebufferPixels(lampInWindow, {1280, 720}, {2560, 1440})), lamp);
     // Unconverted, the click lands elsewhere (up and left).
     EXPECT_NE(editor.pick(world, dense, lampInWindow), lamp);
+}
+
+namespace {
+
+scene::ComponentSerializers editorSerializers() {
+    scene::ComponentSerializers serializers = scene::ComponentSerializers::withSceneComponents();
+    render::addComponentSerializers(serializers);
+    physics::addComponentSerializers(serializers);
+    return serializers;
+}
+
+}  // namespace
+
+TEST_F(EditorScene, ClickingAPlacedModelSelectsTheWholeModel) {
+    // A placed model's part: Transient, under the entity placing it.
+    const ecs::Entity model = world.create();
+    world.emplace<scene::Name>(model, "Statue");
+    world.emplace<scene::Transform>(model).position = Vec3(-3.0f, 0.0f, 0.0f);
+    world.emplace<render::ModelInstance>(model, "statue.gltf");
+    const ecs::Entity part = world.create();
+    world.emplace<scene::Transform>(part);
+    world.emplace<scene::Parent>(part, model);
+    world.emplace<scene::Transient>(part);
+    world.emplace<render::PointLight>(part);  // something pickable (a mesh needs a renderer)
+    settle();
+    world.get<scene::WorldTransform>(part).matrix = world.get<scene::WorldTransform>(model).matrix;
+    EXPECT_EQ(editor.pick(world, view(), pixelOf(Vec3(-3.0f, 0.0f, 0.0f))), model);
+}
+
+TEST_F(EditorScene, PlacesDuplicatesAndDeletesWithUndo) {
+    const scene::ComponentSerializers serializers = editorSerializers();
+    editor.serializers = &serializers;
+    frame();
+    const usize before = world.entityCount();
+
+    // Placed in front of the camera, on the ground it looks down at.
+    const ecs::Entity cube = editor.place(world, view(), "Cube", [](ecs::World& in, ecs::Entity entity) {
+        in.emplace<render::ModelInstance>(entity, "shape:cube");
+    });
+    EXPECT_EQ(world.entityCount(), before + 1);
+    EXPECT_EQ(editor.selected(), cube);
+    EXPECT_NEAR(world.get<scene::Transform>(cube).position.y, 0.0f, 1e-4f);
+    EXPECT_LT(world.get<scene::Transform>(cube).position.z, 10.0f);
+
+    // Moved, then duplicated beside itself under the next free name.
+    world.get<scene::Transform>(cube).position = Vec3(2.0f, 0.0f, 1.0f);
+    editor.record(editor::Editor::Change(cube, typeId<scene::Transform>(), std::any(scene::Transform{}),
+                                         std::any(world.get<scene::Transform>(cube))));
+    const ecs::Entity copy = editor.duplicateSelected(world);
+    ASSERT_TRUE(world.alive(copy));
+    EXPECT_EQ(world.get<scene::Name>(copy).value, "Cube 2");
+    EXPECT_EQ(world.get<render::ModelInstance>(copy).path, "shape:cube");
+    EXPECT_EQ(world.get<scene::Transform>(copy).position, Vec3(3.0f, 0.0f, 1.0f));
+    EXPECT_EQ(editor.selected(), copy);
+    EXPECT_TRUE(editor.undo(world));  // the copy goes
+    EXPECT_FALSE(world.alive(copy));
+
+    // Deleted (with Delete), then brought back by undo: a new entity, which
+    // the older steps now refer to.
+    editor.select(world, cube);
+    frame(platform::KeyEvent{Key::Delete, KeyAction::Press});
+    EXPECT_FALSE(world.alive(cube));
+    EXPECT_EQ(world.entityCount(), before);
+    ASSERT_TRUE(editor.undo(world));
+    const ecs::Entity back = editor.selected();
+    ASSERT_TRUE(world.alive(back));
+    EXPECT_EQ(world.get<scene::Name>(back).value, "Cube");
+    EXPECT_EQ(world.get<scene::Transform>(back).position, Vec3(2.0f, 0.0f, 1.0f));
+    ASSERT_TRUE(editor.undo(world));  // the move, on the entity brought back
+    EXPECT_EQ(world.get<scene::Transform>(back).position, Vec3(0.0f));
+    ASSERT_TRUE(editor.undo(world));  // the placing
+    EXPECT_FALSE(world.alive(back));
+    EXPECT_EQ(world.entityCount(), before);
+    // And all of it again.
+    ASSERT_TRUE(editor.redo(world));
+    ASSERT_TRUE(editor.redo(world));
+    const ecs::Entity again = editor.selected();
+    EXPECT_EQ(world.get<scene::Transform>(again).position, Vec3(2.0f, 0.0f, 1.0f));
+    ASSERT_TRUE(editor.redo(world));  // deleted again
+    EXPECT_FALSE(world.alive(again));
+    EXPECT_EQ(world.entityCount(), before);
+}
+
+TEST_F(EditorScene, AddedComponentsAreTakenAwayByUndo) {
+    frame();
+    render::MaterialOverride gold;
+    gold.tint = Vec3(1.0f, 0.8f, 0.2f);
+    world.emplace<render::MaterialOverride>(crate, gold);
+    editor.record(editor::Editor::Change(crate, typeId<render::MaterialOverride>(), {}, std::any(gold)));
+    ASSERT_TRUE(editor.undo(world));
+    EXPECT_FALSE(world.has<render::MaterialOverride>(crate));
+    ASSERT_TRUE(editor.redo(world));
+    ASSERT_TRUE(world.has<render::MaterialOverride>(crate));
+    EXPECT_EQ(world.get<render::MaterialOverride>(crate).tint, gold.tint);
+    // The Details panel offers what can be added.
+    const auto entries = editor.components().entries();
+    const auto offered = std::ranges::count_if(entries, [](const editor::ComponentEditors::Entry& entry) {
+        return entry.addable;
+    });
+    EXPECT_GE(offered, 3);  // a material override and lights
 }

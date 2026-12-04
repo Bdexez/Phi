@@ -130,6 +130,7 @@ protected:
                 .property("speed", &sandbox::Spin::speed)
                 .range(-10.0, 10.0);
             editing->onSave = [this] { saveScene(); };
+            editing->serializers = &serializers_;  // the sandbox's components too, for duplicating and undo
         }
         if (demo_) {
             // In game time: slow motion slows the throws, a pause stops them.

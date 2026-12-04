@@ -7,6 +7,7 @@
 #include <phi/platform/Input.hpp>
 #include <phi/render/DebugDraw.hpp>
 #include <phi/render/Renderer.hpp>
+#include <phi/scene/Serialization.hpp>
 #include <phi/ui/Ui.hpp>
 
 #include <any>
@@ -33,8 +34,14 @@ enum class GizmoMode : u8 { Translate, Rotate };
 ///     selection
 ///   - Ctrl+Z undoes, Ctrl+Y (or Ctrl+Shift+Z) redoes, Ctrl+S saves (when
 ///     the application gave a save action)
+///   - the Add panel places basic shapes and lights in front of the camera,
+///     placeModel() a glTF file; Ctrl+D duplicates the selection, Delete
+///     deletes it; the Details panel adds lights and a material override
+///   - clicking a placed model selects the whole model, not one of its parts
 ///
-/// Every edit (a drag, a slider pulled, a box ticked) is one undo step.
+/// Every edit (a drag, a slider pulled, a box ticked, an entity added or
+/// deleted) is one undo step; adding and deleting entities need
+/// `serializers`, which bring deleted entities back.
 /// Shortcuts (W, E, F, Ctrl+Z...) go by the letter printed on the key, so
 /// Ctrl+Z is Ctrl+Z on AZERTY; flying goes by position, so W A S D is
 /// Z Q S D there, which the toolbar shows. The toolbar has buttons too.
@@ -77,15 +84,53 @@ public:
     /// Saves the level (Ctrl+S and the toolbar's button); unset, the editor
     /// offers no saving.
     std::function<void()> onSave;
+    /// How entities are written and read back: needed to add, duplicate
+    /// and delete entities (undo brings deleted ones back from text).
+    const scene::ComponentSerializers* serializers = nullptr;
+
+    // --- Placing ---------------------------------------------------------------
+
+    /// Creates an entity named `name` in front of the camera (on the ground
+    /// when the view looks down at it), selects it, and records it for undo.
+    /// `setup` gives it its components.
+    ecs::Entity place(ecs::World& world, const View& view, std::string_view name,
+                      const std::function<void(ecs::World&, ecs::Entity)>& setup);
+    /// Places a glTF file (a render::ModelInstance) in front of the camera.
+    ecs::Entity placeModel(ecs::World& world, const View& view, const std::string& path);
+    /// Copies the selection (and what is attached below it) beside it, and
+    /// selects the copy.
+    ecs::Entity duplicateSelected(ecs::World& world);
+    /// Deletes the selection and what is attached below it.
+    bool deleteSelected(ecs::World& world);
 
     // --- Undo -------------------------------------------------------------------
 
-    /// One component of one entity, as it was and as it became.
+    /// One component of one entity, as it was and as it became (empty:
+    /// the entity did not have it). Or, with `hierarchy`, an entity and
+    /// what is attached below it, created (`created`) or deleted.
     struct Change {
+        Change() = default;
+        Change(ecs::Entity entity_, TypeId type_, std::any before_, std::any after_)
+            : entity(entity_), type(type_), before(std::move(before_)), after(std::move(after_)) {}
+        /// An entity and what is attached below it, created or deleted.
+        static Change hierarchyOf(ecs::Entity root, std::vector<ecs::Entity> members, ecs::Entity parent,
+                                  bool created) {
+            Change change;
+            change.entity = root;
+            change.members = std::move(members);
+            change.parent = parent;
+            change.created = created;
+            return change;
+        }
+
         ecs::Entity entity;
         TypeId type = 0;
         std::any before;
         std::any after;
+        std::string hierarchy;  ///< The entities as scene-file text, to make them again.
+        std::vector<ecs::Entity> members;  ///< Their handles, in the text's order.
+        ecs::Entity parent;  ///< The root's parent, outside the text.
+        bool created = false;
     };
     /// Records an edit made outside the editor, so Ctrl+Z reverts it.
     void record(Change change);
@@ -150,7 +195,15 @@ private:
     void focus(ecs::World& world, const View& view);
     [[nodiscard]] render::BoundingSphere boundsOf(const ecs::World& world, const View& view, ecs::Entity entity) const;
     void commitPending(ecs::World& world);
-    void apply(ecs::World& world, const Change& change, bool forward);
+    void apply(ecs::World& world, Change& change, bool forward);
+    /// Makes a deleted hierarchy again from its text; the history's handles
+    /// for it are updated to the new entities.
+    void restore(ecs::World& world, Change& change);
+    /// The selection's hierarchy (Transient parts left out) and its text.
+    [[nodiscard]] std::vector<ecs::Entity> savedBranch(const ecs::World& world, ecs::Entity root) const;
+    [[nodiscard]] Vec3 placement(const ecs::World& world, const View& view) const;
+    void drawAddPanel(ecs::World& world, const View& view);
+    [[nodiscard]] std::string changeTitle(const Change& change) const;
 
     ComponentEditors components_;
     ui::Context ui_;
@@ -166,6 +219,8 @@ private:
     std::string status_;
     std::string flyHint_;
     usize outlinerPage_ = 0;
+    bool addOpen_ = false;  ///< The Add panel is shown.
+    usize outlinerRows_ = kOutlinerPage;  ///< As many as fit in the view.
 };
 
 /// The matrix placing `entity` in the world now, from its Transform and its

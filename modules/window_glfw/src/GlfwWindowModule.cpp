@@ -94,6 +94,14 @@ public:
             GlfwWindow& self = from(window);
             self.events_->publish(WindowFocusChanged{&self, focused == GLFW_TRUE});
         });
+        glfwSetDropCallback(handle_, [](GLFWwindow* window, int count, const char** paths) {
+            GlfwWindow& self = from(window);
+            FilesDropped dropped{&self, {}};
+            for (int i = 0; i < count; ++i) {
+                dropped.paths.emplace_back(paths[i]);
+            }
+            self.events_->publish(dropped);
+        });
         glfwSetKeyCallback(handle_, [](GLFWwindow* window, int key, int scancode, int action, int) {
             const Key translated = translateKey(key);
             if (translated == Key::Unknown) {
