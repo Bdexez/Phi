@@ -347,6 +347,16 @@ struct Decoder {
         }
         mcusPerLine = (width + 8 * hMax - 1) / (8 * hMax);
         mcusPerColumn = (height + 8 * vMax - 1) / (8 * vMax);
+        // Every block takes at least two bits (a DC size and an end of
+        // block): a header claiming more blocks than the file can hold is
+        // damaged, and allocating for it could take gigabytes.
+        u64 blocks = 0;
+        for (const Component& component : components) {
+            blocks += static_cast<u64>(mcusPerLine) * component.h * mcusPerColumn * component.v;
+        }
+        if (blocks * 2 > (static_cast<u64>(bytes.size()) + 64) * 8) {
+            return fail("jpeg: {} x {} is more than the file's {} bytes can hold", width, height, bytes.size());
+        }
         for (Component& component : components) {
             component.blocksPerLine = mcusPerLine * component.h;
             component.blocksPerColumn = mcusPerColumn * component.v;

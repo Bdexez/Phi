@@ -76,6 +76,20 @@ TEST(Jpeg, RefusesWhatItCannotDecodeSayingWhy) {
     for (usize size = 0; size < kColor420.size(); size += 7) {
         (void)assets::decodeJpeg(std::span(kColor420).first(size));
     }
+    // A header claiming a huge image the data cannot hold: refused before
+    // anything that size is allocated.
+    std::vector<u8> huge = kGray;
+    for (usize i = 0; i + 8 < huge.size(); ++i) {
+        if (huge[i] == 0xFF && huge[i + 1] == 0xC0) {
+            huge[i + 5] = huge[i + 7] = 0x3F;  // 16 K lines of 16 K pixels
+            huge[i + 6] = huge[i + 8] = 0xFF;
+            break;
+        }
+    }
+    const auto refused = assets::decodeJpeg(huge);
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_NE(refused.error().message.find("can hold"), std::string::npos) << refused.error().message;
+
     // Damaged entropy-coded data: an error or an image, never a crash.
     std::vector<u8> damaged = kColor444Restarts;
     for (usize i = damaged.size() / 2; i < damaged.size() - 2; i += 3) {

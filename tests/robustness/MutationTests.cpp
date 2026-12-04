@@ -34,6 +34,8 @@ using namespace phi;
 
 namespace {
 
+#include "../assets/JpegVectors.inc"
+
 constexpr int kMutations = 20000;  // per decoder: under a second, under two with ASan
 
 /// Corrupts `data` with a few random edits: byte changes, bit flips,
@@ -120,6 +122,12 @@ TEST(Robustness, ImageDecodersSurviveCorruptFiles) {
     }
     ASSERT_TRUE(assets::decodeTga(tga).has_value());
     fuzz(tga, false, 2, [](const std::vector<u8>& input) { (void)assets::decodeTga(input); });
+
+    // JPEG: subsampled, and with restart markers (made by libjpeg).
+    ASSERT_TRUE(assets::decodeJpeg(kColor420).has_value());
+    fuzz(kColor420, false, 12, [](const std::vector<u8>& input) { (void)assets::decodeImage(input); });
+    ASSERT_TRUE(assets::decodeJpeg(kColor444Restarts).has_value());
+    fuzz(kColor444Restarts, false, 13, [](const std::vector<u8>& input) { (void)assets::decodeJpeg(input); });
 }
 
 TEST(Robustness, WavDecoderSurvivesCorruptFiles) {
