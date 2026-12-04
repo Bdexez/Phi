@@ -783,6 +783,14 @@ TEST(HeadlessEngine, ModelLibraryUploadsOneTexturePerFrame) {
     EXPECT_TRUE(library.loading());
     EXPECT_EQ(library.update(), std::vector<std::string>{"textured.gltf"});
     EXPECT_FALSE(library.loading());
+
+    // Built-in shapes need no file.
+    library.request("shape:cube");
+    library.request("shape:teapot");
+    library.finishAll();
+    ASSERT_EQ(library.find("shape:cube")->state, render::ModelLibrary::State::Ready);
+    EXPECT_EQ(library.find("shape:cube")->resources.meshes.size(), 1u);
+    EXPECT_EQ(library.find("shape:teapot")->state, render::ModelLibrary::State::Failed);
     const render::ModelLibrary::Entry* entry = library.find("textured.gltf");
     ASSERT_EQ(entry->state, render::ModelLibrary::State::Ready) << entry->error;
     ASSERT_EQ(entry->resources.textures.size(), 3u);  // albedo, normal (same image, linear), emissive

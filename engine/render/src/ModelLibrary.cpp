@@ -4,6 +4,7 @@
 #include <phi/core/Log.hpp>
 
 #include <chrono>
+#include <optional>
 
 namespace phi::render {
 
@@ -21,11 +22,52 @@ ModelLibrary::~ModelLibrary() {
     }
 }
 
+namespace {
+
+constexpr std::string_view kShapePrefix = "shape:";
+
+/// A built-in shape as a one-node model, or nothing for an unknown name.
+std::optional<assets::ModelData> shapeModel(std::string_view shape) {
+    assets::MeshData mesh;
+    if (shape == "cube") {
+        mesh = assets::makeCube(1.0f);
+    } else if (shape == "plane") {
+        mesh = assets::makePlane(1.0f, 1.0f);
+    } else if (shape == "sphere") {
+        mesh = assets::makeSphere(0.5f);
+    } else {
+        return std::nullopt;
+    }
+    assets::ModelData model;
+    assets::ModelMesh& modelMesh = model.meshes.emplace_back();
+    modelMesh.name = std::string(shape);
+    modelMesh.primitives.push_back({std::move(mesh), 0});
+    model.materials.emplace_back().name = "default";
+    assets::ModelNode& node = model.nodes.emplace_back();
+    node.name = std::string(shape);
+    node.mesh = 0;
+    model.roots = {0};
+    return model;
+}
+
+}  // namespace
+
 void ModelLibrary::request(std::string_view path) {
     if (slots_.contains(path)) {
         return;
     }
     Slot& slot = slots_[std::string(path)];
+    if (path.starts_with(kShapePrefix)) {
+        std::promise<Result<assets::ModelData>> done;
+        const std::string_view shape = path.substr(kShapePrefix.size());
+        if (auto model = shapeModel(shape)) {
+            done.set_value(std::move(*model));
+        } else {
+            done.set_value(fail("unknown shape '{}' (cube, plane or sphere)", shape));
+        }
+        slot.pending = done.get_future();
+        return;
+    }
     std::filesystem::path file(path);
     if (file.is_relative()) {
         file = base_ / file;

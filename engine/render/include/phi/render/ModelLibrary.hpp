@@ -21,7 +21,9 @@ namespace phi::render {
 /// as children, made by updateModelInstances once the library has imported
 /// it. Scene files keep only the path; the children are Transient, made
 /// again when the level loads. Relative paths are from the library's
-/// base directory (the level's folder).
+/// base directory (the level's folder). "shape:cube" (1 m), "shape:plane"
+/// (1 m, facing up) and "shape:sphere" (1 m across) are built in, for
+/// blocking out a level as with UE5's basic shapes.
 struct ModelInstance {
     std::string path;
 };
