@@ -205,6 +205,7 @@ struct Application::State {
     scene::SceneManager* scenes = nullptr;
     assets::AssetManager* assets = nullptr;
     Console* console = nullptr;
+    TimerManager* timers = nullptr;
     Subscription closeSubscription;
     std::unique_ptr<audio::AudioSystem> audio;  ///< When an audio module provides a mixer.
     std::unique_ptr<ui::ConsoleOverlay> consoleOverlay;  ///< When a window module provides input.
@@ -248,6 +249,11 @@ render::IRenderer& Application::renderer() {
 Console& Application::console() {
     PHI_ASSERT(state_->console != nullptr, "the console only exists while run() is executing");
     return *state_->console;
+}
+
+TimerManager& Application::timers() {
+    PHI_ASSERT(state_->timers != nullptr, "timers only exist while run() is executing");
+    return *state_->timers;
 }
 
 platform::InputState* Application::input() {
@@ -367,6 +373,10 @@ int Application::run(int argc, char** argv) {
     registerEngineCommands(*console, engine);
     services.provide<Console>(console);
 
+    auto timerManager = std::make_shared<TimerManager>();
+    state_->timers = timerManager.get();
+    services.provide<TimerManager>(timerManager);
+
     auto sceneManager = std::make_shared<scene::SceneManager>();
     state_->scenes = sceneManager.get();
     sceneManager->create("main");
@@ -434,6 +444,10 @@ int Application::run(int argc, char** argv) {
             }
         });
     }
+    // Timers that come due this frame fire before the game's update sees it.
+    scheduler.add(
+        Phase::Update, "app.timers",
+        [this](const FrameTime& time) { state_->timers->tick(time.delta); }, -50);
     scheduler.add(Phase::Update, "app.update", [this](const FrameTime& time) { onUpdate(time); });
     scheduler.add(Phase::FixedUpdate, "app.fixed_update",
                   [this](const FrameTime& time) { onFixedUpdate(time); });
@@ -635,6 +649,8 @@ int Application::run(int argc, char** argv) {
     // scene's world, and destroying the pool runs the module's code. Only the
     // registry holds them now, and it lets go before the libraries unload.
     sceneManager.reset();
+    timerManager->clearAll();  // callbacks may hold module code
+    timerManager.reset();
     console.reset();
     assetManager.reset();
     jobs.reset();
@@ -643,6 +659,7 @@ int Application::run(int argc, char** argv) {
     state_->scenes = nullptr;
     state_->assets = nullptr;
     state_->console = nullptr;
+    state_->timers = nullptr;
     state_->engine.reset();
     return exitCode;
 }

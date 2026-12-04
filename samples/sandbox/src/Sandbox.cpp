@@ -120,6 +120,10 @@ protected:
         sounds_.start(engine());
         sparks_.start(engine());
         demo_ = engine().config().getBool("sandbox.demo", false);
+        if (demo_) {
+            // In game time: slow motion slows the throws, a pause stops them.
+            (void)timers().setTimer(0.4, [this] { demoThrow(); }, true);
+        }
         // Hard impacts nearby shake the view, harder the harder and closer
         // they hit (the engine advances and renders the shake).
         impacts_ = engine().events().subscribe<physics::Collision>([this](const physics::Collision& event) {
@@ -143,9 +147,6 @@ protected:
         }
         hud_.update(engine(), time, scene().world().entityCount(), actions(), window());
         sparks_.update(scene().world());
-        if (demo_) {
-            runDemo(time);
-        }
         const sandbox::PanelRequests requests = panel_.draw(engine(), scene().world(), input(),
                                                             {platformMoving_, sparks_.enabled, debugView_});
         if (requests.throwCrate) {
@@ -335,12 +336,7 @@ private:
 
     /// Demo mode: a throw every 0.4 s of game time, balls and crates in turn,
     /// sweeping from left to right, as someone at the controls would.
-    void runDemo(const FrameTime& time) {
-        demoClock_ += time.delta;
-        if (demoClock_ < 0.4) {
-            return;
-        }
-        demoClock_ = 0.0;
+    void demoThrow() {
         scene::Transform* eye = scene().world().tryGet<scene::Transform>(camera_);
         if (eye == nullptr) {
             return;
@@ -673,7 +669,6 @@ private:
     f64 platformTime_ = 0.0;  ///< Paused with the platform.
     bool platformMoving_ = true;
     bool demo_ = false;
-    f64 demoClock_ = 0.0;
     u32 demoThrows_ = 0;
     u32 demoReloads_ = 0;
     FileWatcher watcher_;

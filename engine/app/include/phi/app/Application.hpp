@@ -3,6 +3,7 @@
 #include <phi/assets/AssetManager.hpp>
 #include <phi/core/Console.hpp>
 #include <phi/core/Engine.hpp>
+#include <phi/core/TimerManager.hpp>
 #include <phi/platform/Actions.hpp>
 #include <phi/platform/Input.hpp>
 #include <phi/platform/Window.hpp>
@@ -79,6 +80,11 @@ protected:
     /// = false to disable it) opens it in game, blocking actions() while
     /// it is open.
     [[nodiscard]] Console& console();
+    /// Timers in game time (also the `phi::TimerManager` service), like
+    /// UE5's world timer manager: `timers().setTimer(2.0, [this] { ... })`.
+    /// They advance before onUpdate, slow down with slow motion and hold
+    /// still while paused.
+    [[nodiscard]] TimerManager& timers();
     /// Aborts with a clear message if no renderer module is loaded.
     [[nodiscard]] render::IRenderer& renderer();
     /// Null when no window module is loaded.

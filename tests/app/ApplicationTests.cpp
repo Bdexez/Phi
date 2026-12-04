@@ -34,11 +34,13 @@ public:
     int updates = 0;
     f64 lastTimeScale = -1.0;
     bool registerCVar = false;
+    bool startTimers = false;
     /// Per frame, from the first: keys tapped and text typed, injected after
     /// the window module's input phase as a player would type them.
     std::vector<std::pair<std::vector<platform::Key>, std::string>> script;
     std::vector<bool> jumpPressed;   // per frame
     std::vector<bool> leavePressed;  // per frame
+    std::vector<std::pair<u64, f64>> timerFires;  // (frame, game time) when the probe's timers fired
     f32 gameSpeed = 0.0f;  // the probe's own CVar, as a game registers one
 
     int run(std::vector<std::string> arguments) {
@@ -78,6 +80,15 @@ protected:
                 for (const char c : text) {
                     engine().events().publish(platform::TextEntered{static_cast<u32>(c)});
                 }
+            });
+        }
+        if (startTimers) {
+            // A one-shot after 0.25 s and a looping one every 0.1 s, stopped
+            // by the one-shot.
+            const TimerHandle loop = timers().setTimer(0.1, [this] { timerFires.emplace_back(0, 0.1); }, true);
+            (void)timers().setTimer(0.25, [this, loop] {
+                timerFires.emplace_back(engine().time().frame, engine().time().elapsed);
+                timers().clearTimer(loop);
             });
         }
         if (registerCVar) {
@@ -276,6 +287,29 @@ TEST(Application, CameraShakesMoveTheViewNotTheCamera) {
     paused.consoleLine = "camera.shake 1";
     ASSERT_EQ(paused.run({"--exec", "pause", "--frames", "6"}), 0);
     EXPECT_EQ(paused.eyes[4], paused.eyes[5]);
+}
+
+TEST(Application, TimersFireInGameTime) {
+    ProbeApp app;
+    app.startTimers = true;
+    // 0.05 s frames: the one-shot is due at 0.25 s, during the fifth frame.
+    ASSERT_EQ(app.run({"--set", "engine.forced_delta=0.05", "--frames", "10"}), 0);
+    ASSERT_EQ(app.timerFires.size(), 3u);  // the loop at 0.1 and 0.2, then the one-shot
+    EXPECT_EQ(app.timerFires.back().first, 4u);
+    EXPECT_NEAR(app.timerFires.back().second, 0.25, 1e-9);
+
+    // In slow motion, twice the frames for the same game time.
+    ProbeApp slow;
+    slow.startTimers = true;
+    ASSERT_EQ(slow.run({"--set", "engine.forced_delta=0.05", "--exec", "slomo 0.5", "--frames", "20"}), 0);
+    ASSERT_FALSE(slow.timerFires.empty());
+    EXPECT_EQ(slow.timerFires.back().first, 9u);
+
+    // Paused, nothing fires.
+    ProbeApp paused;
+    paused.startTimers = true;
+    ASSERT_EQ(paused.run({"--set", "engine.forced_delta=0.05", "--exec", "pause", "--frames", "20"}), 0);
+    EXPECT_TRUE(paused.timerFires.empty());
 }
 
 TEST(Application, ReportsProblemsThroughExitCodes) {
