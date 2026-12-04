@@ -8,6 +8,7 @@
 #include <phi/core/Json.hpp>
 #include <phi/core/Log.hpp>
 #include <phi/physics/Physics.hpp>
+#include <phi/platform/Events.hpp>
 
 #include <gtest/gtest.h>
 
@@ -31,6 +32,11 @@ public:
     int updates = 0;
     f64 lastTimeScale = -1.0;
     bool registerCVar = false;
+    /// Per frame, from the first: keys tapped and text typed, injected after
+    /// the window module's input phase as a player would type them.
+    std::vector<std::pair<std::vector<platform::Key>, std::string>> script;
+    std::vector<bool> jumpPressed;   // per frame
+    std::vector<bool> leavePressed;  // per frame
     f32 gameSpeed = 0.0f;  // the probe's own CVar, as a game registers one
 
     int run(std::vector<std::string> arguments) {
@@ -50,12 +56,28 @@ protected:
         config.set("engine.modules", "window_null");
         config.set("probe.layer", "application");
         config.set("input.jump", "Space");
+        config.set("input.leave", "Escape");
     }
     Result<> onStart() override {
         trace.push_back("start");
         seen = engine().config();
         hadActions = actions() != nullptr;
         jumpBound = hadActions && actions()->has("jump");
+        if (!script.empty()) {
+            engine().scheduler().add(Phase::PreUpdate, "probe.keyboard", [this](const FrameTime& time) {
+                if (time.frame >= script.size()) {
+                    return;
+                }
+                const auto& [keys, text] = script[time.frame];
+                for (const platform::Key key : keys) {
+                    engine().events().publish(platform::KeyEvent{key, platform::KeyAction::Press});
+                    engine().events().publish(platform::KeyEvent{key, platform::KeyAction::Release});
+                }
+                for (const char c : text) {
+                    engine().events().publish(platform::TextEntered{static_cast<u32>(c)});
+                }
+            });
+        }
         if (registerCVar) {
             console().registerFloat("game.speed", 1.0f, "Probe speed");
             console().onChanged("game.speed", [this](const CVarValue& value) { gameSpeed = std::get<f32>(value); });
@@ -68,6 +90,10 @@ protected:
     void onUpdate(const FrameTime&) override {
         ++updates;
         lastTimeScale = engine().timeScale();
+        if (actions() != nullptr) {
+            jumpPressed.push_back(actions()->pressed("jump"));
+            leavePressed.push_back(actions()->pressed("leave"));
+        }
     }
     void onStop() override {
         trace.push_back("stop");
@@ -133,6 +159,28 @@ TEST(Application, RunsConsoleLinesFromTheCommandLine) {
     ProbeApp quitting;
     EXPECT_EQ(quitting.run({"--exec", "quit", "--frames", "50"}), 0);
     EXPECT_EQ(quitting.updates, 1);
+}
+
+TEST(Application, InGameConsoleTakesTheKeyboardWhileOpen) {
+    using platform::Key;
+    ProbeApp app;
+    app.script = {
+        {{Key::GraveAccent}, "`"},            // 0: opens it
+        {{Key::Space}, "slomo 0.25"},         // 1: typed into it, not a jump
+        {{Key::Enter}, ""},                   // 2: runs the line
+        {{Key::Escape}, ""},                  // 3: closes it, without "leave"
+        {{Key::Space, Key::Escape}, ""},      // 4: the game has the keys again
+    };
+    EXPECT_EQ(app.run({"--frames", "5"}), 0);
+    EXPECT_DOUBLE_EQ(app.lastTimeScale, 0.25);
+    EXPECT_EQ(app.jumpPressed, (std::vector<bool>{false, false, false, false, true}));
+    EXPECT_EQ(app.leavePressed, (std::vector<bool>{false, false, false, false, true}));
+
+    // console.enabled = false: the key is the game's.
+    ProbeApp disabled;
+    disabled.script = {{{Key::GraveAccent}, "`"}, {{Key::Space}, ""}};
+    EXPECT_EQ(disabled.run({"--set", "console.enabled=false", "--frames", "2"}), 0);
+    EXPECT_EQ(disabled.jumpPressed, (std::vector<bool>{false, true}));
 }
 
 TEST(Application, ReportsProblemsThroughExitCodes) {

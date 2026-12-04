@@ -200,12 +200,12 @@ void ConsoleOverlay::draw(render::DebugDraw& draw, f32 width, f32 height) {
     }
     constexpr f32 kMargin = 8.0f;
     const f32 bottom = std::max(std::round(height * 0.45f), kLineHeight * 4.0f);
-    draw.screenRect({0.0f, 0.0f}, {width, bottom}, {0.03f, 0.04f, 0.07f, 0.86f});
+    draw.screenRect({0.0f, 0.0f}, {width, bottom}, {0.01f, 0.012f, 0.02f, 0.95f});
     draw.screenRect({0.0f, bottom}, {width, bottom + 2.0f}, {0.35f, 0.6f, 0.95f, 1.0f});
 
     // The line being typed, at the bottom, with a caret.
     const f32 inputTop = bottom - kLineHeight - 2.0f;
-    draw.screenRect({0.0f, inputTop - 3.0f}, {width, bottom}, {0.08f, 0.1f, 0.16f, 0.95f});
+    draw.screenRect({0.0f, inputTop - 3.0f}, {width, bottom}, {0.04f, 0.05f, 0.09f, 1.0f});
     const std::string prompt = std::format("> {}", input_);
     draw.screenText({kMargin, inputTop}, prompt, kTextHeight, colorOf(Tone::Input));
     const f32 caretX = kMargin + render::DebugDraw::textWidth(prompt, kTextHeight) + 3.0f;
@@ -231,7 +231,7 @@ void ConsoleOverlay::draw(render::DebugDraw& draw, f32 width, f32 height) {
     }
     const f32 top = bottom + 4.0f;
     draw.screenRect({kMargin, top}, {kMargin * 3.0f + widest, top + kLineHeight * static_cast<f32>(entries.size()) + 4.0f},
-                    {0.06f, 0.08f, 0.13f, 0.92f});
+                    {0.02f, 0.025f, 0.045f, 0.95f});
     for (usize i = 0; i < entries.size(); ++i) {
         draw.screenText({kMargin * 2.0f, top + 4.0f + kLineHeight * static_cast<f32>(i)}, entries[i], kTextHeight,
                         colorOf(Tone::Output));

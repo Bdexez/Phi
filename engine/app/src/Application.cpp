@@ -10,6 +10,7 @@
 #include <phi/physics/Physics.hpp>
 #include <phi/scene/Serialization.hpp>
 #include <phi/platform/Events.hpp>
+#include <phi/ui/ConsoleOverlay.hpp>
 
 #include <algorithm>
 #include <charconv>
@@ -205,6 +206,7 @@ struct Application::State {
     Console* console = nullptr;
     Subscription closeSubscription;
     std::unique_ptr<audio::AudioSystem> audio;  ///< When an audio module provides a mixer.
+    std::unique_ptr<ui::ConsoleOverlay> consoleOverlay;  ///< When a window module provides input.
 };
 
 Application::Application() : state_(std::make_unique<State>()) {}
@@ -393,6 +395,44 @@ int Application::run(int argc, char** argv) {
 
     // --- Frame tasks ---------------------------------------------------------------
     Scheduler& scheduler = engine.scheduler();
+    // The in-game console, before the game reads its input: while it is
+    // open, typing must not drive the game's actions.
+    if (auto* inputState = services.tryGet<platform::InputState>();
+        inputState != nullptr && config.getBool("console.enabled", true)) {
+        const std::string keyName = config.getString("console.key", "GraveAccent");
+        platform::Key key = platform::Key::GraveAccent;
+        if (const auto parsed = platform::parseKey(keyName)) {
+            key = *parsed;
+        } else {
+            log::warn("app", "console.key: unknown key '{}'; using GraveAccent", keyName);
+        }
+        state_->consoleOverlay = std::make_unique<ui::ConsoleOverlay>(*console, key);
+        scheduler.add(
+            Phase::Update, "app.console",
+            [this, inputState](const FrameTime&) {
+                Engine& running = *state_->engine;
+                ui::ConsoleOverlay& overlay = *state_->consoleOverlay;
+                // Still blocked the frame it closes, or the Escape that
+                // closed it would also reach the game (often as "quit").
+                const bool wasOpen = overlay.open();
+                const bool open = overlay.update(*inputState);
+                if (auto* bindings = running.services().tryGet<platform::InputActions>()) {
+                    bindings->setBlocked(wasOpen || open);
+                }
+            },
+            -100);
+        // Drawn once the game has drawn its own interface, so it stays on top.
+        scheduler.add(Phase::PreRender, "app.console_draw", [this](const FrameTime&) {
+            Engine& running = *state_->engine;
+            auto* debug = running.services().tryGet<render::DebugDraw>();
+            auto* drawer = running.services().tryGet<render::IRenderer>();
+            if (state_->consoleOverlay->open() && debug != nullptr && drawer != nullptr) {
+                const Extent2D extent = drawer->renderExtent();
+                state_->consoleOverlay->draw(*debug, static_cast<f32>(extent.width),
+                                             static_cast<f32>(extent.height));
+            }
+        });
+    }
     scheduler.add(Phase::Update, "app.update", [this](const FrameTime& time) { onUpdate(time); });
     scheduler.add(Phase::FixedUpdate, "app.fixed_update",
                   [this](const FrameTime& time) { onFixedUpdate(time); });
@@ -557,6 +597,7 @@ int Application::run(int argc, char** argv) {
     // Shares the mixer, which the audio module made: the module's code (and
     // the shared_ptr's control block) goes away when modules unload.
     state_->audio.reset();
+    state_->consoleOverlay.reset();  // its log sink, and the console it uses
     // The services made here must not outlive the modules' libraries: a
     // module that first used a component type created that type's pool in a
     // scene's world, and destroying the pool runs the module's code. Only the

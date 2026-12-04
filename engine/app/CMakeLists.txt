@@ -12,6 +12,7 @@ phi_add_library(app
         phi::physics
         phi::audio
         phi::animation
-        phi::particles)
+        phi::particles
+        phi::ui)
 # The audio module loaded by default: OpenAL when it was found, else silent.
 target_compile_definitions(phi_app PRIVATE PHI_DEFAULT_AUDIO_MODULE="${PHI_AUDIO_MODULE}")

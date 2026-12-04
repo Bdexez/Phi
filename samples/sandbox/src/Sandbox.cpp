@@ -15,7 +15,8 @@
 // shaders, F8 to throw a ball, F10 / Delete to duplicate / delete the
 // selected object, F11 for fullscreen, F12 for the stats panel, F1 for this
 // list on screen, Tab for the settings panel, G to walk
-// (Space jumps) or fly, C to throw a crate, Escape to quit. A gamepad works too: sticks to
+// (Space jumps) or fly, C to throw a crate, the key left of 1 for the
+// console (CVars such as r.ssao, commands such as slomo), Escape to quit. A gamepad works too: sticks to
 // move and look, bumpers up / down, right trigger to go faster.
 
 #include "FlyCamera.hpp"

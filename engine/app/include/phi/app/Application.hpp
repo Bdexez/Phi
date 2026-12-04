@@ -74,7 +74,10 @@ protected:
     [[nodiscard]] assets::AssetManager& assets();
     /// CVars and commands (also the `phi::Console` service), with the
     /// engine's own: quit, slomo, pause, log.level, and the modules' (r.*
-    /// for the renderer). Register the game's in onStart.
+    /// for the renderer). Register the game's in onStart. With a window,
+    /// the key left of 1 (console.key, default GraveAccent; console.enabled
+    /// = false to disable it) opens it in game, blocking actions() while
+    /// it is open.
     [[nodiscard]] Console& console();
     /// Aborts with a clear message if no renderer module is loaded.
     [[nodiscard]] render::IRenderer& renderer();
