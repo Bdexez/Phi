@@ -40,6 +40,7 @@
 #include <phi/core/Log.hpp>
 #include <phi/particles/Particles.hpp>
 #include <phi/physics/Physics.hpp>
+#include <phi/render/CameraShake.hpp>
 #include <phi/render/DebugDraw.hpp>
 #include <phi/render/Model.hpp>
 #include <phi/render/ResourceNames.hpp>
@@ -119,6 +120,15 @@ protected:
         sounds_.start(engine());
         sparks_.start(engine());
         demo_ = engine().config().getBool("sandbox.demo", false);
+        // Hard impacts nearby shake the view, harder the harder and closer
+        // they hit (the engine advances and renders the shake).
+        impacts_ = engine().events().subscribe<physics::Collision>([this](const physics::Collision& event) {
+            const f32 impulse = event.contact.impulse;
+            if (impulse > kShakeImpulse) {
+                render::addCameraShakeAtLocation(scene().world(), event.contact.point, 2.0f, 14.0f,
+                                                 std::min((impulse - kShakeImpulse) / 12.0f, 0.6f));
+            }
+        });
 
         engine().scheduler().add(Phase::Update, "sandbox.spin", [this](const FrameTime& time) {
             sandbox::spinSystem(scene().world(), engine().services().get<JobSystem>(), static_cast<f32>(time.delta));
@@ -284,6 +294,7 @@ private:
             log::error("sandbox", "reloading {} failed: {}", origin, loaded.error().message);
         }
         camera_ = scene().find("Camera");
+        addCameraShake();
         selected_ = {};
         flyCamera_.adoptFacing(world, camera_);
         platform_ = scene().find("Platform");
@@ -538,6 +549,17 @@ private:
             });
     }
 
+    /// Lets impacts shake the camera (also after a load: scene files do not
+    /// keep the shake, a transient effect).
+    void addCameraShake() {
+        if (scene().world().alive(camera_) && !scene().world().has<render::CameraShake>(camera_)) {
+            render::CameraShake& shake = scene().world().emplace<render::CameraShake>(camera_);
+            shake.decayRate = 1.8f;
+            shake.maxOffset = Vec3(0.08f, 0.08f, 0.03f);
+            shake.maxRotation = Vec3(0.02f, 0.02f, 0.03f);
+        }
+    }
+
     /// Logs the CPU time of every engine task since the previous profile.
     void logProfile() {
         Scheduler& scheduler = engine().scheduler();
@@ -571,6 +593,7 @@ private:
         camera_ = built.camera;
         platform_ = built.platform;
         flyCamera_.attach(level.world(), camera_, 0.0f, -0.26f);
+        addCameraShake();
         if (engine().services().has<render::IRenderer>()) {
             lamps_.placeDefault(engine().services().get<VirtualFileSystem>(), renderer(), level, palette_.names, clips_);
         }
@@ -666,6 +689,10 @@ private:
     sandbox::Sounds sounds_;
     sandbox::Sparks sparks_;
     sandbox::SettingsPanel panel_;
+    Subscription impacts_;
+    /// N.s; gentler impacts (most rolling and resting contacts, under 2 in
+    /// the demo; the hardest hits reach about 20) leave the view still.
+    static constexpr f32 kShakeImpulse = 4.0f;
 };
 
 PHI_MAIN(Sandbox)
