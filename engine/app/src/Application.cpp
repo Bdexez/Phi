@@ -2,6 +2,7 @@
 #include <phi/app/Application.hpp>
 #include <phi/audio/Components.hpp>
 
+#include <phi/core/Console.hpp>
 #include <phi/core/FileSystem.hpp>
 #include <phi/particles/Particles.hpp>
 #include <phi/core/JobSystem.hpp>
@@ -11,6 +12,8 @@
 #include <phi/platform/Events.hpp>
 
 #include <algorithm>
+#include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <format>
 #include <optional>
@@ -36,6 +39,8 @@ constexpr const char kUsage[] =
     "  --headless           run without a window (offscreen rendering)\n"
     "  --frames <n>         exit after n frames\n"
     "  --screenshot <file>  save a PNG capture\n"
+    "  --exec <line>        run console lines once started, separated by ';'\n"
+    "                       (repeatable), e.g. --exec \"r.ssao 1; slomo 0.5\"\n"
     "  --trace <file>       record a timeline of every frame, phase and task\n"
     "                       (Chrome trace JSON: open it in ui.perfetto.dev)\n"
     "  --log-level <level>  trace | debug | info | warn | error | off\n"
@@ -82,6 +87,11 @@ Result<CommandLine> parseCommandLine(int argc, char** argv) {
             const auto v = value();
             if (!v) return std::unexpected(v.error());
             cli.overrides.set("app.screenshot", *v);
+        } else if (arg == "--exec") {
+            const auto v = value();
+            if (!v) return std::unexpected(v.error());
+            const std::string previous = cli.overrides.getString("console.exec");
+            cli.overrides.set("console.exec", previous.empty() ? std::string(*v) : previous + ";" + std::string(*v));
         } else if (arg == "--trace") {
             const auto v = value();
             if (!v) return std::unexpected(v.error());
@@ -109,6 +119,72 @@ Result<CommandLine> parseCommandLine(int argc, char** argv) {
     return cli;
 }
 
+/// Splits `console.exec` into console lines (';' separates them, as a
+/// semicolon cannot appear in a CVar name or value worth typing).
+std::vector<std::string> consoleLines(std::string_view text) {
+    std::vector<std::string> lines;
+    while (!text.empty()) {
+        const usize end = std::min(text.find(';'), text.size());
+        std::string_view line = text.substr(0, end);
+        while (!line.empty() && (line.front() == ' ' || line.front() == '\t')) {
+            line.remove_prefix(1);
+        }
+        while (!line.empty() && (line.back() == ' ' || line.back() == '\t')) {
+            line.remove_suffix(1);
+        }
+        if (!line.empty()) {
+            lines.emplace_back(line);
+        }
+        text.remove_prefix(std::min(end + 1, text.size()));
+    }
+    return lines;
+}
+
+/// Commands every application has: leaving, slowing or pausing game time,
+/// and changing how much the log says.
+void registerEngineCommands(Console& console, Engine& engine) {
+    console.registerCommand("quit", "Leave the application", [&engine](std::span<const std::string_view>) {
+        engine.requestExit();
+        return std::string("quitting");
+    });
+    console.registerCommand(
+        "slomo", "Game time scale: 'slomo 0.25' for slow motion, 'slomo 1' for normal, 'slomo' to show it",
+        [&engine](std::span<const std::string_view> args) -> std::string {
+            if (!args.empty()) {
+                f64 scale = 0.0;
+                const std::string_view text = args[0];
+                const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), scale);
+                if (ec != std::errc{} || end != text.data() + text.size() || !std::isfinite(scale) || scale < 0.0) {
+                    return std::format("slomo: expected a time scale of 0 or more, got '{}'", text);
+                }
+                engine.setTimeScale(scale);
+            }
+            return std::format("slomo = {}", engine.timeScale());
+        });
+    console.registerCommand("pause", "Pause or resume game time (the camera and the interface keep running)",
+                            [&engine, resumeScale = 1.0](std::span<const std::string_view>) mutable {
+                                if (engine.timeScale() > 0.0) {
+                                    resumeScale = engine.timeScale();
+                                    engine.setTimeScale(0.0);
+                                    return std::string("paused");
+                                }
+                                engine.setTimeScale(resumeScale);
+                                return std::format("resumed (slomo = {})", resumeScale);
+                            });
+    console.registerCommand("log.level", "Log verbosity: trace | debug | info | warn | error | off",
+                            [](std::span<const std::string_view> args) -> std::string {
+                                if (args.empty()) {
+                                    return "log.level: expected trace | debug | info | warn | error | off";
+                                }
+                                log::Level level;
+                                if (!log::parseLevel(args[0], level)) {
+                                    return std::format("log.level: unknown level '{}'", args[0]);
+                                }
+                                log::setLevel(level);
+                                return std::format("log.level = {}", args[0]);
+                            });
+}
+
 std::string joinModules(const std::vector<std::string>& modules) {
     std::string result;
     for (const std::string& module : modules) {
@@ -126,6 +202,7 @@ struct Application::State {
     std::unique_ptr<Engine> engine;
     scene::SceneManager* scenes = nullptr;
     assets::AssetManager* assets = nullptr;
+    Console* console = nullptr;
     Subscription closeSubscription;
     std::unique_ptr<audio::AudioSystem> audio;  ///< When an audio module provides a mixer.
 };
@@ -163,6 +240,11 @@ assets::AssetManager& Application::assets() {
 
 render::IRenderer& Application::renderer() {
     return engine().services().get<render::IRenderer>();
+}
+
+Console& Application::console() {
+    PHI_ASSERT(state_->console != nullptr, "the console only exists while run() is executing");
+    return *state_->console;
 }
 
 platform::InputState* Application::input() {
@@ -275,6 +357,12 @@ int Application::run(int argc, char** argv) {
     auto assetManager = std::make_shared<assets::AssetManager>(*vfs, jobs.get());
     state_->assets = assetManager.get();
     services.provide<assets::AssetManager>(assetManager);
+
+    // Before the modules, so they register their CVars in onInit.
+    auto console = std::make_shared<Console>();
+    state_->console = console.get();
+    registerEngineCommands(*console, engine);
+    services.provide<Console>(console);
 
     auto sceneManager = std::make_shared<scene::SceneManager>();
     state_->scenes = sceneManager.get();
@@ -421,6 +509,15 @@ int Application::run(int argc, char** argv) {
     int exitCode = kExitSuccess;
     if (const auto started = onStart(); started) {
         log::info("app", "running ({} modules: {})", modules.size(), joinModules(modules));
+        // Console lines from --exec / console.exec, once the application has
+        // registered its own CVars too.
+        for (const std::string& line : consoleLines(config.getString("console.exec"))) {
+            if (const auto result = console->execute(line); result) {
+                log::info("console", "{}{}{}", line, result->empty() ? "" : " -> ", *result);
+            } else {
+                log::warn("console", "{}: {}", line, result.error().message);
+            }
+        }
         // A timeline of the whole run, written once it ends.
         const std::string tracePath = config.getString("app.trace");
         std::optional<TraceRecorder> trace;
@@ -465,12 +562,14 @@ int Application::run(int argc, char** argv) {
     // scene's world, and destroying the pool runs the module's code. Only the
     // registry holds them now, and it lets go before the libraries unload.
     sceneManager.reset();
+    console.reset();
     assetManager.reset();
     jobs.reset();
     vfs.reset();
     engine.shutdown();
     state_->scenes = nullptr;
     state_->assets = nullptr;
+    state_->console = nullptr;
     state_->engine.reset();
     return exitCode;
 }

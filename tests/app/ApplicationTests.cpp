@@ -29,6 +29,9 @@ public:
     bool hadActions = false;
     bool jumpBound = false;
     int updates = 0;
+    f64 lastTimeScale = -1.0;
+    bool registerCVar = false;
+    f32 gameSpeed = 0.0f;  // the probe's own CVar, as a game registers one
 
     int run(std::vector<std::string> arguments) {
         arguments.insert(arguments.begin(), "probe");
@@ -53,12 +56,19 @@ protected:
         seen = engine().config();
         hadActions = actions() != nullptr;
         jumpBound = hadActions && actions()->has("jump");
+        if (registerCVar) {
+            console().registerFloat("game.speed", 1.0f, "Probe speed");
+            console().onChanged("game.speed", [this](const CVarValue& value) { gameSpeed = std::get<f32>(value); });
+        }
         if (failStart) {
             return fail("refusing to start");
         }
         return {};
     }
-    void onUpdate(const FrameTime&) override { ++updates; }
+    void onUpdate(const FrameTime&) override {
+        ++updates;
+        lastTimeScale = engine().timeScale();
+    }
     void onStop() override {
         trace.push_back("stop");
     }
@@ -101,6 +111,28 @@ TEST(Application, ClosesCleanlyWhenAModuleAddedComponentsToTheScene) {
                        "--frames", "3"}),
               0);
     EXPECT_EQ(app.trace, (std::vector<std::string>{"start", "stop"}));
+}
+
+TEST(Application, RunsConsoleLinesFromTheCommandLine) {
+    ProbeApp app;
+    app.registerCVar = true;
+    // Engine commands, the application's own CVar, and lines that fail
+    // (logged, the run goes on), across two --exec options.
+    EXPECT_EQ(app.run({"--exec", "slomo 0.5; game.speed 2.5", "--exec", "no.such.cvar 1;slomo -3", "--frames",
+                       "2"}),
+              0);
+    EXPECT_DOUBLE_EQ(app.lastTimeScale, 0.5);
+    EXPECT_FLOAT_EQ(app.gameSpeed, 2.5f);
+
+    // From the configuration too, e.g. a [console] section in the INI file.
+    ProbeApp paused;
+    EXPECT_EQ(paused.run({"--set", "console.exec=pause", "--frames", "2"}), 0);
+    EXPECT_DOUBLE_EQ(paused.lastTimeScale, 0.0);
+
+    // quit ends the run at the end of the first frame.
+    ProbeApp quitting;
+    EXPECT_EQ(quitting.run({"--exec", "quit", "--frames", "50"}), 0);
+    EXPECT_EQ(quitting.updates, 1);
 }
 
 TEST(Application, ReportsProblemsThroughExitCodes) {

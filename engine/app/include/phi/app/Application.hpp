@@ -1,6 +1,7 @@
 #pragma once
 
 #include <phi/assets/AssetManager.hpp>
+#include <phi/core/Console.hpp>
 #include <phi/core/Engine.hpp>
 #include <phi/platform/Actions.hpp>
 #include <phi/platform/Input.hpp>
@@ -37,6 +38,8 @@ namespace phi::app {
 ///   --frames <n>         exit after n frames (engine.max_frames)
 ///   --screenshot <file>  save a PNG of the last frame (or of frame
 ///                        app.screenshot_frame)
+///   --exec <line>        console lines run once started, ';'-separated
+///                        (console.exec), e.g. --exec "r.ssao 1; slomo 0.5"
 ///   --log-level <level>  trace | debug | info | warn | error | off
 ///   --log-file <file>    also write the log to a file (log.file)
 ///   --strict             exit with code 3 if the RHI reported validation errors
@@ -69,6 +72,10 @@ protected:
     [[nodiscard]] scene::Scene& scene();
     [[nodiscard]] const scene::Scene& scene() const;
     [[nodiscard]] assets::AssetManager& assets();
+    /// CVars and commands (also the `phi::Console` service), with the
+    /// engine's own: quit, slomo, pause, log.level, and the modules' (r.*
+    /// for the renderer). Register the game's in onStart.
+    [[nodiscard]] Console& console();
     /// Aborts with a clear message if no renderer module is loaded.
     [[nodiscard]] render::IRenderer& renderer();
     /// Null when no window module is loaded.
