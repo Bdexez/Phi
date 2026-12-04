@@ -60,6 +60,7 @@ add_executable(phi_tests
     scene/SceneTests.cpp
     scene/SplineTests.cpp
     scene/StreamingTests.cpp
+    ui/ConsoleOverlayTests.cpp
     ui/UiTests.cpp
     robustness/MutationTests.cpp
     integration/HeadlessEngineTests.cpp)
