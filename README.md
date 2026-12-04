@@ -44,7 +44,7 @@ engine/
 ├── editor/     In-game level editor: picking, transform gizmo, Outliner, Details panel, undo
 └── app/        Configuration, initialization, and application loop
 modules/        Implementations of engine interfaces
-samples/        3D sandbox and sample shaders
+samples/        3D sandbox, level editor, benchmark and sample shaders
 tests/          Unit and integration tests
 cmake/          Helpers for building libraries, modules, and shaders
 ```
@@ -247,7 +247,18 @@ With a window, the key left of `1` (`console.key`, default `GraveAccent`; `conso
 
 ### Level editor
 
-With a window, `F8` (`editor.key`; `editor.enabled=false` turns it off) or the `editor` console command opens the level editor over the running game, which pauses until it closes. Click an object, or pick it in the Outliner, to select it; drag the gizmo's handles to move it along a world axis (`W`) or turn it about one (`E`), snapped to 0.25 m or 15 degrees while Snap is ticked; edit its components in the Details panel. Hold the right mouse button to fly (`W A S D`, `Q` / `E` down and up, `Shift` faster, the wheel sets the speed), and press `F` to frame the selection. Each drag or edit is one step for `Ctrl+Z` / `Ctrl+Y`; `Ctrl+S` saves when the game provides saving (the sandbox writes `sandbox_scene.ini`, as `F5` does). Shortcuts are keys by their position on a US keyboard, as input bindings are; the toolbar has buttons for them.
+With a window, `F8` (`editor.key`; `editor.enabled=false` turns it off) or the `editor` console command opens the level editor over the running game, which pauses until it closes. Click an object, or pick it in the Outliner, to select it; drag the gizmo's handles to move it along a world axis (`W`) or turn it about one (`E`), snapped to 0.25 m or 15 degrees while Snap is ticked; edit its components in the Details panel (the wheel scrolls it when it is taller than the window), or add a material, a light, a Rotator or a Collectible with its `+` buttons. Hold the right mouse button to fly (`W A S D`, `Q` / `E` down and up, `Shift` faster, the wheel sets the speed), and press `F` to frame the selection. `Add...` places cubes, spheres, planes and lights; a `.gltf` / `.glb` dropped on the window, or `import <file>` in the console, places a model, loaded in the background so the editor keeps responding. `Ctrl+D` duplicates, `Delete` deletes, and each change is one step for `Ctrl+Z` / `Ctrl+Y`. `Ctrl+S` saves the level; a star on the Save button means unsaved edits, and closing the window then asks to close again. Shortcuts go by the letter printed on the key (`Ctrl+Z` is the Z key on AZERTY too), flying by the key's position (`Z Q S D` on AZERTY); the toolbar shows the keys of the current layout.
+
+### Build a level
+
+`level_editor` opens a level file in the editor; a new file starts as a ground under a sun and a sky:
+
+```bash
+cd build/bin
+./level_editor --level assets/level_editor/my_level.ini
+```
+
+In its console (the key left of `1`), `import models/crate.gltf` places the textured crate that ships with it (relative names are looked for in the level's folder too); `Ctrl+D` copies it, the Details panel tints it (`+ Material`) and makes it spin (`+ Rotator`) or collectible (`+ Collectible`). `Ctrl+S` saves; the next `./level_editor --level ...` opens the level as it was saved. `F8` plays it from a copy, as UE5's Play in Editor does: walk with `W A S D` (by position), look with the right mouse button, pick up the collectibles, then `F8` brings the level back as it was before playing. Any application can open a level with `--level <file>` (`level.file`), and `save [file]` / `open <file>` in the console; `editor.play_snapshot=true` gives it the same play-from-a-copy.
 
 Applications show their own components in the Details panel by reflecting them:
 
