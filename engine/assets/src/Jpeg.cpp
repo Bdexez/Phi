@@ -22,12 +22,18 @@ constexpr std::array<u8, 64> kZigzag = {
     30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
 };
 
+/// Codes up to this many bits are decoded with one table lookup.
+constexpr u32 kFastBits = 9;
+
 struct Huffman {
     // Canonical codes: for each length, the largest code and where its
     // values start.
     std::array<i32, 18> maxCode{};
     std::array<i32, 17> valueOffset{};
     std::array<u8, 256> values{};
+    /// By the next kFastBits bits: (length << 8) | value for codes that
+    /// short, 0 for longer ones.
+    std::array<u16, 1u << kFastBits> fast{};
     bool defined = false;
 };
 
@@ -45,33 +51,42 @@ struct Component {
 };
 
 /// Reads entropy-coded bits, skipping the 0x00 after each 0xFF and stopping
-/// at markers.
+/// at markers. Keeps up to 64 bits ahead, so codes are looked up whole.
 class BitReader {
 public:
     BitReader(std::span<const u8> bytes, usize at) : bytes_(bytes), at_(at) {}
 
-    [[nodiscard]] std::optional<u32> bit() {
-        if (count_ == 0 && !fill()) {
+    /// The next `n` (1..16) bits, without consuming them; false once far
+    /// past the data.
+    [[nodiscard]] bool peek(u32 n, u32& value) {
+        if (count_ < n) {
+            fill();
+            if (padding_ > kMaxPadding) {
+                return false;
+            }
+        }
+        value = static_cast<u32>(buffer_ >> (count_ - n)) & ((1u << n) - 1u);
+        return true;
+    }
+    void skip(u32 n) { count_ -= n; }
+
+    [[nodiscard]] std::optional<u32> bits(u32 n) {
+        if (n == 0) {
+            return 0u;
+        }
+        u32 value = 0;
+        if (!peek(n, value)) {
             return std::nullopt;
         }
-        --count_;
-        return (buffer_ >> count_) & 1u;
-    }
-    [[nodiscard]] std::optional<u32> bits(u32 n) {
-        u32 value = 0;
-        for (u32 i = 0; i < n; ++i) {
-            const auto b = bit();
-            if (!b) {
-                return std::nullopt;
-            }
-            value = (value << 1) | *b;
-        }
+        skip(n);
         return value;
     }
     /// After a restart interval: drops leftover bits and expects RSTn.
     bool restart() {
         count_ = 0;
+        buffer_ = 0;
         marker_ = false;
+        padding_ = 0;
         while (at_ + 1 < bytes_.size() && bytes_[at_] == 0xFF && bytes_[at_ + 1] == 0xFF) {
             ++at_;  // fill bytes
         }
@@ -92,59 +107,71 @@ public:
     }
 
 private:
-    bool fill() {
-        if (marker_ || at_ >= bytes_.size()) {
-            // Past the data (a marker): pad with ones, as a decoder must
-            // when the last code ends inside a byte.
-            if (padding_++ > 64) {
-                return false;
-            }
-            buffer_ = 0xFF;
-            count_ = 8;
-            return true;
-        }
-        const u8 byte = bytes_[at_];
-        if (byte == 0xFF) {
-            const u8 next = at_ + 1 < bytes_.size() ? bytes_[at_ + 1] : 0;
-            if (next == 0x00) {
-                at_ += 2;
+    /// Bytes of 1 bits a decoder may make up past the data (the last code
+    /// may end inside a byte) before calling the data truncated.
+    static constexpr u32 kMaxPadding = 64 + 8;
+
+    /// Tops the window up to at least 57 bits.
+    void fill() {
+        while (count_ <= 56) {
+            u8 byte = 0xFF;
+            if (marker_ || at_ >= bytes_.size()) {
+                ++padding_;  // past the data (a marker): ones
+            } else if (bytes_[at_] == 0xFF) {
+                const u8 next = at_ + 1 < bytes_.size() ? bytes_[at_ + 1] : 0;
+                if (next == 0x00) {
+                    at_ += 2;
+                } else {
+                    marker_ = true;  // a marker: the data stops here
+                    ++padding_;
+                }
             } else {
-                marker_ = true;  // a marker: the data stops here
-                return fill();
+                byte = bytes_[at_++];
             }
-        } else {
-            ++at_;
+            buffer_ = (buffer_ << 8) | byte;
+            count_ += 8;
         }
-        buffer_ = byte;
-        count_ = 8;
-        return true;
     }
 
     std::span<const u8> bytes_;
     usize at_;
-    u32 buffer_ = 0;
+    u64 buffer_ = 0;
     u32 count_ = 0;
     bool marker_ = false;
     u32 padding_ = 0;
 };
 
 std::optional<u32> decodeSymbol(BitReader& reader, const Huffman& table) {
-    i32 code = 0;
-    for (u32 length = 1; length <= 16; ++length) {
-        const auto b = reader.bit();
-        if (!b) {
-            return std::nullopt;
-        }
-        code = (code << 1) | static_cast<i32>(*b);
+    u32 ahead = 0;
+    if (!reader.peek(kFastBits, ahead)) {
+        return std::nullopt;
+    }
+    if (const u16 entry = table.fast[ahead]; entry != 0) {
+        reader.skip(entry >> 8);
+        return entry & 0xFFu;
+    }
+    // A longer code: compared length by length.
+    u32 window = 0;
+    if (!reader.peek(16, window)) {
+        return std::nullopt;
+    }
+    for (u32 length = kFastBits + 1; length <= 16; ++length) {
+        const auto code = static_cast<i32>(window >> (16 - length));
         if (code <= table.maxCode[length]) {
             const i32 index = table.valueOffset[length] + code;
             if (index < 0 || index >= 256) {
                 return std::nullopt;
             }
+            reader.skip(length);
             return table.values[static_cast<usize>(index)];
         }
     }
     return std::nullopt;
+}
+
+/// Rounds to the nearest byte value.
+u8 toByte(f32 value) {
+    return static_cast<u8>(std::clamp(value, 0.0f, 255.0f) + 0.5f);
 }
 
 /// The signed value of `size` extra bits (T.81 F.2.2.1 EXTEND).
@@ -172,11 +199,14 @@ const std::array<f32, 64>& idctTable() {
 void inverseDct(const std::array<f32, 64>& coefficients, u8* out, usize stride) {
     const auto& table = idctTable();
     std::array<f32, 64> rows{};
+    // Most rows of a compressed block are all zeros, and so are their
+    // transforms: the columns only sum the rows up to the last non-zero one.
+    u32 usedRows = 0;
     for (u32 y = 0; y < 8; ++y) {
-        // Most rows of a compressed block are all zeros.
         if (std::all_of(coefficients.begin() + y * 8, coefficients.begin() + y * 8 + 8, [](f32 c) { return c == 0.0f; })) {
             continue;
         }
+        usedRows = y + 1;
         for (u32 x = 0; x < 8; ++x) {
             f32 sum = 0.0f;
             for (u32 u = 0; u < 8; ++u) {
@@ -185,13 +215,16 @@ void inverseDct(const std::array<f32, 64>& coefficients, u8* out, usize stride) 
             rows[y * 8 + x] = sum;
         }
     }
-    for (u32 x = 0; x < 8; ++x) {
-        for (u32 y = 0; y < 8; ++y) {
-            f32 sum = 0.0f;
-            for (u32 v = 0; v < 8; ++v) {
-                sum += table[y * 8 + v] * rows[v * 8 + x];
+    for (u32 y = 0; y < 8; ++y) {
+        std::array<f32, 8> sums{};
+        for (u32 v = 0; v < usedRows; ++v) {
+            const f32 weight = table[y * 8 + v];
+            for (u32 x = 0; x < 8; ++x) {
+                sums[x] += weight * rows[v * 8 + x];
             }
-            out[y * stride + x] = static_cast<u8>(std::clamp(std::lround(sum / 4.0f + 128.0f), 0L, 255L));
+        }
+        for (u32 x = 0; x < 8; ++x) {
+            out[y * stride + x] = toByte(sums[x] / 4.0f + 128.0f);
         }
     }
 }
@@ -255,7 +288,7 @@ struct Decoder {
         const usize stride = static_cast<usize>(component.blocksPerLine) * 8;
         u8* out = component.plane.data() + static_cast<usize>(blockRow) * 8 * stride + blockColumn * 8;
         if (flat) {
-            const auto value = static_cast<u8>(std::clamp(std::lround(block[0] / 8.0f + 128.0f), 0L, 255L));
+            const u8 value = toByte(block[0] / 8.0f + 128.0f);
             for (u32 y = 0; y < 8; ++y) {
                 std::fill_n(out + y * stride, 8, value);
             }
@@ -414,6 +447,22 @@ struct Decoder {
                 code <<= 1;
             }
             table.maxCode[17] = std::numeric_limits<i32>::max();
+            // Every code of up to kFastBits bits fills the entries it prefixes.
+            for (u32 length = 1; length <= kFastBits; ++length) {
+                for (i32 c = table.maxCode[length] - static_cast<i32>(counts[length]) + 1; c <= table.maxCode[length];
+                     ++c) {
+                    const i32 valueIndex = table.valueOffset[length] + c;
+                    if (c < 0 || c >= (1 << length) || valueIndex < 0 || valueIndex >= 256) {
+                        continue;  // a malformed table: left to the slow path
+                    }
+                    const u32 first = static_cast<u32>(c) << (kFastBits - length);
+                    const u32 entries = 1u << (kFastBits - length);
+                    for (u32 e = 0; e < entries; ++e) {
+                        table.fast[first + e] =
+                            static_cast<u16>(length << 8 | table.values[static_cast<usize>(valueIndex)]);
+                    }
+                }
+            }
             table.defined = true;
             at += 17 + total;
         }
@@ -446,27 +495,48 @@ struct Decoder {
         return decodeScan(dataStart, scan);
     }
 
-    /// The component's sample at image pixel (x, y), upsampled bilinearly.
-    [[nodiscard]] f32 sample(const Component& component, u32 x, u32 y) const {
-        const usize stride = static_cast<usize>(component.blocksPerLine) * 8;
-        if (component.h == hMax && component.v == vMax) {
-            return component.plane[y * stride + x];
+    /// Where an upsampled pixel reads its component's plane: between two
+    /// samples, at a weight.
+    struct Tap {
+        u32 first = 0;
+        u32 second = 0;
+        f32 weight = 0.0f;
+    };
+
+    /// For each of `count` image pixels along an axis, its two samples of a
+    /// component `factor` / `maxFactor` as dense, bilinearly.
+    [[nodiscard]] static std::vector<Tap> taps(u32 count, u32 factor, u32 maxFactor) {
+        std::vector<Tap> result(count);
+        const i32 limit = static_cast<i32>((count * factor + maxFactor - 1) / maxFactor) - 1;
+        for (u32 i = 0; i < count; ++i) {
+            const f32 at = (static_cast<f32>(i) + 0.5f) * static_cast<f32>(factor) / static_cast<f32>(maxFactor) - 0.5f;
+            const i32 first = std::clamp(static_cast<i32>(std::floor(at)), 0, limit);
+            result[i] = {static_cast<u32>(first), static_cast<u32>(std::min(first + 1, limit)),
+                         std::clamp(at - static_cast<f32>(first), 0.0f, 1.0f)};
         }
-        const f32 sx = (static_cast<f32>(x) + 0.5f) * static_cast<f32>(component.h) / static_cast<f32>(hMax) - 0.5f;
-        const f32 sy = (static_cast<f32>(y) + 0.5f) * static_cast<f32>(component.v) / static_cast<f32>(vMax) - 0.5f;
-        const i32 limitX = static_cast<i32>((width * component.h + hMax - 1) / hMax) - 1;
-        const i32 limitY = static_cast<i32>((height * component.v + vMax - 1) / vMax) - 1;
-        const i32 x0 = std::clamp(static_cast<i32>(std::floor(sx)), 0, limitX);
-        const i32 y0 = std::clamp(static_cast<i32>(std::floor(sy)), 0, limitY);
-        const i32 x1 = std::min(x0 + 1, limitX);
-        const i32 y1 = std::min(y0 + 1, limitY);
-        const f32 fx = std::clamp(sx - static_cast<f32>(x0), 0.0f, 1.0f);
-        const f32 fy = std::clamp(sy - static_cast<f32>(y0), 0.0f, 1.0f);
-        const auto at = [&](i32 px, i32 py) {
-            return static_cast<f32>(component.plane[static_cast<usize>(py) * stride + static_cast<usize>(px)]);
-        };
+        return result;
+    }
+
+    /// Row `y` of a component at the image's resolution, upsampled
+    /// bilinearly, into `out` (width values).
+    void sampleRow(const Component& component, const std::vector<Tap>& columns, const Tap& row, f32* out) const {
+        const usize stride = static_cast<usize>(component.blocksPerLine) * 8;
+        const u8* top = component.plane.data() + row.first * stride;
+        if (columns.empty()) {  // full resolution
+            for (u32 x = 0; x < width; ++x) {
+                out[x] = top[x];
+            }
+            return;
+        }
+        const u8* bottom = component.plane.data() + row.second * stride;
         const auto mix = [](f32 a, f32 b, f32 t) { return a + (b - a) * t; };
-        return mix(mix(at(x0, y0), at(x1, y0), fx), mix(at(x0, y1), at(x1, y1), fx), fy);
+        for (u32 x = 0; x < width; ++x) {
+            const Tap& column = columns[x];
+            out[x] = mix(mix(static_cast<f32>(top[column.first]), static_cast<f32>(top[column.second]), column.weight),
+                         mix(static_cast<f32>(bottom[column.first]), static_cast<f32>(bottom[column.second]),
+                             column.weight),
+                         row.weight);
+        }
     }
 
     [[nodiscard]] ImageData output() const {
@@ -474,29 +544,47 @@ struct Decoder {
         image.width = width;
         image.height = height;
         image.pixels.resize(static_cast<usize>(width) * height * 4);
-        const auto clamp8 = [](f32 value) { return static_cast<u8>(std::clamp(std::lround(value), 0L, 255L)); };
+        // The taps of each subsampled component, computed once.
+        const usize count = components.size() == 1 ? 1 : 3;
+        std::array<std::vector<Tap>, 3> columns;
+        std::array<std::vector<Tap>, 3> rows;
+        for (usize c = 0; c < count; ++c) {
+            const Component& component = components[c];
+            if (component.h != hMax || component.v != vMax) {
+                columns[c] = taps(width, component.h, hMax);
+                rows[c] = taps(height, component.v, vMax);
+            }
+        }
+        std::vector<f32> values(static_cast<usize>(width) * count);
         for (u32 y = 0; y < height; ++y) {
-            for (u32 x = 0; x < width; ++x) {
-                u8* pixel = image.pixels.data() + (static_cast<usize>(y) * width + x) * 4;
+            for (usize c = 0; c < count; ++c) {
+                const Tap row = rows[c].empty() ? Tap{y, y, 0.0f} : rows[c][y];
+                sampleRow(components[c], columns[c], row, values.data() + c * width);
+            }
+            u8* pixel = image.pixels.data() + static_cast<usize>(y) * width * 4;
+            const f32* c0 = values.data();
+            if (count == 1) {
+                for (u32 x = 0; x < width; ++x, pixel += 4) {
+                    pixel[0] = pixel[1] = pixel[2] = toByte(c0[x]);
+                    pixel[3] = 255;
+                }
+                continue;
+            }
+            const f32* c1 = c0 + width;
+            const f32* c2 = c1 + width;
+            for (u32 x = 0; x < width; ++x, pixel += 4) {
                 pixel[3] = 255;
-                if (components.size() == 1) {
-                    pixel[0] = pixel[1] = pixel[2] = clamp8(sample(components[0], x, y));
-                    continue;
-                }
-                const f32 c0 = sample(components[0], x, y);
-                const f32 c1 = sample(components[1], x, y);
-                const f32 c2 = sample(components[2], x, y);
                 if (adobeRgb) {
-                    pixel[0] = clamp8(c0);
-                    pixel[1] = clamp8(c1);
-                    pixel[2] = clamp8(c2);
+                    pixel[0] = toByte(c0[x]);
+                    pixel[1] = toByte(c1[x]);
+                    pixel[2] = toByte(c2[x]);
                     continue;
                 }
-                const f32 cb = c1 - 128.0f;
-                const f32 cr = c2 - 128.0f;
-                pixel[0] = clamp8(c0 + 1.402f * cr);
-                pixel[1] = clamp8(c0 - 0.344136f * cb - 0.714136f * cr);
-                pixel[2] = clamp8(c0 + 1.772f * cb);
+                const f32 cb = c1[x] - 128.0f;
+                const f32 cr = c2[x] - 128.0f;
+                pixel[0] = toByte(c0[x] + 1.402f * cr);
+                pixel[1] = toByte(c0[x] - 0.344136f * cb - 0.714136f * cr);
+                pixel[2] = toByte(c0[x] + 1.772f * cb);
             }
         }
         return image;
