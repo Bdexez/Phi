@@ -274,12 +274,14 @@ int Application::run(int argc, char** argv) {
 
     auto assetManager = std::make_shared<assets::AssetManager>(*vfs, jobs.get());
     state_->assets = assetManager.get();
-    services.provide<assets::AssetManager>(assetManager);
+    services.provide<assets::AssetManager>(std::move(assetManager));
 
     auto sceneManager = std::make_shared<scene::SceneManager>();
     state_->scenes = sceneManager.get();
     sceneManager->create("main");
-    services.provide<scene::SceneManager>(sceneManager);
+    // Component pools may have vtables in a plugin. Let the service registry
+    // destroy scenes and cached assets while the modules are still mapped.
+    services.provide<scene::SceneManager>(std::move(sceneManager));
 
     // --- Modules -----------------------------------------------------------------
     engine.modules().addSearchPath(executableDir);

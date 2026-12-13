@@ -52,6 +52,7 @@ if(PHI_BUILD_TESTS)
         COMMAND sandbox --headless --frames 300
                 --set engine.forced_delta=0.0167
                 --set sandbox.demo=true
+                --set jobs.threads=2
                 --set engine.modules=window_null,rhi_null,renderer_forward,audio_null
                 --set log.level=info
         WORKING_DIRECTORY ${CMAKE_RUNTIME_OUTPUT_DIRECTORY})
