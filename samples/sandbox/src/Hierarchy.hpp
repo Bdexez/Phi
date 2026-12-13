@@ -1,9 +1,10 @@
 #pragma once
 
 #include <phi/scene/Scene.hpp>
+#include <phi/scene/Serialization.hpp>
 
 #include <deque>
-#include <optional>
+#include <string>
 
 namespace sandbox {
 
@@ -16,7 +17,8 @@ struct HierarchyRow {
 /// Iterative traversal, including malformed cycles at most once.
 std::vector<HierarchyRow> hierarchyRows(const phi::ecs::World& world, std::string_view filter);
 
-/// A history entry holds one local pose and its parent, never a world copy.
+/// Pose edits store a single local transform. Structural edits capture
+/// just the affected branch and rebind earlier commands when it returns.
 class TransformEditor {
 public:
     using Entity = phi::ecs::Entity;
@@ -26,25 +28,35 @@ public:
     static phi::Result<Transform> read(const World& world, Entity entity, bool worldSpace);
     phi::Result<> set(World& world, Entity entity, const Transform& pose, bool worldSpace, bool dragging);
     phi::Result<> reparent(World& world, Entity entity, Entity parent);
+    void created(const World& world, Entity root);
+    bool erase(World& world, Entity root, const phi::scene::ComponentSerializers& serializers);
+    [[nodiscard]] Entity affected() const { return affected_; }
     void finish();
-    bool undo(World& world);
-    bool redo(World& world);
+    bool undo(World& world, const phi::scene::ComponentSerializers* serializers = nullptr);
+    bool redo(World& world, const phi::scene::ComponentSerializers* serializers = nullptr);
     void markSaved();
     [[nodiscard]] bool dirty() const { return revision_ != saved_; }
 
 private:
+    enum class Action { Pose, Remove, Restore };
     struct State {
         Entity entity;
         Entity parent;
         Transform pose;
         phi::u64 revision;
+        Action action = Action::Pose;
+        std::string text{};
+        std::vector<Entity> parts{};
     };
     State snapshot(const World& world, Entity entity) const;
     void remember(State before, bool dragging);
-    bool transfer(World& world, std::deque<State>& from, std::deque<State>& to);
+    bool capture(const World& world, State& state, const phi::scene::ComponentSerializers& serializers);
+    bool restore(World& world, State& state, const phi::scene::ComponentSerializers& serializers);
+    bool transfer(World& world, std::deque<State>& from, std::deque<State>& to,
+                  const phi::scene::ComponentSerializers* serializers);
 
     std::deque<State> undo_, redo_;
-    Entity dragging_;
+    Entity dragging_, affected_;
     phi::u64 revision_ = 0, saved_ = 0, sequence_ = 0;
 };
 

@@ -29,13 +29,12 @@ void Outliner::reset() {
     ui_ = {};
     pinned_ = last_ = {};
     page_ = 0;
-    inspecting_ = editing_ = consumed_ = changed_ = false;
+    inspecting_ = editing_ = consumed_ = false;
     filter_.clear();
     message_.clear();
 }
 
 void Outliner::markSaved() {
-    changed_ = false;
     editor_.markSaved();
 }
 
@@ -53,7 +52,8 @@ void Outliner::result(const Result<>& changed) {
 }
 
 void Outliner::draw(Engine& engine, ecs::World& world, const platform::InputState& input,
-                    const platform::InputActions& actions, ecs::Entity& selected) {
+                    const platform::InputActions& actions, ecs::Entity& selected,
+                    const scene::ComponentSerializers& serializers) {
     consumed_ = editing_;
     if (editing_) {
         if (input.keyPressed(platform::Key::Backspace) && !filter_.empty()) {
@@ -139,17 +139,18 @@ void Outliner::draw(Engine& engine, ecs::World& world, const platform::InputStat
     if (!mouse.down) {
         editor_.finish();
     }
-    if (ui_.button("Undo transform")) {
-        if (editor_.undo(world)) {
+    const bool undo = ui_.button("Undo scene edit");
+    const bool redo = ui_.button("Redo scene edit");
+    if (undo || redo) {
+        if (undo ? editor_.undo(world, &serializers) : editor_.redo(world, &serializers)) {
+            selected = editor_.affected();
+            inspecting_ = false;
             message_.clear();
+        } else {
+            message_ = "No applicable edit";
         }
     }
-    if (ui_.button("Redo transform")) {
-        if (editor_.redo(world)) {
-            message_.clear();
-        }
-    }
-    ui_.label(message_.empty() ? (editor_.dirty() || changed_ ? "Scene modified" : "Scene saved") : message_);
+    ui_.label(message_.empty() ? (editor_.dirty() ? "Scene modified" : "Scene saved") : message_);
     ui_.endPanel();
     ui_.end();
     last_ = selected;

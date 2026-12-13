@@ -82,6 +82,7 @@ TEST(StudioHierarchy, SearchCapturesKeyboardAndClickSelectsTheFilteredEntity) {
     platform::InputActions actions(input);
     sandbox::Outliner outliner;
     outliner.start(engine);
+    const auto serializers = scene::ComponentSerializers::withSceneComponents();
     scene::Scene level("tree");
     level.createEntity("Lamp");
     const auto chair = level.createEntity("Chair");
@@ -91,7 +92,7 @@ TEST(StudioHierarchy, SearchCapturesKeyboardAndClickSelectsTheFilteredEntity) {
             input.beginFrame();
             engine.events().publish(platform::MouseMoved{100, y});
             engine.events().publish(platform::MouseButtonEvent{platform::MouseButton::Left, down});
-            outliner.draw(engine, level.world(), input, actions, selected);
+            outliner.draw(engine, level.world(), input, actions, selected, serializers);
             EXPECT_TRUE(outliner.wantsPointer());
         }
     };
@@ -102,6 +103,41 @@ TEST(StudioHierarchy, SearchCapturesKeyboardAndClickSelectsTheFilteredEntity) {
     click(228);  // first result
     EXPECT_EQ(selected, chair);
     input.beginFrame();
-    outliner.draw(engine, level.world(), input, actions, selected);
+    outliner.draw(engine, level.world(), input, actions, selected, serializers);
     EXPECT_FALSE(outliner.wantsKeyboard());
+}
+
+TEST(StudioHierarchy, RestoreRemapsChildCommandsWithoutTouchingReusedSlots) {
+    auto serializers = scene::ComponentSerializers::withSceneComponents();
+    scene::Scene level("tree");
+    auto& world = level.world();
+    sandbox::TransformEditor editor;
+    const auto anchor = level.createEntity("Room");
+    const auto root = level.createEntity("Table");
+    const auto child = level.createEntity("Leg");
+    ASSERT_TRUE(scene::setParent(world, root, anchor));
+    ASSERT_TRUE(scene::setParent(world, child, root));
+    editor.created(world, root);
+    scene::Transform moved;
+    moved.position.y = 2.0f;
+    ASSERT_TRUE(editor.set(world, child, moved, false, false));
+    ASSERT_TRUE(editor.erase(world, root, serializers));
+    const auto unrelated = level.createEntity("Other");
+    world.get<scene::Transform>(unrelated).position.x = 9;
+    ASSERT_TRUE(editor.undo(world, &serializers));
+    const auto restored = level.find("Table");
+    EXPECT_EQ(world.get<scene::Parent>(restored).entity, anchor);
+    EXPECT_EQ(world.get<scene::Parent>(level.find("Leg")).entity, restored);
+    ASSERT_TRUE(editor.undo(world, &serializers));
+    EXPECT_EQ(world.get<scene::Transform>(level.find("Leg")).position, Vec3(0));
+    ASSERT_TRUE(editor.undo(world, &serializers));
+    EXPECT_FALSE(level.find("Table").valid());
+    EXPECT_FALSE(level.find("Leg").valid());
+    ASSERT_TRUE(editor.redo(world, &serializers));
+    ASSERT_TRUE(editor.redo(world, &serializers));
+    EXPECT_EQ(world.get<scene::Transform>(level.find("Leg")).position, moved.position);
+    ASSERT_TRUE(editor.redo(world, &serializers));
+    EXPECT_FALSE(level.find("Leg").valid());
+    EXPECT_EQ(world.get<scene::Transform>(unrelated).position, Vec3(9, 0, 0));
+    EXPECT_EQ(world.entityCount(), 2u);
 }

@@ -102,6 +102,7 @@ protected:
         config.setDefault("input.studio_play", "P");
         config.setDefault("input.studio_pause", "K");
         config.setDefault("input.studio_step", "N");
+        config.setDefault("input.studio_create", "Insert");
         config.setDefault("input.hierarchy", "H");
         config.setDefault("input.lens_undo", "U");
         config.setDefault("input.lens_redo", "I");
@@ -186,7 +187,7 @@ protected:
                 return;
             }
             if (actions() && input()) {
-                outliner_.draw(engine(), scene().world(), *input(), *actions(), selected_);
+                outliner_.draw(engine(), scene().world(), *input(), *actions(), selected_, serializers_);
             }
             updateStudio(time);
             if (outliner_.wantsKeyboard()) {
@@ -249,13 +250,21 @@ protected:
             if (controls->pressed("throw_crate")) {
                 throwCrate();
             }
+            if (studio_ && controls->pressed("studio_create")) {
+                createCube();
+            }
             if (controls->pressed("duplicate")) {
                 duplicateSelection();
             }
             if (controls->pressed("delete") && canChangeBranch()) {
-                outliner_.structureChanged();
-                scene::destroyHierarchy(scene().world(), selected_);
-                selected_ = {};
+                if (!studio_) {
+                    scene::destroyHierarchy(scene().world(), selected_);
+                    selected_ = {};
+                } else if (outliner_.erase(scene().world(), selected_, serializers_)) {
+                    selected_ = {};
+                } else {
+                    log::warn("studio", "cannot capture selection for undo");
+                }
             }
             if (controls->pressed("reload_shaders") && engine().services().has<render::IRenderer>()) {
                 if (const auto reloaded = renderer().reloadShaders(); !reloaded) {
@@ -541,7 +550,7 @@ private:
             return;  // nothing to draw it with
         }
         ecs::World& world = scene().world();
-        const scene::Transform& eye = world.get<scene::Transform>(camera_);
+        const scene::Transform eye = world.get<scene::Transform>(camera_);
         const ecs::Entity ball = scene().createEntity("Ball");
         scene::Transform& transform = world.get<scene::Transform>(ball);
         transform.position = eye.position + eye.forward() * 1.0f;
@@ -608,7 +617,7 @@ private:
             return;
         }
         ecs::World& world = scene().world();
-        const scene::Transform& eye = world.get<scene::Transform>(camera_);
+        const scene::Transform eye = world.get<scene::Transform>(camera_);
         const ecs::Entity crate = scene().createEntity("Crate");
         scene::Transform& transform = world.get<scene::Transform>(crate);
         transform.position = eye.position + eye.forward() * 1.2f;
@@ -626,6 +635,16 @@ private:
             world.destroy(crates_.front());
             crates_.erase(crates_.begin());
         }
+    }
+
+    void createCube() {
+        auto& world = scene().world();
+        const auto eye = world.get<scene::Transform>(camera_);
+        selected_ = scene().createEntity("Cube");
+        world.get<scene::Transform>(selected_).position = eye.position + eye.forward() * 3.0f;
+        world.emplace<render::MeshRenderer>(selected_, palette_.cube, palette_.cubes.front());
+        world.emplace<physics::BoxCollider>(selected_, Vec3(0.5f));
+        outliner_.created(world, selected_);
     }
 
     bool canChangeBranch() const {
@@ -655,7 +674,9 @@ private:
             transform->position.y += 1.5f;
         }
         selected_ = copy;
-        outliner_.structureChanged();
+        if (studio_) {
+            outliner_.created(world, copy);
+        }
     }
 
     void toggleFlashlight() {

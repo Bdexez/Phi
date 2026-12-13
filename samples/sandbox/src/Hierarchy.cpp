@@ -1,5 +1,7 @@
 #include "Hierarchy.hpp"
 
+#include <phi/scene/Prefab.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <unordered_map>
@@ -84,7 +86,7 @@ void TransformEditor::remember(State before, bool dragging) {
         if (undo_.size() == 64) {
             undo_.pop_front();
         }
-        undo_.push_back(before);
+        undo_.push_back(std::move(before));
         redo_.clear();
     }
     revision_ = ++sequence_;
@@ -136,27 +138,127 @@ void TransformEditor::markSaved() {
     saved_ = revision_;
 }
 
-bool TransformEditor::transfer(World& world, std::deque<State>& from, std::deque<State>& to) {
+void TransformEditor::created(const World& world, Entity root) {
     finish();
+    auto state = snapshot(world, root);
+    state.action = Action::Remove;
+    remember(std::move(state), false);
+}
+
+bool TransformEditor::capture(const World& world, State& state, const scene::ComponentSerializers& serializers) {
+    if (!world.has<Transform>(state.entity)) {
+        return false;
+    }
+    const auto prefab = scene::Prefab::createFromHierarchy(world, state.entity, serializers);
+    if (!prefab) {
+        return false;
+    }
+    state.parts = scene::branch(world, state.entity);
+    // Verify resource names and entity references before destroying anything.
+    World scratch;
+    const auto decoded = serializers.load(scratch, prefab->text());
+    if (!decoded || decoded->size() != state.parts.size()) {
+        return false;
+    }
+    state.text = prefab->text();
+    state.action = Action::Restore;
+    return true;
+}
+
+bool TransformEditor::erase(World& world, Entity root, const scene::ComponentSerializers& serializers) {
+    finish();
+    if (!world.has<Transform>(root)) {
+        return false;
+    }
+    auto state = snapshot(world, root);
+    if (!capture(world, state, serializers)) {
+        return false;
+    }
+    remember(std::move(state), false);
+    scene::destroyHierarchy(world, root);
+    return true;
+}
+
+bool TransformEditor::restore(World& world, State& state, const scene::ComponentSerializers& serializers) {
+    if (state.parent.valid() && !world.alive(state.parent)) {
+        return false;
+    }
+    const auto created = serializers.load(world, state.text);
+    if (!created) {
+        return false;
+    }
+    if (created->size() != state.parts.size() || created->empty() ||
+        !scene::setParent(world, created->front(), state.parent)) {
+        for (const auto entity : *created) {
+            world.destroy(entity);
+        }
+        return false;
+    }
+    // Prefab uses branch order and the loader returns entities in file order.
+    // Include generations in the keys: a recycled slot is unrelated.
+    std::unordered_map<Entity, Entity> remap;
+    for (usize i = 0; i < created->size(); ++i) {
+        remap.emplace(state.parts[i], (*created)[i]);
+    }
+    const auto rebind = [&](Entity& entity) {
+        if (const auto it = remap.find(entity); it != remap.end()) {
+            entity = it->second;
+        }
+    };
+    for (auto* stack : {&undo_, &redo_}) {
+        for (auto& command : *stack) {
+            rebind(command.entity);
+            rebind(command.parent);
+        }
+    }
+    state.entity = created->front();
+    state.action = Action::Remove;
+    state.text.clear();
+    state.parts.clear();
+    return true;
+}
+
+bool TransformEditor::transfer(World& world, std::deque<State>& from, std::deque<State>& to,
+                               const scene::ComponentSerializers* serializers) {
+    finish();
+    affected_ = {};
     while (!from.empty()) {
-        const auto state = from.back();
+        auto& state = from.back();
+        if (state.action != Action::Restore && !world.has<Transform>(state.entity)) {
+            from.pop_back();
+            continue;
+        }
+        const u64 nextRevision = state.revision;
+        if (state.action == Action::Pose) {
+            const auto current = snapshot(world, state.entity);
+            if (!scene::setParent(world, state.entity, state.parent)) {
+                return false;
+            }
+            world.get<Transform>(state.entity) = state.pose;
+            state = current;
+        } else if (state.action == Action::Remove) {
+            if (!serializers || !capture(world, state, *serializers)) {
+                return false;
+            }
+            scene::destroyHierarchy(world, state.entity);
+        } else if (!serializers || !restore(world, state, *serializers)) {
+            return false;
+        }
+        affected_ = world.alive(state.entity) ? state.entity : Entity{};
+        state.revision = revision_;
+        revision_ = nextRevision;
+        to.push_back(std::move(state));
         from.pop_back();
-        if (!world.has<Transform>(state.entity)) {
-            continue;
-        }
-        const auto current = snapshot(world, state.entity);
-        if (!scene::setParent(world, state.entity, state.parent)) {
-            continue;
-        }
-        world.get<Transform>(state.entity) = state.pose;
-        revision_ = state.revision;
-        to.push_back(current);
         return true;
     }
     return false;
 }
 
-bool TransformEditor::undo(World& world) { return transfer(world, undo_, redo_); }
-bool TransformEditor::redo(World& world) { return transfer(world, redo_, undo_); }
+bool TransformEditor::undo(World& world, const scene::ComponentSerializers* serializers) {
+    return transfer(world, undo_, redo_, serializers);
+}
+bool TransformEditor::redo(World& world, const scene::ComponentSerializers* serializers) {
+    return transfer(world, redo_, undo_, serializers);
+}
 
 }  // namespace sandbox
