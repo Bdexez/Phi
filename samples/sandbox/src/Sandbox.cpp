@@ -23,6 +23,7 @@
 #include "Lamps.hpp"
 #include "Level.hpp"
 #include "Palette.hpp"
+#include "SceneDocument.hpp"
 #include "SettingsPanel.hpp"
 #include "Studio.hpp"
 #include "SkyFeature.hpp"
@@ -333,8 +334,7 @@ private:
 
     void saveScene() {
         const std::string text = sceneText();
-        if (const auto written = fs::writeBinaryFile(std::filesystem::path(sceneFile_), text.data(), text.size());
-            !written) {
+        if (const auto written = sandbox::saveSceneFile(sceneFile_, serializers_, text, studio_); !written) {
             log::error("sandbox", "{}", written.error().message);
             return;
         }
@@ -359,18 +359,9 @@ private:
     /// Replaces the scene with the one in `text` (read from `origin`), if it
     /// loads: a broken file must not leave the sandbox empty.
     bool restoreScene(std::string_view text, std::string_view origin) {
-        scene::Scene scratch("validation");
-        if (const auto checked = serializers_.load(scratch.world(), text); !checked) {
+        if (const auto checked = sandbox::validateScene(serializers_, text, studio_); !checked) {
             log::error("sandbox", "cannot load {}: {}", origin, checked.error().message);
             return false;
-        }
-        if (studio_) {
-            const auto cameras = scratch.findAll("Camera");
-            if (cameras.size() != 1 ||
-                !scratch.world().has<scene::Transform, scene::WorldTransform, render::Camera>(cameras.front())) {
-                log::error("studio", "expected one complete Camera in {}", origin);
-                return false;
-            }
         }
         ecs::World& world = scene().world();
         world.clear();

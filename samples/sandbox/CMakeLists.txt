@@ -4,6 +4,7 @@ add_executable(sandbox
     src/Lamps.cpp
     src/Level.cpp
     src/Palette.cpp
+    src/SceneDocument.cpp
     src/Sandbox.cpp
     src/SettingsPanel.cpp
     src/Studio.cpp

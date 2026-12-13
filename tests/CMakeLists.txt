@@ -57,6 +57,8 @@ add_executable(phi_tests
     scene/AbilitySystemTests.cpp
     scene/BvhTests.cpp
     scene/SaveGameTests.cpp
+    ../samples/sandbox/src/SceneDocument.cpp
+    scene/SceneDocumentTests.cpp
     scene/SceneTests.cpp
     scene/SplineTests.cpp
     scene/StreamingTests.cpp
