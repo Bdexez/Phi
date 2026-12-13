@@ -61,7 +61,12 @@ protected:
                 for (const auto& timing : device->lastGpuTimings()) {
                     if (timing.depth == 0 && timing.name == "frame") {
                         gpu_.push_back(timing.milliseconds);
-                        break;
+                    } else if (timing.name == "ssao") {
+                        ssao_.push_back(timing.milliseconds);
+                    } else if (timing.name == "ssao.raw") {
+                        raw_.push_back(timing.milliseconds);
+                    } else if (timing.name == "ssao.bilateral") {
+                        blur_.push_back(timing.milliseconds);
                     }
                 }
             }
@@ -140,6 +145,13 @@ protected:
                   instanced_ ? "InstancedMesh" : "MeshRenderer", wall_.size(), warmup_);
         report("wall", wall_);
         report("GPU timestamps", gpu_);
+        if (!ssao_.empty()) {
+            report("GPU ssao", ssao_);
+        }
+        if (!raw_.empty()) {
+            report("GPU ssao.raw", raw_);
+            report("GPU ssao.bilateral", blur_);
+        }
         for (const TaskStats& task : engine().scheduler().taskStats()) {
             log::info("bench", "  {:<32} {:>8.3f} ms", task.name, task.averageMs);
         }
@@ -150,6 +162,9 @@ protected:
                 log::info("bench", "{} {} {}x{} validation={}", info.backend, info.deviceName,
                           size.width, size.height, info.validationEnabled);
             }
+            const auto counts = device->resourceCounts();
+            log::info("bench", "  live: {} buffers, {} textures, {} bind groups, {} releases pending",
+                      counts.buffers, counts.textures, counts.bindGroups, counts.pendingReleases);
             const rhi::FrameStats stats = device->lastFrameStats();
             log::info("bench", "  last frame: {} draws, {} instances, {} triangles", stats.drawCalls,
                       stats.instances, stats.triangles);
@@ -159,7 +174,7 @@ protected:
 private:
     using Clock = std::chrono::steady_clock;
     Clock::time_point start_;
-    std::vector<f64> wall_, gpu_;
+    std::vector<f64> wall_, gpu_, ssao_, raw_, blur_;
     bool instanced_ = false;
     u32 entities_ = 0;
     u64 warmup_ = 0;
