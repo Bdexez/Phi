@@ -25,6 +25,7 @@
 #include <gtest/gtest.h>
 
 #include "../robustness/HostileValues.hpp"
+#include "../../samples/sandbox/src/Studio.hpp"
 
 #include <array>
 #include <cmath>
@@ -32,6 +33,9 @@
 #include <thread>
 #include <chrono>
 #include <filesystem>
+#include <format>
+#include <iostream>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -2905,6 +2909,12 @@ TEST(VulkanHeadless, InstancedMeshDrawsBatchInSingleDrawCall) {
         }
     }
 
+    // One batch straddles the frustum. The four remote transforms are
+    // culled and must not be included in the submitted instance count.
+    for (const float x : {-50.0f, -30.0f, 30.0f, 50.0f}) {
+        batch.instances.push_back(glm::translate(Mat4(1.0f), Vec3(x, 0.0f, 0.0f)));
+    }
+
     const std::filesystem::path path = std::filesystem::temp_directory_path() / "phi_tests_instanced.png";
     test.renderer().requestScreenshot(path);
     test.engine->tick();
@@ -2918,6 +2928,221 @@ TEST(VulkanHeadless, InstancedMeshDrawsBatchInSingleDrawCall) {
     // Center instance (0, 0, 0) is rendered bright green, all 25 instances in ONE draw call!
     const u8* center = img->pixels.data() + ((img->height / 2) * img->width + img->width / 2) * 4;
     EXPECT_GT(center[1], 180);
-    EXPECT_EQ(test.device().lastFrameStats().drawCalls, 1u);
+    // HDR and shadows are off, so only the main geometry pass contributes.
+    const auto stats = test.device().lastFrameStats();
+    EXPECT_EQ(stats.drawCalls, 1u);
+    EXPECT_EQ(stats.instances, 25u);
+    EXPECT_EQ(stats.triangles, 25u * 12u);
+    const auto& camera = test.world().get<render::Camera>(test.scene().find("camera"));
+    const auto offset = static_cast<u32>(std::lround(2.2f * img->height / (12.0f * std::tan(camera.verticalFov / 2))));
+    ASSERT_LT(offset, std::min(img->width, img->height) / 2);
+    for (u32 y : {img->height / 2 - offset, img->height / 2 + offset}) {
+        for (u32 x : {img->width / 2 - offset, img->width / 2 + offset}) {
+            EXPECT_GT(img->pixels[(y * img->width + x) * 4 + 1], 180);
+        }
+    }
+    EXPECT_EQ(test.device().validationErrorCount(), 0u);
+}
+
+TEST(HeadlessEngine, ResizesVirtualTargetsAndReusesTheirResources) {
+    TestEngine test({"window_null", "rhi_null", "renderer_forward"});
+    ASSERT_TRUE(test.ready());
+    auto& windows = test.engine->services().get<platform::IWindowSystem>();
+    ASSERT_TRUE(windows.isHeadless());
+    test.populate(1);
+    test.engine->tick();
+    const auto before = test.device().resourceCounts();
+    EXPECT_GT(before.textures, 0u);
+    EXPECT_FALSE(windows.resizeOffscreen({0, 0}));
+    ASSERT_TRUE(windows.resizeOffscreen({481, 271}));
+    test.engine->tick();
+    EXPECT_EQ(test.renderer().renderExtent(), (Extent2D{481, 271}));
+    EXPECT_EQ(test.device().resourceCounts().textures, before.textures);
+}
+
+namespace {
+
+// Normalized screen regions for the studio's 16:10 camera. Measure the
+// reflection in display luma, and chart contrast in red to exclude jade.
+struct StudioMetrics {
+    double floor;
+    double nearChart;
+    double farChart;
+    double panel;
+    double edge;
+};
+
+StudioMetrics measureStudio(const assets::ImageData& image) {
+    const auto region = [&](float x0, float x1, float y0, float y1, bool contrast) {
+        double sum = 0.0, squares = 0.0;
+        usize n = 0;
+        for (u32 y = static_cast<u32>(image.height * y0); y < static_cast<u32>(image.height * y1); ++y) {
+            for (u32 x = static_cast<u32>(image.width * x0); x < static_cast<u32>(image.width * x1); ++x) {
+                const auto* p = &image.pixels[(y * image.width + x) * 4];
+                const double value = contrast ? p[0] : 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+                sum += value;
+                squares += value * value;
+                ++n;
+            }
+        }
+        const double mean = sum / n;
+        return contrast ? std::sqrt(std::max(0.0, squares / n - mean * mean)) : mean;
+    };
+    return {region(0.45f, 0.55f, 0.59f, 0.79f, false),
+            region(0.25f, 0.39f, 0.34f, 0.48f, true),
+            region(0.62f, 0.75f, 0.25f, 0.39f, true),
+            region(0.47f, 0.53f, 0.22f, 0.38f, false),
+            region(0.88f, 0.98f, 0.59f, 0.79f, false)};
+}
+
+double meanError(const assets::ImageData& a, const assets::ImageData& b) {
+    if (!a.valid() || a.width != b.width || a.height != b.height || !b.valid()) {
+        return std::numeric_limits<double>::infinity();
+    }
+    double error = 0;
+    for (usize i = 0; i < a.pixels.size(); i += 4) {
+        for (usize c = 0; c < 3; ++c) {
+            error += std::abs(a.pixels[i + c] - b.pixels[i + c]);
+        }
+    }
+    return error / (3.0 * a.width * a.height);
+}
+
+}  // namespace
+
+TEST(VulkanHeadless, StudioCombinesReflectionsAndFocusAcrossResizeAndReload) {
+    Config config;
+    config.set("rhi.validation", "true");
+    config.set("renderer.hdr", "true");
+    config.set("renderer.bloom", "false");
+    config.set("renderer.antialiasing", "none");
+    config.set("renderer.tonemap", "none");
+    config.set("jobs.threads", "2");
+    TestEngine test({"window_null", "rhi_vulkan", "renderer_forward"}, config);
+    if (!test.ready()) {
+        GTEST_SKIP() << "Vulkan unavailable: " << test.loadError << test.initError;
+    }
+    render::ResourceNames names;
+    sandbox::buildStudio(test.scene(), test.renderer(), names);
+    auto serializers = scene::ComponentSerializers::withSceneComponents();
+    render::addComponentSerializers(serializers);
+    render::addMeshRendererSerializer(serializers, names);
+    auto& world = test.world();
+    const auto capture = [&]() {
+        const auto path = std::filesystem::temp_directory_path() /
+            std::format("phi-studio-{}.png", std::chrono::steady_clock::now().time_since_epoch().count());
+        test.renderer().requestScreenshot(path);
+        test.engine->tick();
+        const auto png = fs::readBinaryFile(path);
+        std::filesystem::remove(path);
+        if (png) {
+            if (auto image = assets::decodePng(*png); image && image->valid()) {
+                return std::move(*image);
+            }
+        }
+        ADD_FAILURE() << "Could not capture " << path;
+        return assets::ImageData{};
+    };
+    for (u32 i = 0; i <= test.device().framesInFlight(); ++i) {
+        test.engine->tick();
+    }
+    const auto first = capture();
+    ASSERT_TRUE(first.valid());
+    const auto on = measureStudio(first);
+    const auto lens = test.scene().find("Studio lens");
+    world.get<render::PostProcessVolume>(lens).enabled = false;
+    const auto disabled = capture();
+    ASSERT_TRUE(disabled.valid());
+    const auto off = measureStudio(disabled);
+    std::cout << std::format("studio off -> on: floor {:.2f} -> {:.2f}, near {:.2f} -> {:.2f}, far {:.2f} -> {:.2f}\n",
+                             off.floor, on.floor, off.nearChart, on.nearChart, off.farChart, on.farChart);
+    // The central strip is inside the panel's projected reflection. A
+    // point-only depth test skips alternating rows at the 37 m ray length.
+    EXPECT_GT(on.floor, off.floor + 65);
+    EXPECT_GT(off.farChart, 40);
+    EXPECT_LT(on.farChart, off.farChart * 0.7);
+    EXPECT_GT(off.nearChart, 40);
+    EXPECT_GT(on.nearChart, off.nearChart * 0.7);
+    world.get<render::PostProcessVolume>(lens).enabled = true;
+    EXPECT_LT(meanError(first, capture()), 1.0);
+
+    auto& windows = test.engine->services().get<platform::IWindowSystem>();
+    ASSERT_TRUE(windows.resizeOffscreen({480, 300}));
+    const auto resized = capture();
+    ASSERT_EQ(resized.width, 480u);
+    ASSERT_EQ(resized.height, 300u);
+    EXPECT_GT(measureStudio(resized).floor, off.floor + 20);
+    const auto saved = serializers.save(world);
+    world.clear();
+    ASSERT_TRUE(serializers.load(world, saved));
+    const auto restored = capture();
+    // One code value per RGB channel allows small interpolation differences.
+    const double error = meanError(resized, restored);
+    std::cout << "studio reload mean absolute RGB error: " << error << '\n';
+    EXPECT_LT(error, 1.0);
+
+    // Resize with effects off, then enable only one. No descriptor may
+    // reference either target destroyed at the previous resolution.
+    auto& settings = world.get<render::PostProcessVolume>(test.scene().find("Studio lens")).settings;
+    const auto original = settings;
+    settings.ssrIntensity = settings.dofMaxBlur = 0;
+    ASSERT_TRUE(windows.resizeOffscreen({320, 200}));
+    EXPECT_LT(meanError(disabled, capture()), 1.0);
+    settings.ssrIntensity = original.ssrIntensity;
+    const auto reflectionOnly = capture();
+    ASSERT_TRUE(reflectionOnly.valid());
+    EXPECT_GT(measureStudio(reflectionOnly).floor, off.floor + 20);
+    settings = original;
+    ASSERT_TRUE(windows.resizeOffscreen({480, 300}));
+    EXPECT_LT(meanError(restored, capture()), 1.0);
+
+    const auto camera = test.scene().find("Camera");
+    auto& eye = world.get<scene::Transform>(camera);
+    const auto home = eye;
+    for (int step = 1; step <= 6; ++step) {
+        eye.position.x = 0.012f * step;
+        eye.rotation = glm::angleAxis(0.004f * step, Vec3(0, 1, 0)) * home.rotation;
+        const auto image = capture();
+        ASSERT_TRUE(image.valid());
+        const auto m = measureStudio(image);
+        std::cout << std::format("studio pan {}: near contrast {:.2f}, floor {:.2f}, edge {:.2f}, panel {:.2f}\n",
+                                 step, m.nearChart, m.floor, m.edge, m.panel);
+        EXPECT_NEAR(m.panel, on.panel, 3.0);
+        EXPECT_GT(m.floor, off.floor + 15);
+    }
+    // Carry the reflected panel to the right edge, then out of view.
+    for (float yaw : {0.5f, 0.62f, 0.75f}) {
+        eye.rotation = glm::angleAxis(yaw, Vec3(0, 1, 0)) * home.rotation;
+        const auto image = capture();
+        ASSERT_TRUE(image.valid());
+        const auto m = measureStudio(image);
+        std::cout << std::format("studio yaw {:.2f}: center {:.2f}, edge {:.2f}\n", yaw, m.floor, m.edge);
+    }
+    eye.rotation = glm::angleAxis(1.6f, Vec3(0, 1, 0)) * home.rotation;
+    const auto cut = capture();
+    ASSERT_TRUE(cut.valid());
+    EXPECT_GT(meanError(cut, restored), 10.0);
+    const auto held = capture();
+    std::cout << "studio cut vs held mean absolute RGB error: " << meanError(cut, held) << '\n';
+    EXPECT_LT(meanError(cut, held), 1.0);
+    eye = home;
+    EXPECT_LT(meanError(capture(), restored), 1.0);
+    // Screenshot readback queues staging releases. Compare like-for-like
+    // after each frame slot has drained, including the reference sample.
+    for (u32 j = 0; j < test.device().framesInFlight() + 2; ++j) {
+        test.engine->tick();
+    }
+    const auto stable = test.device().resourceCounts();
+    EXPECT_EQ(stable.pendingReleases, 0u);
+    EXPECT_GT(stable.textures, 0u);
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_TRUE(windows.resizeOffscreen({320, 200}));
+        test.engine->tick();
+        ASSERT_TRUE(windows.resizeOffscreen({480, 300}));
+        for (u32 j = 0; j < test.device().framesInFlight() + 2; ++j) {
+            test.engine->tick();
+        }
+        EXPECT_EQ(test.device().resourceCounts(), stable);
+    }
     EXPECT_EQ(test.device().validationErrorCount(), 0u);
 }
