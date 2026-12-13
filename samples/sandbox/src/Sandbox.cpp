@@ -36,6 +36,7 @@
 #include <phi/app/Application.hpp>
 #include <phi/assets/Audio.hpp>
 #include <phi/audio/Components.hpp>
+#include <phi/audio/Mixer.hpp>
 #include <phi/core/FileSystem.hpp>
 #include <phi/core/FileWatcher.hpp>
 #include <phi/core/JobSystem.hpp>
@@ -57,6 +58,7 @@
 #include <memory>
 #include <numbers>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace phi;
@@ -97,6 +99,9 @@ protected:
         config.setDefault("input.panel", "Tab");
         config.setDefault("input.walk", "G, GamepadB");
         config.setDefault("input.throw_crate", "C");
+        config.setDefault("input.studio_play", "P");
+        config.setDefault("input.studio_pause", "K");
+        config.setDefault("input.studio_step", "N");
         config.setDefault("input.hierarchy", "H");
         config.setDefault("input.lens_undo", "U");
         config.setDefault("input.lens_redo", "I");
@@ -124,6 +129,13 @@ protected:
             flyCamera_.adoptFacing(scene().world(), camera_);
             lens_.bind(scene());
             outliner_.start(engine());
+            engine().setTimeScale(0.0);
+            cycleTest_ = engine().config().getBool("sandbox.studio_cycles", false);
+            engine().scheduler().add(Phase::EndFrame, "studio.stop", [this](const FrameTime&) {
+                if (stopRequested_) {
+                    stopPlay();
+                }
+            });
             registerSerializers();
             if (!engine().config().getBool("sandbox.panel", true)) {
                 panel_.toggle();
@@ -165,12 +177,24 @@ protected:
     void onUpdate(const FrameTime& time) override {
         hud_.update(engine(), time, scene().world().entityCount(), actions(), window());
         if (studio_) {
+            if (cycleTest_) {
+                checkPlay(time.frame);
+                return;
+            }
+            if (editScene_) {
+                updatePlay(time);
+                return;
+            }
             if (actions() && input()) {
                 outliner_.draw(engine(), scene().world(), *input(), *actions(), selected_);
             }
             updateStudio(time);
             if (outliner_.wantsKeyboard()) {
                 highlightSelection();
+                return;
+            }
+            if (actions() && actions()->pressed("studio_play")) {
+                startPlay();
                 return;
             }
         } else {
@@ -265,6 +289,118 @@ private:
             clearThrows();
         }
         pollHotReload(time);
+    }
+
+    // Keep the edit scene, camera controller and selection alive. Only the
+    // serialized studio is simulated. Never interpret edit handles in play.
+    bool startPlay() {
+        auto& scenes = engine().services().get<scene::SceneManager>();
+        const auto text = sceneText();
+        auto& play = scenes.create("Studio play");
+        const auto loaded = serializers_.load(play.world(), text);
+        const auto camera = play.find("Camera");
+        if (!loaded || !play.world().has<scene::Transform, render::Camera>(camera)) {
+            log::error("studio", "cannot start simulation: {}", loaded ? "missing camera" : loaded.error().message);
+            scenes.destroy(play);
+            return false;
+        }
+        editScene_ = scenes.active();
+        scenes.setActive(&play);
+        comparing_ = false;
+        playCamera_.adoptFacing(play.world(), camera);
+        editCamera_ = camera_;
+        camera_ = camera;
+        editBalls_ = std::exchange(balls_, {});
+        editCrates_ = std::exchange(crates_, {});
+        engine().setTimeScale(1.0);
+        return true;
+    }
+
+    void updatePlay(const FrameTime& time) {
+        const auto* controls = actions();
+        if (!controls || !input()) {
+            return;
+        }
+        if (controls->pressed("quit") || controls->pressed("studio_play")) {
+            stopRequested_ = true;
+            return;
+        }
+        if (controls->pressed("studio_pause")) {
+            engine().setTimeScale(engine().timeScale() == 0 ? 1 : 0);
+        }
+        if (controls->pressed("studio_step")) {
+            engine().setTimeScale(0);
+            engine().requestStep();
+        }
+        playCamera_.update(scene().world(), *controls, *input(), window(), static_cast<f32>(time.unscaledDelta));
+        if (controls->pressed("throw_ball")) {
+            throwBall();
+        }
+        if (controls->pressed("throw_crate")) {
+            throwCrate();
+        }
+        if (controls->pressed("screenshot")) {
+            renderer().requestScreenshot(std::format("screenshot_{}.png", time.frame));
+        }
+        if (auto* debug = engine().services().tryGet<render::DebugDraw>()) {
+            debug->screenText({12, 88}, engine().timeScale() == 0 ? "PAUSED" : "PLAY", 14, Vec4(1.0f));
+        }
+    }
+
+    void stopPlay() {
+        auto& scenes = engine().services().get<scene::SceneManager>();
+        auto& play = scene();
+        scenes.setActive(editScene_);
+        editScene_ = nullptr;
+        scenes.destroy(play);
+        camera_ = editCamera_;
+        playCamera_ = {};
+        balls_ = std::move(editBalls_);
+        crates_ = std::move(editCrates_);
+        if (auto* mixer = engine().services().tryGet<audio::Mixer>()) {
+            mixer->stopAll(0);
+        }
+        if (window()) {
+            window()->setCursorCaptured(false);
+        }
+        engine().setTimeScale(0.0);
+        stopRequested_ = false;
+        panel_.resetInput();
+    }
+
+    // One edit frame, one running frame, one paused frame and one step.
+    void checkPlay(u64 frame) {
+        if (frame == 0) {
+            selected_ = scene().find("Light panel");
+            editSnapshot_ = sceneText();
+            cycleOk_ = selected_.valid();
+        }
+        if (frame == 40) {
+            if (cycleOk_ && !editScene_ && sceneText() == editSnapshot_ &&
+                engine().services().get<scene::SceneManager>().sceneCount() == 1) {
+                log::info("studio", "10 isolated simulations verified");
+            }
+            return;
+        }
+        if (!cycleOk_ || frame > 40) {
+            return;
+        }
+        if (frame % 4 == 0) {
+            cycleOk_ = sceneText() == editSnapshot_ && selected_ == scene().find("Light panel") && startPlay();
+            if (cycleOk_) {
+                throwBall();
+                cycleOk_ = !balls_.empty();
+            }
+        } else if (frame % 4 == 1) {
+            pausedAt_ = scene().world().get<scene::Transform>(balls_.back()).position;
+            engine().setTimeScale(0);
+        } else if (frame % 4 == 2) {
+            cycleOk_ = scene().world().get<scene::Transform>(balls_.back()).position == pausedAt_;
+            engine().requestStep();
+        } else {
+            cycleOk_ = scene().world().get<scene::Transform>(balls_.back()).position != pausedAt_;
+            stopRequested_ = true;
+        }
     }
 
     void updateStudio(const FrameTime& time) {
@@ -745,6 +881,9 @@ private:
     }
 
     void onStop() override {
+        if (editScene_) {
+            stopPlay();
+        }
         if (demo_) {
             // What the smoke test checks for: the demo did run.
             log::info("sandbox", "demo: {} throws, {} reloads, {} entities at the end", demoThrows_, demoReloads_,
@@ -757,6 +896,15 @@ private:
 
     static constexpr u32 kCubeCount = sandbox::Palette::kCubeCount;
 
+    scene::Scene* editScene_ = nullptr;
+    ecs::Entity editCamera_;
+    sandbox::FlyCamera playCamera_;
+    std::vector<ecs::Entity> editBalls_, editCrates_;
+    bool stopRequested_ = false;
+    bool cycleTest_ = false;
+    bool cycleOk_ = false;
+    Vec3 pausedAt_{0};
+    std::string editSnapshot_;
     bool studio_ = false;
     bool comparing_ = false;
     bool checkOk_ = false;

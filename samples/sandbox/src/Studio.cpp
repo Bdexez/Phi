@@ -3,6 +3,7 @@
 #include "LensEditor.hpp"
 
 #include <phi/assets/Mesh.hpp>
+#include <phi/physics/Physics.hpp>
 
 namespace sandbox {
 
@@ -39,7 +40,9 @@ ecs::Entity buildStudio(scene::Scene& level, render::IRenderer& renderer, render
     const auto dark = material("studio/charcoal", Vec3(0.05f), Vec3(0.0f));
     const auto neon = material("studio/jade", Vec3(0.0f, 0.9f, 0.4f), Vec3(0.0f, 2.0f, 0.6f));
     const auto white = material("studio/porcelain", Vec3(1.0f), Vec3(1.0f, 0.85f, 0.65f));
-    world.emplace<render::MeshRenderer>(level.createEntity("Floor"), plane, dark);
+    const auto floor = level.createEntity("Floor");
+    world.emplace<render::MeshRenderer>(floor, plane, dark);
+    world.emplace<physics::BoxCollider>(floor, Vec3(10.0f, 0.01f, 10.0f));
     const auto box = [&](const char* name, Vec3 at, Vec3 size, render::MaterialHandle surface) {
         const auto entity = level.createEntity(name);
         auto& transform = world.get<scene::Transform>(entity);
