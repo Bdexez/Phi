@@ -62,7 +62,8 @@ void main() {
     float thickness = max(ssr.params.y, 0.05);
     float stepLen = maxDist / float(kSteps);
 
-    vec3 rayPos = viewPos + normal * 0.03;
+    vec3 origin = viewPos + normal * 0.03;
+    vec3 rayPos = origin;
     vec3 prevPos = rayPos;
     bool hit = false;
     vec2 hitUv = vec2(0.0);
@@ -70,7 +71,7 @@ void main() {
 
     for (int i = 1; i <= kSteps; ++i) {
         prevPos = rayPos;
-        rayPos = viewPos + normal * 0.03 + reflDir * (float(i) * stepLen);
+        rayPos = origin + reflDir * (float(i) * stepLen);
         if (rayPos.z >= -0.05) {
             break;
         }
@@ -89,8 +90,12 @@ void main() {
         vec3 scenePos = reconstructViewPos(sampleUv, sampleDepth);
         // View space looks down -Z: ray is behind the surface when rayPos.z <= scenePos.z.
         float delta = scenePos.z - rayPos.z;
-        if (delta > 0.0 && delta < thickness) {
-            // Binary-search refinement between prevPos and rayPos.
+        // The ray can cross a thin surface and end farther behind it than
+        // thickness, especially for long rays. Test the swept depth interval,
+        // then reject discontinuities against the original thickness.
+        float sweptDepth = max(prevPos.z - rayPos.z, 0.0);
+        if (delta > 0.0 && delta < thickness + sweptDepth) {
+            float refinedDelta = delta;
             vec3 lo = prevPos;
             vec3 hi = rayPos;
             vec2 refinedUv = sampleUv;
@@ -103,13 +108,17 @@ void main() {
                 if (mScene.z - mid.z > 0.0) {
                     hi = mid;
                     refinedUv = mUv;
+                    refinedDelta = mScene.z - mid.z;
                 } else {
                     lo = mid;
                 }
             }
+            if (refinedDelta > thickness) {
+                continue;
+            }
             hit = true;
             hitUv = clamp(refinedUv, vec2(0.0), vec2(1.0));
-            hitDist = float(i) * stepLen;
+            hitDist = length(hi - origin);
             break;
         }
     }
