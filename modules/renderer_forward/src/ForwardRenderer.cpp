@@ -1415,9 +1415,9 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
             renderGpuParticles(commands, hdrTarget, extent_, activeWorld);
             postProcess_.prepare(commands, frameBindGroups_[device_.frameSlot()], postSettings,
                                  static_cast<f32>(time.delta));
-            postProcess_.apply(commands, target, extent_, postSettings);
+            postProcess_.apply(commands, target, extent_, postSettings, camera.projection);
             if (extraCapture) {
-                postProcess_.apply(commands, captureTarget_, extent_, postSettings);
+                postProcess_.apply(commands, captureTarget_, extent_, postSettings, camera.projection);
             }
         } else {
             renderScene(commands, target, extent_, activeWorld, camera, time);

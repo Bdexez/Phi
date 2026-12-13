@@ -42,7 +42,7 @@ public:
                  const render::PostProcessSettings& active, f32 deltaSeconds) const;
     /// Tone maps and grades the scene target into `output`, which has the same extent.
     void apply(rhi::ICommandList& commands, rhi::TextureHandle output, Extent2D extent,
-               const render::PostProcessSettings& active) const;
+               const render::PostProcessSettings& active, const Mat4& projection) const;
 
 private:
     static constexpr u32 kBloomLevels = 6;
@@ -58,7 +58,7 @@ private:
     void filter(rhi::ICommandList& commands, rhi::PipelineHandle pipeline, rhi::BindGroupHandle source,
                 Extent2D sourceExtent, const BloomLevel& target, rhi::LoadOp load) const;
     void toneMap(rhi::ICommandList& commands, rhi::TextureHandle output, Extent2D extent,
-                 const render::PostProcessSettings& active) const;
+                 const render::PostProcessSettings& active, const Mat4& projection) const;
     void releaseTargets(rhi::IDevice& device);
 
     Settings settings_;

@@ -62,7 +62,8 @@ Result<> PostProcess::create(rhi::IDevice& device, assets::AssetManager& assets,
          {2, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment},
          {3, rhi::BindingType::StorageBuffer, rhi::ShaderStage::Fragment},
          {4, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment},
-         {5, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment}},
+         {5, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment},
+         {6, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment}},
         "tonemap layout",
     });
     histogramBuildLayout_ = device.createBindGroupLayout({
@@ -132,7 +133,7 @@ Result<> PostProcess::create(rhi::IDevice& device, assets::AssetManager& assets,
     desc.fragmentShader = *toneMap;
     desc.bindGroupLayouts = {toneMapLayout_};
     desc.colorFormats = {outputFormat};
-    desc.pushConstantSize = sizeof(Vec4) * 4;
+    desc.pushConstantSize = sizeof(Vec4) * 5;
     desc.debugName = "tonemap";
     toneMapPipeline_ = device.createGraphicsPipeline(desc);
 
@@ -409,7 +410,13 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
     rhi::BindGroupEntry dofEntry = sceneEntry;
     dofEntry.binding = 5;
     dofEntry.texture = dofTarget_.valid() ? dofTarget_ : scene_;
-    inputs.entries = {sceneEntry, bloomEntry, ssaoEntry, exposureEntry, ssrEntry, dofEntry};
+    rhi::BindGroupEntry depthEntry = sceneEntry;
+    depthEntry.binding = 6;
+    if (depthTarget.valid()) {
+        depthEntry.texture = depthTarget;
+        depthEntry.sampler = depthSampler_;
+    }
+    inputs.entries = {sceneEntry, bloomEntry, ssaoEntry, exposureEntry, ssrEntry, dofEntry, depthEntry};
     inputs.debugName = "tonemap inputs";
     toneMapInputs_ = device.createBindGroup(inputs);
 
@@ -576,12 +583,12 @@ void PostProcess::prepare(rhi::ICommandList& commands, rhi::BindGroupHandle fram
 }
 
 void PostProcess::apply(rhi::ICommandList& commands, rhi::TextureHandle output, Extent2D extent,
-                        const render::PostProcessSettings& active) const {
+                        const render::PostProcessSettings& active, const Mat4& projection) const {
     if (!toneMapped_.valid()) {
-        toneMap(commands, output, extent, active);
+        toneMap(commands, output, extent, active, projection);
         return;
     }
-    toneMap(commands, toneMapped_, extent, active);
+    toneMap(commands, toneMapped_, extent, active, projection);
 
     const std::array<rhi::ColorAttachment, 1> attachments = {{
         {output, rhi::LoadOp::DontCare, rhi::StoreOp::Store, {0.0f, 0.0f, 0.0f, 1.0f}},
@@ -601,7 +608,7 @@ void PostProcess::apply(rhi::ICommandList& commands, rhi::TextureHandle output, 
 }
 
 void PostProcess::toneMap(rhi::ICommandList& commands, rhi::TextureHandle output, Extent2D extent,
-                          const render::PostProcessSettings& active) const {
+                          const render::PostProcessSettings& active, const Mat4& projection) const {
     const std::array<rhi::ColorAttachment, 1> attachments = {{
         {output, rhi::LoadOp::DontCare, rhi::StoreOp::Store, {0.0f, 0.0f, 0.0f, 1.0f}},
     }};
@@ -618,6 +625,7 @@ void PostProcess::toneMap(rhi::ICommandList& commands, rhi::TextureHandle output
         Vec4 grading;
         Vec4 filterCA;
         Vec4 postExtra;
+        Vec4 focus;
     };
     const TonemapPush push{
         Vec4(std::max(active.exposure, 0.0f), static_cast<f32>(static_cast<u8>(active.toneMapper)),
@@ -630,6 +638,7 @@ void PostProcess::toneMap(rhi::ICommandList& commands, rhi::TextureHandle output
              active.autoExposure ? 1.0f : 0.0f,
              ssrTarget_.valid() ? std::clamp(active.ssrIntensity, 0.0f, 1.0f) : 0.0f,
              (dofTarget_.valid() && active.dofMaxBlur > 0.0f) ? 1.0f : 0.0f),
+        Vec4(projection[2][2], projection[3][2], active.dofFocusDistance, active.dofFocusRange),
     };
     commands.pushConstants(0, rhi::asBytes(push));
     commands.draw(3);

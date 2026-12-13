@@ -49,9 +49,11 @@ void main() {
     float maxBlur = max(dof.params.z, 0.0);
 
     float centerDepth = linearViewDepth(uv);
-    float centerCoc = clamp(abs(centerDepth - focusDist) / focusRange, 0.0, 1.0);
+    float centerCoc = smoothstep(0.5, 1.0, abs(centerDepth - focusDist) / focusRange);
 
-    vec3 centerColor = texture(hdrScene, uv).rgb;
+    // Match nearest depth samples at edges. Bilinear color would leak an
+    // adjacent sharp foreground pixel into the background gather.
+    vec3 centerColor = texelFetch(hdrScene, min(ivec2(uv * fullSize), ivec2(fullSize) - 1), 0).rgb;
     if (centerCoc <= 0.01 || maxBlur <= 0.01) {
         outDof = vec4(centerColor, 0.0);
         return;
@@ -64,12 +66,12 @@ void main() {
     for (int i = 0; i < 12; ++i) {
         vec2 sampleUv = clamp(uv + kPoisson12[i] * radiusUv, vec2(0.0), vec2(1.0));
         float sampleDepth = linearViewDepth(sampleUv);
-        float sampleCoc = clamp(abs(sampleDepth - focusDist) / focusRange, 0.0, 1.0);
+        float sampleCoc = smoothstep(0.5, 1.0, abs(sampleDepth - focusDist) / focusRange);
         // Prevent crisp foreground objects from bleeding heavily onto blurred backgrounds,
         // while allowing out-of-focus foregrounds to blur smoothly over background.
         float w = (sampleDepth >= centerDepth) ? 1.0 : sampleCoc;
         w = max(w, 0.15 * sampleCoc);
-        accum += texture(hdrScene, sampleUv).rgb * w;
+        accum += texelFetch(hdrScene, clamp(ivec2(sampleUv * fullSize), ivec2(0), ivec2(fullSize) - 1), 0).rgb * w;
         weightSum += w;
     }
 

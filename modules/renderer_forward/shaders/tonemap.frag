@@ -7,6 +7,7 @@ layout(push_constant) uniform TonemapConstants {
     vec4 grading;    // x: saturation, y: contrast, z: temperature, w: tint
     vec4 filterCA;   // rgb: colorFilter, w: chromaticAberration
     vec4 postExtra;  // x: ssaoIntensity, y: autoExposureEnabled (0 or 1), z: ssrIntensity, w: dofEnabled
+    vec4 focus;      // projection [2][2], [3][2], focus distance and range in meters
 } tonemap;
 
 layout(set = 0, binding = 0) uniform sampler2D hdrScene;
@@ -18,6 +19,7 @@ layout(std430, set = 0, binding = 3) readonly buffer ExposureBuffer {
 layout(set = 0, binding = 4) uniform sampler2D ssrMap;  // half resolution RGBA16Float
 layout(set = 0, binding = 5) uniform sampler2D dofMap;  // half resolution RGBA16Float (rgb=blur, a=CoC)
 
+layout(set = 0, binding = 6) uniform sampler2D sceneDepth;
 layout(location = 0) out vec4 outColor;
 
 // ACES filmic curve, Narkowicz's fit: gentle toe, highlights roll off to
@@ -84,7 +86,12 @@ void main() {
     vec3 scene = mix(hdr.rgb, texture(bloom, uv).rgb, tonemap.settings.z);
     if (tonemap.postExtra.w > 0.5) {
         vec4 dof = texture(dofMap, uv);
-        scene = mix(scene, dof.rgb, clamp(dof.a, 0.0, 1.0));
+        // The half-resolution blur can straddle a silhouette. Protect
+        // in-focus pixels using their own depth, even for one-pixel details.
+        float depth = texelFetch(sceneDepth, ivec2(gl_FragCoord.xy), 0).r;
+        float distanceZ = tonemap.focus.y / min(depth + tonemap.focus.x, -1e-7);
+        float offset = abs(distanceZ - tonemap.focus.z) / max(tonemap.focus.w, 0.05);
+        scene = mix(scene, dof.rgb, min(dof.a, smoothstep(0.5, 1.0, offset)));
     }
     if (tonemap.postExtra.z > 1e-4) {
         vec4 ssr = texture(ssrMap, uv);
