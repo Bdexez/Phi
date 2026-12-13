@@ -1,6 +1,9 @@
 #pragma once
 
+#include "LensEditor.hpp"
+
 #include <phi/core/Engine.hpp>
+#include <phi/core/Reflection.hpp>
 #include <phi/ecs/World.hpp>
 #include <phi/platform/Input.hpp>
 #include <phi/ui/Ui.hpp>
@@ -24,6 +27,10 @@ struct PanelRequests {
 /// Live settings on the right of the screen: the sun, the scene, time.
 class SettingsPanel {
 public:
+    SettingsPanel();
+    void drawLens(phi::Engine& engine, phi::ecs::World& world, const phi::platform::InputState* input,
+                  LensEditor& editor, const phi::Vec3& eye, bool comparing);
+    void resetInput() { ui_ = {}; }
     PanelRequests draw(phi::Engine& engine, phi::ecs::World& world, const phi::platform::InputState* input,
                        const PanelControls& controls);
     void toggle() { visible_ = !visible_; }
@@ -33,6 +40,7 @@ public:
 private:
     void drawSun(phi::ecs::World& world);
 
+    phi::reflect::TypeRegistry registry_;
     phi::ui::Context ui_;
     bool visible_ = true;
     bool lanternsSway_ = true;

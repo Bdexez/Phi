@@ -20,7 +20,8 @@ public:
     /// scene was loaded, say).
     void adoptFacing(phi::ecs::World& world, phi::ecs::Entity camera);
     void update(phi::ecs::World& world, const phi::platform::InputActions& actions,
-                const phi::platform::InputState& input, phi::platform::IWindow* window, phi::f32 deltaSeconds);
+                const phi::platform::InputState& input, phi::platform::IWindow* window, phi::f32 deltaSeconds,
+                bool pointerCaptured = false);
 
     [[nodiscard]] phi::ecs::Entity entity() const { return camera_; }
 

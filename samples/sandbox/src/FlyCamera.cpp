@@ -34,13 +34,13 @@ void FlyCamera::applyRotation(ecs::World& world) const {
 }
 
 void FlyCamera::update(ecs::World& world, const platform::InputActions& actions, const platform::InputState& input,
-                       platform::IWindow* window, f32 deltaSeconds) {
+                       platform::IWindow* window, f32 deltaSeconds, bool pointerCaptured) {
     if (!world.has<scene::Transform>(camera_)) {
         return;
     }
 
     // The cursor is captured while looking with the mouse.
-    const bool looking = actions.down("look");
+    const bool looking = !pointerCaptured && actions.down("look");
     if (looking != looking_) {
         looking_ = looking;
         if (window != nullptr) {

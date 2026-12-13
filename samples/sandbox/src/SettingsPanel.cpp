@@ -5,7 +5,11 @@
 #include <phi/render/Renderer.hpp>
 #include <phi/scene/Scene.hpp>
 
+#include <phi/render/PostProcess.hpp>
+#include <phi/ui/Inspector.hpp>
+
 #include <cmath>
+#include <format>
 
 namespace sandbox {
 
@@ -17,6 +21,68 @@ constexpr f32 kWidth = 230.0f;
 constexpr f32 kMargin = 12.0f;
 
 }  // namespace
+
+SettingsPanel::SettingsPanel() {
+    registry_.registerType<LensValues>("Studio lens")
+        .property("Volume active", &LensValues::enabled)
+        .property("Reflection strength", &LensValues::intensity).range(0.0, 1.0)
+        .property("Ray length (m)", &LensValues::distance).range(1.0, 100.0)
+        .property("Focus (m)", &LensValues::focus).range(0.1, 25.0)
+        .property("Focus range (m)", &LensValues::range).range(0.05, 10.0)
+        .property("Blur (px)", &LensValues::blur).range(0.0, 32.0);
+}
+
+void SettingsPanel::drawLens(Engine& engine, ecs::World& world, const platform::InputState* input,
+                             LensEditor& editor, const Vec3& eye, bool comparing) {
+    auto* debug = engine.services().tryGet<render::DebugDraw>();
+    if (!visible_ || !input || !debug) {
+        editor.finish(world);
+        resetInput();
+        return;
+    }
+    const auto& renderer = engine.services().get<render::IRenderer>();
+    const float width = 338.0f;
+    const auto mouse = ui::fromInputState(*input);
+    ui_.begin(mouse, *debug);
+    const auto x = std::max(kMargin, static_cast<float>(renderer.renderExtent().width) - width - kMargin);
+    ui_.panel("STUDIO LENS", {x, kMargin}, width);
+    if (auto values = editor.read(world)) {
+        ui_.label(comparing ? "Previewing saved lens" : editor.dirty(world) ? "Unsaved changes" : "Saved settings");
+        if (ui::inspect(ui_, registry_, *values)) {
+            editor.edit(world, *values, mouse.down);
+        }
+        if (!mouse.down) {
+            editor.finish(world);
+        }
+        if (ui_.button("Reset lens")) {
+            editor.edit(world, LensValues(render::PostProcessVolume{}));
+        }
+        if (ui_.button("Undo")) {
+            editor.undo(world);
+        }
+        if (ui_.button("Redo")) {
+            editor.redo(world);
+        }
+
+        const auto mixed = render::blendPostProcessVolumes(world, eye, {});
+        ui_.label("CAMERA MIX  /  EDITED");
+        ui_.label(std::format("SSR {:.2f}  /  {:.1f} m", mixed.ssrIntensity, mixed.ssrMaxDistance));
+        ui_.label(std::format("Focus {:.2f} m  +/- {:.2f} m", mixed.dofFocusDistance, mixed.dofFocusRange));
+        ui_.label(std::format("Blur {:.2f} px", mixed.dofMaxBlur));
+        if (!engine.config().getBool("renderer.hdr", true)) {
+            ui_.label("Effects require renderer.hdr");
+        } else if (engine.services().get<rhi::IDevice>().info().backend == "null") {
+            ui_.label("Null device - no depth image");
+        } else {
+            ui_.label(std::format("SSR {}    DOF {}", mixed.ssrIntensity > 0 ? "ON" : "OFF",
+                                  mixed.dofMaxBlur > 0 ? "ON" : "OFF"));
+        }
+    } else {
+        ui_.label("Check Studio lens name");
+    }
+    ui_.endPanel();
+    ui_.end();
+}
 
 PanelRequests SettingsPanel::draw(Engine& engine, ecs::World& world, const platform::InputState* input,
                                   const PanelControls& controls) {

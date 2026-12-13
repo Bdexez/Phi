@@ -6,6 +6,7 @@ add_executable(sandbox
     src/Palette.cpp
     src/Sandbox.cpp
     src/SettingsPanel.cpp
+    src/Studio.cpp
     src/SkyFeature.cpp
     src/Sounds.cpp
     src/Sparks.cpp)
@@ -59,4 +60,9 @@ if(PHI_BUILD_TESTS)
     set_tests_properties(sandbox.demo PROPERTIES
         PASS_REGULAR_EXPRESSION "demo: [1-9][0-9]+ throws, 1 reloads"
         FAIL_REGULAR_EXPRESSION "ERROR: AddressSanitizer|ERROR: LeakSanitizer|runtime error:")
+endif()
+
+if(PHI_BUILD_TESTS)
+    add_test(NAME sandbox.studio COMMAND ${CMAKE_COMMAND}
+        -DSANDBOX=$<TARGET_FILE:sandbox> -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckStudio.cmake)
 endif()

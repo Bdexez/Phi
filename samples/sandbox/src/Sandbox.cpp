@@ -24,6 +24,7 @@
 #include "Level.hpp"
 #include "Palette.hpp"
 #include "SettingsPanel.hpp"
+#include "Studio.hpp"
 #include "SkyFeature.hpp"
 #include "Sounds.hpp"
 #include "Sparks.hpp"
@@ -94,6 +95,9 @@ protected:
         config.setDefault("input.panel", "Tab");
         config.setDefault("input.walk", "G, GamepadB");
         config.setDefault("input.throw_crate", "C");
+        config.setDefault("input.lens_undo", "U");
+        config.setDefault("input.lens_redo", "I");
+        config.setDefault("input.lens_compare", "B");
         config.setDefault("input.quit", "Escape, GamepadBack");
         // Throws balls and crates on its own (sandbox.demo=true): for
         // headless smoke runs, which have no one at the controls.
@@ -101,6 +105,35 @@ protected:
     }
 
     Result<> onStart() override {
+        studio_ = engine().config().getBool("sandbox.studio", false);
+        if (studio_) {
+            if (!engine().services().has<render::IRenderer>()) {
+                return fail("sandbox.studio needs a renderer");
+            }
+            sceneFile_ = "studio_scene.ini";
+            if (engine().config().getBool("sandbox.studio_check", false) && std::filesystem::exists(sceneFile_)) {
+                return fail("run the studio check in an empty directory");
+            }
+            if (const auto built = palette_.create(renderer()); !built) {
+                return built;
+            }
+            camera_ = sandbox::buildStudio(scene(), renderer(), palette_.names);
+            flyCamera_.adoptFacing(scene().world(), camera_);
+            lens_.bind(scene());
+            registerSerializers();
+            if (!engine().config().getBool("sandbox.panel", true)) {
+                panel_.toggle();
+            }
+            engine().scheduler().add(Phase::PreRender, "studio.compare", [this](const FrameTime&) {
+                if (comparing_) {
+                    lens_.previewSaved(scene().world());
+                }
+            });
+            engine().scheduler().add(Phase::PostRender, "studio.restore", [this](const FrameTime&) {
+                lens_.endPreview(scene().world());
+            });
+            return {};
+        }
         // Without a renderer module the sandbox still runs its simulation.
         if (engine().services().has<render::IRenderer>()) {
             if (const auto sky = renderer().addFeature(std::make_unique<sandbox::SkyFeature>()); !sky) {
@@ -126,27 +159,16 @@ protected:
     }
 
     void onUpdate(const FrameTime& time) override {
-        if (const auto* controls = actions(); controls != nullptr && input() != nullptr) {
-            // Real time: the camera flies on through slow motion or a pause.
-            flyCamera_.update(scene().world(), *controls, *input(), window(), static_cast<f32>(time.unscaledDelta));
-        }
         hud_.update(engine(), time, scene().world().entityCount(), actions(), window());
-        sparks_.update(scene().world());
-        if (demo_) {
-            runDemo(time);
+        if (studio_) {
+            updateStudio(time);
+        } else {
+            updatePlayground(time);
         }
-        const sandbox::PanelRequests requests = panel_.draw(engine(), scene().world(), input(),
-                                                            {platformMoving_, sparks_.enabled, debugView_});
-        if (requests.throwCrate) {
-            throwCrate();
+        if (const auto* controls = actions(); controls != nullptr && input() != nullptr) {
+            flyCamera_.update(scene().world(), *controls, *input(), window(), static_cast<f32>(time.unscaledDelta),
+                              panel_.wantsPointer());
         }
-        if (requests.throwBall) {
-            throwBall();
-        }
-        if (requests.clearThrows) {
-            clearThrows();
-        }
-        pollHotReload(time);
 
         if (const platform::InputActions* controls = actions(); controls != nullptr) {
             if (controls->pressed("quit")) {
@@ -215,11 +237,74 @@ protected:
     }
 
 private:
+    void updatePlayground(const FrameTime& time) {
+        sparks_.update(scene().world());
+        if (demo_) {
+            runDemo(time);
+        }
+        const auto requests = panel_.draw(engine(), scene().world(), input(), {platformMoving_, sparks_.enabled, debugView_});
+        if (requests.throwCrate) {
+            throwCrate();
+        }
+        if (requests.throwBall) {
+            throwBall();
+        }
+        if (requests.clearThrows) {
+            clearThrows();
+        }
+        pollHotReload(time);
+    }
+
+    void updateStudio(const FrameTime& time) {
+        auto& world = scene().world();
+        comparing_ = actions() && actions()->down("lens_compare");
+        if (actions() && actions()->pressed("lens_undo")) {
+            lens_.undo(world);
+        }
+        if (actions() && actions()->pressed("lens_redo")) {
+            lens_.redo(world);
+        }
+        if (engine().config().getBool("sandbox.studio_check", false)) {
+            checkStudio(time.frame);
+        }
+        panel_.drawLens(engine(), world, input(), lens_, world.get<scene::Transform>(camera_).position, comparing_);
+    }
+
+    // Exercise the same editor and disk path as the interactive controls.
+    void checkStudio(u64 frame) {
+        auto& world = scene().world();
+        auto values = lens_.read(world);
+        if (!values || frame > 5) {
+            return;
+        }
+        if (frame == 0) {
+            values->intensity = 0.8f;
+            values->distance = 25.0f;
+            values->focus = 4.0f;
+            values->range = 1.5f;
+            values->blur = 12.0f;
+            expected_ = values;
+            lens_.edit(world, *values);
+        } else if (frame == 1) {
+            checkOk_ = lens_.undo(world) && !lens_.dirty(world);
+        } else if (frame == 2) {
+            checkOk_ &= lens_.redo(world) && lens_.read(world) == expected_;
+            saveScene();
+            checkOk_ &= !lens_.dirty(world);
+        } else if (frame == 3) {
+            lens_.edit(world, sandbox::LensValues(render::PostProcessVolume{}));
+        } else if (frame == 4) {
+            loadScene();
+        } else if (frame == 5 && checkOk_ && values == expected_ && !lens_.undo(world)) {
+            log::info("studio", "lens edit, undo, redo and reload verified");
+        }
+    }
+
     // --- Scene files ---------------------------------------------------------------
     // Shows how applications extend scene files: Spin is the sandbox's own
     // component, and MeshRenderer handles are saved as model names.
 
-    static constexpr std::string_view kSceneFile = "sandbox_scene.ini";
+    std::string_view sceneFile_ = "sandbox_scene.ini";
 
 
     void registerSerializers() {
@@ -248,21 +333,24 @@ private:
 
     void saveScene() {
         const std::string text = sceneText();
-        if (const auto written = fs::writeBinaryFile(std::filesystem::path(kSceneFile), text.data(), text.size());
+        if (const auto written = fs::writeBinaryFile(std::filesystem::path(sceneFile_), text.data(), text.size());
             !written) {
             log::error("sandbox", "{}", written.error().message);
             return;
         }
-        log::info("sandbox", "scene saved to {} ({} entities)", kSceneFile, scene().world().entityCount());
+        if (studio_) {
+            lens_.markSaved(scene().world());
+        }
+        log::info("sandbox", "scene saved to {} ({} entities)", sceneFile_, scene().world().entityCount());
     }
 
     void loadScene() {
-        const auto text = fs::readTextFile(std::filesystem::path(kSceneFile));
+        const auto text = fs::readTextFile(std::filesystem::path(sceneFile_));
         if (!text) {
             log::warn("sandbox", "{}", text.error().message);
             return;
         }
-        restoreScene(*text, kSceneFile);
+        restoreScene(*text, sceneFile_);
     }
 
     /// The scene as a scene file's text.
@@ -271,10 +359,18 @@ private:
     /// Replaces the scene with the one in `text` (read from `origin`), if it
     /// loads: a broken file must not leave the sandbox empty.
     bool restoreScene(std::string_view text, std::string_view origin) {
-        ecs::World scratch;
-        if (const auto checked = serializers_.load(scratch, text); !checked) {
+        scene::Scene scratch("validation");
+        if (const auto checked = serializers_.load(scratch.world(), text); !checked) {
             log::error("sandbox", "cannot load {}: {}", origin, checked.error().message);
             return false;
+        }
+        if (studio_) {
+            const auto cameras = scratch.findAll("Camera");
+            if (cameras.size() != 1 ||
+                !scratch.world().has<scene::Transform, scene::WorldTransform, render::Camera>(cameras.front())) {
+                log::error("studio", "expected one complete Camera in {}", origin);
+                return false;
+            }
         }
         ecs::World& world = scene().world();
         world.clear();
@@ -283,6 +379,10 @@ private:
             log::error("sandbox", "reloading {} failed: {}", origin, loaded.error().message);
         }
         camera_ = scene().find("Camera");
+        if (studio_) {
+            lens_.bind(scene());
+            panel_.resetInput();
+        }
         selected_ = {};
         flyCamera_.adoptFacing(world, camera_);
         platform_ = scene().find("Platform");
@@ -638,6 +738,11 @@ private:
 
     static constexpr u32 kCubeCount = sandbox::Palette::kCubeCount;
 
+    bool studio_ = false;
+    bool comparing_ = false;
+    bool checkOk_ = false;
+    std::optional<sandbox::LensValues> expected_;
+    sandbox::LensEditor lens_;
     sandbox::Palette palette_;
     sandbox::Lamps lamps_;
     animation::ClipNames clips_;  ///< Before the serializers that refer to it.
