@@ -1,5 +1,7 @@
 add_executable(sandbox
     src/FlyCamera.cpp
+    src/Hierarchy.cpp
+    src/Outliner.cpp
     src/Hud.cpp
     src/Lamps.cpp
     src/Level.cpp

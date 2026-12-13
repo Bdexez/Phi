@@ -16,6 +16,7 @@
 #include <phi/core/Log.hpp>
 #include <phi/core/Module.hpp>
 #include <phi/platform/Events.hpp>
+#include <phi/platform/TextInput.hpp>
 #include <phi/platform/Input.hpp>
 #include <phi/platform/Window.hpp>
 
@@ -59,6 +60,9 @@ public:
         glfwSetWindowFocusCallback(handle_, [](GLFWwindow* window, int focused) {
             GlfwWindow& self = from(window);
             self.events_->publish(WindowFocusChanged{&self, focused == GLFW_TRUE});
+        });
+        glfwSetCharCallback(handle_, [](GLFWwindow* window, unsigned int codepoint) {
+            from(window).events_->publish(TextInput{static_cast<char32_t>(codepoint)});
         });
         glfwSetKeyCallback(handle_, [](GLFWwindow* window, int key, int, int action, int) {
             const Key translated = translateKey(key);

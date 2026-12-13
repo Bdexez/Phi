@@ -63,6 +63,9 @@ add_executable(phi_tests
     scene/SplineTests.cpp
     scene/StreamingTests.cpp
     ui/UiTests.cpp
+    ../samples/sandbox/src/Hierarchy.cpp
+    ../samples/sandbox/src/Outliner.cpp
+    ui/HierarchyTests.cpp
     ui/LensEditorTests.cpp
     robustness/MutationTests.cpp
     ../samples/sandbox/src/Studio.cpp

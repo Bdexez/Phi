@@ -1,0 +1,162 @@
+#include "Hierarchy.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace sandbox {
+
+using namespace phi;
+
+std::vector<HierarchyRow> hierarchyRows(const ecs::World& world, std::string_view filter) {
+    std::vector<ecs::Entity> nodes;
+    world.view<const scene::Transform>().each([&](ecs::Entity e, const scene::Transform&) { nodes.push_back(e); });
+    std::ranges::sort(nodes, {}, &ecs::Entity::index);
+    std::unordered_map<ecs::Entity, std::vector<ecs::Entity>> children;
+    std::vector<ecs::Entity> roots;
+    for (const auto entity : nodes) {
+        const auto* link = world.tryGet<scene::Parent>(entity);
+        if (link && world.has<scene::Transform>(link->entity)) {
+            children[link->entity].push_back(entity);
+        } else {
+            roots.push_back(entity);
+        }
+    }
+
+    std::vector<HierarchyRow> rows;
+    std::unordered_set<ecs::Entity> visited;
+    std::vector<std::pair<ecs::Entity, usize>> stack;
+    const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : static_cast<int>(c); };
+    const auto visit = [&](ecs::Entity root) {
+        stack.emplace_back(root, 0);
+        while (!stack.empty()) {
+            const auto [entity, depth] = stack.back();
+            stack.pop_back();
+            if (!visited.insert(entity).second) {
+                continue;
+            }
+            const auto* label = world.tryGet<scene::Name>(entity);
+            const std::string_view name = label ? std::string_view(label->value) : "Unnamed";
+            if (filter.empty() || !std::ranges::search(name, filter, {}, lower, lower).empty()) {
+                rows.push_back({entity, depth, std::string(name)});
+            }
+            if (const auto it = children.find(entity); it != children.end()) {
+                for (auto child = it->second.rbegin(); child != it->second.rend(); ++child) {
+                    stack.emplace_back(*child, depth + 1);
+                }
+            }
+        }
+    };
+    for (auto root : roots) {
+        visit(root);
+    }
+    for (auto entity : nodes) {
+        if (!visited.contains(entity)) {
+            visit(entity);
+        }
+    }
+    return rows;
+}
+
+Result<scene::Transform> TransformEditor::read(const World& world, Entity entity, bool worldSpace) {
+    const auto* local = world.tryGet<Transform>(entity);
+    if (!local) {
+        return fail("Missing transform");
+    }
+    if (!worldSpace) {
+        return *local;
+    }
+    const auto* global = world.tryGet<scene::WorldTransform>(entity);
+    if (!global) {
+        return fail("Missing world matrix");
+    }
+    return scene::decomposeTransform(global->matrix);
+}
+
+TransformEditor::State TransformEditor::snapshot(const World& world, Entity entity) const {
+    const auto* link = world.tryGet<scene::Parent>(entity);
+    return {entity, link ? link->entity : Entity{}, world.get<Transform>(entity), revision_};
+}
+
+void TransformEditor::remember(State before, bool dragging) {
+    if (dragging_ != before.entity) {
+        if (undo_.size() == 64) {
+            undo_.pop_front();
+        }
+        undo_.push_back(before);
+        redo_.clear();
+    }
+    revision_ = ++sequence_;
+    dragging_ = dragging ? before.entity : Entity{};
+}
+
+Result<> TransformEditor::set(World& world, Entity entity, const Transform& pose, bool worldSpace, bool dragging) {
+    if (!world.has<Transform>(entity)) {
+        return fail("Missing transform");
+    }
+    Mat4 matrix = pose.localMatrix();
+    if (const auto* link = world.tryGet<scene::Parent>(entity); worldSpace && link) {
+        const auto* parent = world.tryGet<scene::WorldTransform>(link->entity);
+        if (!parent || std::abs(glm::determinant(parent->matrix)) < 1e-8f) {
+            return fail("Invalid parent matrix");
+        }
+        matrix = glm::inverse(parent->matrix) * matrix;
+    }
+    const auto local = scene::decomposeTransform(matrix);
+    if (!local) {
+        return std::unexpected(local.error());
+    }
+    remember(snapshot(world, entity), dragging);
+    world.get<Transform>(entity) = *local;
+    return {};
+}
+
+Result<> TransformEditor::reparent(World& world, Entity entity, Entity parent) {
+    finish();
+    if (!world.has<Transform>(entity)) {
+        return fail("Missing transform");
+    }
+    const auto before = snapshot(world, entity);
+    if (before.parent == parent) {
+        return {};
+    }
+    scene::updateWorldTransforms(world);
+    if (auto changed = scene::setParent(world, entity, parent, true); !changed) {
+        return changed;
+    }
+    remember(before, false);
+    return {};
+}
+
+void TransformEditor::finish() { dragging_ = {}; }
+
+void TransformEditor::markSaved() {
+    finish();
+    saved_ = revision_;
+}
+
+bool TransformEditor::transfer(World& world, std::deque<State>& from, std::deque<State>& to) {
+    finish();
+    while (!from.empty()) {
+        const auto state = from.back();
+        from.pop_back();
+        if (!world.has<Transform>(state.entity)) {
+            continue;
+        }
+        const auto current = snapshot(world, state.entity);
+        if (!scene::setParent(world, state.entity, state.parent)) {
+            continue;
+        }
+        world.get<Transform>(state.entity) = state.pose;
+        revision_ = state.revision;
+        to.push_back(current);
+        return true;
+    }
+    return false;
+}
+
+bool TransformEditor::undo(World& world) { return transfer(world, undo_, redo_); }
+bool TransformEditor::redo(World& world) { return transfer(world, redo_, undo_); }
+
+}  // namespace sandbox

@@ -22,6 +22,7 @@
 #include "Hud.hpp"
 #include "Lamps.hpp"
 #include "Level.hpp"
+#include "Outliner.hpp"
 #include "Palette.hpp"
 #include "SceneDocument.hpp"
 #include "SettingsPanel.hpp"
@@ -96,6 +97,7 @@ protected:
         config.setDefault("input.panel", "Tab");
         config.setDefault("input.walk", "G, GamepadB");
         config.setDefault("input.throw_crate", "C");
+        config.setDefault("input.hierarchy", "H");
         config.setDefault("input.lens_undo", "U");
         config.setDefault("input.lens_redo", "I");
         config.setDefault("input.lens_compare", "B");
@@ -121,6 +123,7 @@ protected:
             camera_ = sandbox::buildStudio(scene(), renderer(), palette_.names);
             flyCamera_.adoptFacing(scene().world(), camera_);
             lens_.bind(scene());
+            outliner_.start(engine());
             registerSerializers();
             if (!engine().config().getBool("sandbox.panel", true)) {
                 panel_.toggle();
@@ -162,13 +165,20 @@ protected:
     void onUpdate(const FrameTime& time) override {
         hud_.update(engine(), time, scene().world().entityCount(), actions(), window());
         if (studio_) {
+            if (actions() && input()) {
+                outliner_.draw(engine(), scene().world(), *input(), *actions(), selected_);
+            }
             updateStudio(time);
+            if (outliner_.wantsKeyboard()) {
+                highlightSelection();
+                return;
+            }
         } else {
             updatePlayground(time);
         }
         if (const auto* controls = actions(); controls != nullptr && input() != nullptr) {
             flyCamera_.update(scene().world(), *controls, *input(), window(), static_cast<f32>(time.unscaledDelta),
-                              panel_.wantsPointer());
+                              panel_.wantsPointer() || outliner_.wantsPointer());
         }
 
         if (const platform::InputActions* controls = actions(); controls != nullptr) {
@@ -197,7 +207,7 @@ protected:
                 flyCamera_.setWalking(scene().world(), !flyCamera_.walking());
                 log::info("sandbox", "{}", flyCamera_.walking() ? "walking (G to fly)" : "flying (G to walk)");
             }
-            if (controls->pressed("select") && !panel_.wantsPointer()) {
+            if (controls->pressed("select") && !panel_.wantsPointer() && !outliner_.wantsPointer()) {
                 selectUnderCursor();  // unless the click was on the panel
             }
             if (controls->pressed("save_scene")) {
@@ -218,7 +228,8 @@ protected:
             if (controls->pressed("duplicate")) {
                 duplicateSelection();
             }
-            if (controls->pressed("delete") && scene().world().alive(selected_)) {
+            if (controls->pressed("delete") && canChangeBranch()) {
+                outliner_.structureChanged();
                 scene::destroyHierarchy(scene().world(), selected_);
                 selected_ = {};
             }
@@ -258,11 +269,11 @@ private:
 
     void updateStudio(const FrameTime& time) {
         auto& world = scene().world();
-        comparing_ = actions() && actions()->down("lens_compare");
-        if (actions() && actions()->pressed("lens_undo")) {
+        comparing_ = !outliner_.wantsKeyboard() && actions() && actions()->down("lens_compare");
+        if (!outliner_.wantsKeyboard() && actions() && actions()->pressed("lens_undo")) {
             lens_.undo(world);
         }
-        if (actions() && actions()->pressed("lens_redo")) {
+        if (!outliner_.wantsKeyboard() && actions() && actions()->pressed("lens_redo")) {
             lens_.redo(world);
         }
         if (engine().config().getBool("sandbox.studio_check", false)) {
@@ -340,6 +351,7 @@ private:
         }
         if (studio_) {
             lens_.markSaved(scene().world());
+            outliner_.markSaved();
         }
         log::info("sandbox", "scene saved to {} ({} entities)", sceneFile_, scene().world().entityCount());
     }
@@ -373,6 +385,7 @@ private:
         if (studio_) {
             lens_.bind(scene());
             panel_.resetInput();
+            outliner_.reset();
         }
         selected_ = {};
         flyCamera_.adoptFacing(world, camera_);
@@ -479,12 +492,26 @@ private:
         }
     }
 
-    /// A spot light carried by the camera, switched on and off.
+    bool canChangeBranch() const {
+        const auto& world = scene().world();
+        if (!world.alive(selected_) || selected_ == camera_) {
+            return false;
+        }
+        if (studio_) {
+            for (const auto entity : scene::branch(world, selected_)) {
+                if (!sandbox::Outliner::editable(world, entity)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
     /// Copies the selected object and everything attached to it, a little
     /// above the original, and selects the copy.
     void duplicateSelection() {
         ecs::World& world = scene().world();
-        if (!world.alive(selected_) || selected_ == camera_) {
+        if (!canChangeBranch()) {
             return;
         }
         const ecs::Entity copy = scene::cloneHierarchy(world, selected_);
@@ -492,6 +519,7 @@ private:
             transform->position.y += 1.5f;
         }
         selected_ = copy;
+        outliner_.structureChanged();
     }
 
     void toggleFlashlight() {
@@ -734,6 +762,7 @@ private:
     bool checkOk_ = false;
     std::optional<sandbox::LensValues> expected_;
     sandbox::LensEditor lens_;
+    sandbox::Outliner outliner_;
     sandbox::Palette palette_;
     sandbox::Lamps lamps_;
     animation::ClipNames clips_;  ///< Before the serializers that refer to it.
