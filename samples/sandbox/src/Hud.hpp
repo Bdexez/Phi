@@ -23,7 +23,7 @@ public:
 private:
     /// Every action and what drives it now, from the [input] bindings: a
     /// rebound key shows as rebound.
-    [[nodiscard]] static std::string helpText(const phi::platform::InputActions* actions);
+    [[nodiscard]] static std::string helpText(const phi::platform::InputActions* actions, bool studio);
 
     phi::u32 frames_ = 0;
     phi::f64 seconds_ = 0.0;

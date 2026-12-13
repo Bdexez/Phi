@@ -49,11 +49,16 @@ void Hud::update(Engine& engine, const FrameTime& time, usize entityCount, const
         write(Vec2(12.0f), stats_ + (showHelp_ ? "" : "\nF1 HELP"), Vec4(1.0f, 1.0f, 0.6f, 1.0f));
     }
     if (showHelp_) {
-        write(Vec2(12.0f, 100.0f), helpText(actions), Vec4(0.75f, 0.95f, 1.0f, 1.0f));
+        const bool studio = engine.config().getBool("sandbox.studio", false);
+        const Vec2 origin = studio ? Vec2(324, 64) : Vec2(12, 100);
+        if (studio) {
+            debug->screenRect({314, 54}, {916, 694}, {0.015f, 0.02f, 0.03f, 0.87f});
+        }
+        write(origin, helpText(actions, studio), Vec4(0.75f, 0.95f, 1.0f, 1.0f));
     }
 }
 
-std::string Hud::helpText(const platform::InputActions* actions) {
+std::string Hud::helpText(const platform::InputActions* actions, bool studio) {
     static constexpr std::pair<const char*, const char*> kActions[] = {
         {"move_forward", "forward"},    {"move_back", "back"},              {"move_left", "left"},
         {"move_right", "right"},        {"move_up", "up / jump"},           {"move_down", "down"},
@@ -65,8 +70,13 @@ std::string Hud::helpText(const platform::InputActions* actions) {
         {"stats", "stats"},             {"toggle_fullscreen", "fullscreen"}, {"help", "this help"},       {"panel", "settings panel"},
         {"quit", "quit"},
     };
+    static constexpr std::pair<const char*, const char*> kStudio[] = {
+        {"hierarchy", "scene tree"}, {"studio_create", "create cube"}, {"lens_compare", "hold saved"},
+        {"lens_undo", "undo lens"},  {"lens_redo", "redo lens"},      {"studio_play", "play / stop"},
+        {"studio_pause", "pause"},    {"studio_step", "single step"},
+    };
     std::string text;
-    for (const auto& [action, description] : kActions) {
+    const auto append = [&](const char* action, const char* description) {
         std::string keys;
         if (actions != nullptr) {
             for (const std::string& binding : actions->bindings(action)) {
@@ -74,6 +84,14 @@ std::string Hud::helpText(const platform::InputActions* actions) {
             }
         }
         text += std::format("{:<16}{}\n", description, keys.empty() ? "-" : keys);
+    };
+    if (studio) {
+        for (const auto& [action, description] : kStudio) {
+            append(action, description);
+        }
+    }
+    for (const auto& [action, description] : kActions) {
+        append(action, description);
     }
     return text;
 }
