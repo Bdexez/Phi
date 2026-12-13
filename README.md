@@ -104,6 +104,14 @@ Executables, shared libraries, and modules are placed in `build/bin/`. Shaders a
 
 ### The sandbox
 
+Launch the optional [studio](docs/STUDIO.md) to edit reflections and depth of field, arrange a hierarchy and run an isolated physics preview.
+
+```sh
+./build/bin/sandbox --set sandbox.studio=true --set sandbox.hierarchy=true --set jobs.threads=2
+```
+
+Press F1 for bindings, Tab for the lens panel, H for the scene tree and P to play or stop. F5 and F9 use `studio_scene.ini` in the current directory. The regular playground below remains the default.
+
 The demo features a textured ground plane, a sphere, animated cubes, and two moons carrying colored point lights, attached to a rotating pivot. A procedural sky demonstrates how applications can add custom render features. The window title displays FPS and average frame time.
 
 | Control | Action |
@@ -165,7 +173,7 @@ To run the simulation alone, load only the virtual window module:
 
 ### The benchmark
 
-`benchmark` renders a grid of cubes offscreen and reports the average CPU time of every engine task, to compare changes on equal terms:
+`benchmark` renders a grid of cubes offscreen and reports per-task CPU means, frame-time percentiles and available GPU timestamps. Compare [identical mesh and instance grids](docs/STUDIO.md#compare-geometry-submissions) with `bench.instanced=false` (default) and `true`.
 
 ```sh
 ./build/bin/benchmark                                   # 10,000 cubes on Vulkan

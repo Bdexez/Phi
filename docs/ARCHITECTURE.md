@@ -346,6 +346,26 @@ A feature implements `IRenderFeature` (`onAttach`, `render`, `onDetach`) and is 
 
 Without a presentable window the renderer draws into an offscreen target; screenshots read that target back.
 
+### Post-processing and the SSAO graph
+
+Use `--set renderer.hdr=true --set renderer.ssao=true --set renderer.ssao_graph=true` to route ambient occlusion through the graph. The last flag defaults to false. A scene volume can override SSAO intensity down to zero. Use the [studio checks](STUDIO.md) for a controlled comparison with the direct recorder.
+
+| Step | Reads | Writes | Owner and lifetime |
+| --- | --- | --- | --- |
+| Scene, decals and particles | View uniforms, material data, lights and shadow maps | HDR scene and depth | Forward renderer and post targets, outside this graph |
+| Exposure, if enabled | HDR scene, histogram and previous exposure | Histogram and exposure buffer | Persistent, outside this graph |
+| `ssao.raw` | Imported sampled depth, frame binding and radius | Imported half-size R8 image | Post targets |
+| `ssao.bilateral` | Depth and raw occlusion | Imported half-size R8 image marked as output | Sampled later by the tone mapper |
+| SSR and focus blur | HDR scene and depth | Half-resolution reflection and blur targets | Post targets, outside this graph |
+| Bloom, composite, optional FXAA | Scene, active effects, full-resolution depth and exposure | Bloom chain, optional intermediate, final color | Outside this graph |
+| Overlay | Final color and per-slot vertex buffer | Final color and optional screenshot | UI panels begin separate layers. Fills precede strokes within each layer. |
+
+The SSAO schedule is compiled when its targets are built. Both paths use the same commands and descriptors. On resize or shader reload the graph releases its references before replacement. The three textures are imported to preserve descriptor ownership. No transient allocations or cross-frame histories are required by these two passes. The frame uniform binding is supplied by the renderer on every execution. GPU debug groups expose both pass names when timestamps are supported.
+
+`RenderGraph::compile` resolves declared read/write edges, including readers declared before a transient's first producer. It rejects missing producers and cycles, culls from outputs and side effects, and tracks lifetimes. Exporting a resource pins it against later aliasing for the rest of the frame. History spanning multiple frames must be retained by its owner and imported. Within a pool, reuse requires a matching descriptor, a retired device slot and non-overlapping pass intervals. Vulkan waits for the slot fence at frame start. The synchronous null device uses one transient slot. Device lifetime must exceed pool lifetime. Call `clear(device)` before device shutdown.
+
+`execute` schedules callbacks and compute barriers after compute dependencies. It does not derive all image layouts, queue transfers or arbitrary alias barriers. For the graphics-only AO path, Vulkan's dynamic rendering commands transition attachment images into renderable layouts and return sampled targets to readable layouts on scope exit. There is no asynchronous compute hand-off here. Assess those hazards explicitly before adding storage-image paths or enabling further aliasing. Live RHI object counters exclude allocations internal to a driver.
+
 ## Build system
 
 `cmake/PhiEngine.cmake` provides the building blocks:
