@@ -26,6 +26,8 @@
 
 #include "../robustness/HostileValues.hpp"
 #include "../../samples/sandbox/src/Studio.hpp"
+#include "../../samples/sandbox/src/SettingsPanel.hpp"
+#include "../../samples/sandbox/src/FlyCamera.hpp"
 
 #include <array>
 #include <cmath>
@@ -3145,4 +3147,53 @@ TEST(VulkanHeadless, StudioCombinesReflectionsAndFocusAcrossResizeAndReload) {
         EXPECT_EQ(test.device().resourceCounts(), stable);
     }
     EXPECT_EQ(test.device().validationErrorCount(), 0u);
+}
+
+TEST(HeadlessEngine, LensPanelConsumesDragWithoutTurningCameraAtBothOutputSizes) {
+    TestEngine test({"window_null", "rhi_null", "renderer_forward"});
+    ASSERT_TRUE(test.ready());
+    auto& engine = *test.engine;
+    auto& input = engine.services().get<platform::InputState>();
+    auto& windows = engine.services().get<platform::IWindowSystem>();
+    platform::InputActions actions(input);
+    ASSERT_TRUE(actions.bind("look", "MouseRight"));
+    sandbox::SettingsPanel panel;
+    sandbox::LensEditor editor;
+    sandbox::FlyCamera camera;
+    render::ResourceNames names;
+    const auto eye = sandbox::buildStudio(test.scene(), test.renderer(), names);
+    auto& world = test.world();
+    camera.adoptFacing(world, eye);
+    const auto facing = world.get<scene::Transform>(eye).rotation;
+    ASSERT_TRUE(editor.bind(test.scene()));
+    const auto initial = editor.read(world);
+    ASSERT_TRUE(initial);
+    for (const auto extent : {Extent2D{1280, 720}, Extent2D{2560, 1440}}) {
+        ASSERT_TRUE(windows.resizeOffscreen(extent));
+        engine.tick();
+        const auto drag = [&](float offset, bool pressed, bool released) {
+            input.beginFrame();
+            engine.events().publish(platform::MouseMoved{extent.width - 344.0 + offset, 99});
+            if (pressed || released) {
+                engine.events().publish(platform::MouseButtonEvent{platform::MouseButton::Left, pressed});
+                engine.events().publish(platform::MouseButtonEvent{platform::MouseButton::Right, pressed});
+            }
+            panel.drawLens(engine, world, &input, editor, world.get<scene::Transform>(eye).position, false);
+            camera.update(world, actions, input, windows.primaryWindow(), 0.016f, panel.wantsPointer());
+            EXPECT_EQ(world.get<scene::Transform>(eye).rotation, facing);
+            if (!released) {
+                EXPECT_TRUE(panel.wantsPointer());
+            }
+        };
+        drag(32, true, false);
+        EXPECT_NEAR(editor.read(world)->intensity, 32.0f / 326.0f, 1e-4f);
+        drag(163, false, false);
+        EXPECT_FLOAT_EQ(editor.read(world)->intensity, 0.5f);
+        drag(-100, false, false);  // captured outside the panel
+        EXPECT_FLOAT_EQ(editor.read(world)->intensity, 0.0f);
+        drag(-100, false, true);
+        EXPECT_TRUE(editor.undo(world));
+        EXPECT_FALSE(editor.undo(world));
+        EXPECT_EQ(editor.read(world), initial);
+    }
 }

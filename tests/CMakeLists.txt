@@ -68,6 +68,8 @@ add_executable(phi_tests
     ui/HierarchyTests.cpp
     ui/LensEditorTests.cpp
     robustness/MutationTests.cpp
+    ../samples/sandbox/src/SettingsPanel.cpp
+    ../samples/sandbox/src/FlyCamera.cpp
     ../samples/sandbox/src/Studio.cpp
     integration/HeadlessEngineTests.cpp)
 target_include_directories(phi_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
