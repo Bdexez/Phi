@@ -61,6 +61,7 @@ add_executable(phi_tests
     scene/SplineTests.cpp
     scene/StreamingTests.cpp
     ui/UiTests.cpp
+    ui/LensEditorTests.cpp
     robustness/MutationTests.cpp
     integration/HeadlessEngineTests.cpp)
 target_include_directories(phi_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
