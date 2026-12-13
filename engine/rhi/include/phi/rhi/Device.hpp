@@ -133,6 +133,10 @@ public:
     /// Slot of the frame being recorded, in [0, framesInFlight()).
     [[nodiscard]] virtual u32 frameSlot() const = 0;
 
+    /// After beginFrame(), scratch allocations from the previous use of
+    /// this slot have retired. Synchronous devices can share one slot.
+    [[nodiscard]] virtual u32 transientSlot() const { return frameSlot(); }
+
     virtual ICommandList& beginFrame() = 0;
     /// Returns the texture to render to for this frame, or an invalid handle
     /// when nothing can be presented right now (minimized window, swapchain

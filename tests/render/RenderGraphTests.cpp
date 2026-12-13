@@ -223,3 +223,70 @@ TEST(RenderGraph, InsertsComputeBarrierBetweenComputeProducerAndConsumer) {
 
     pool.clear(*fx.device);
 }
+
+TEST(RenderGraph, KeepsMarkedTexturesAndBuffersAliveThroughExternalConsumption) {
+    NullDeviceFixture fx;
+    RenderGraphResourcePool pool;
+    RenderGraph graph;
+    rhi::BufferDesc desc;
+    desc.size = 128;
+    desc.usage = rhi::BufferUsage::Storage;
+    for (const auto* name : {"export", "scratch"}) {
+        const auto image = graph.createTexture(name, hdrDesc());
+        const auto data = graph.createBuffer(name, desc);
+        if (std::string_view(name) == "export") {
+            graph.markOutput(image);
+            graph.markOutput(data);
+        }
+        graph.addPass(name, RGPassType::Graphics, [&](RGPassBuilder& pass) {
+            pass.write(image);
+            pass.write(data);
+            if (std::string_view(name) == "scratch") {
+                pass.sideEffect();
+            }
+        }, nullptr);
+    }
+    ASSERT_TRUE(graph.compile());
+    auto& commands = fx.device->beginFrame();
+    graph.execute(*fx.device, commands, pool, 1);
+    fx.device->endFrame();
+    EXPECT_EQ(pool.textureCount(), 2u);
+    EXPECT_EQ(pool.bufferCount(), 2u);
+    pool.clear(*fx.device);
+}
+
+TEST(RenderGraph, RejectsUnproducedReadsAndExportsWithoutKeepingAnOldSchedule) {
+    RenderGraph graph;
+    const auto missing = graph.createTexture("depth", hdrDesc());
+    graph.addPass("read", RGPassType::Graphics, [&](RGPassBuilder& pass) {
+        pass.read(missing);
+        pass.sideEffect();
+    }, nullptr);
+    EXPECT_FALSE(graph.compile());
+    graph.addPass("write", RGPassType::Graphics, [&](RGPassBuilder& pass) { pass.write(missing); }, nullptr);
+    ASSERT_TRUE(graph.compile());
+    EXPECT_EQ(graph.stats().executedPasses, 2u);
+    graph.markOutput(graph.createBuffer("unknown", {}));
+    EXPECT_FALSE(graph.compile());
+    EXPECT_TRUE(graph.executionOrder().empty());
+    EXPECT_EQ(graph.stats().executedPasses, 0u);
+}
+
+TEST(RenderGraph, ForwardReaderFinishesBeforeTheSecondWriter) {
+    RenderGraph graph;
+    const auto image = graph.createTexture("AO", hdrDesc());
+    const auto depth = graph.createTexture("depth", hdrDesc());
+    graph.addPass("consume", RGPassType::Graphics, [&](RGPassBuilder& pass) {
+        pass.read(image);
+        pass.read(depth);
+        pass.sideEffect();
+    }, nullptr);
+    graph.addPass("first", RGPassType::Graphics, [&](RGPassBuilder& pass) { pass.write(image); }, nullptr);
+    graph.addPass("overwrite", RGPassType::Graphics, [&](RGPassBuilder& pass) {
+        pass.write(image);
+        pass.sideEffect();
+    }, nullptr);
+    graph.addPass("depth", RGPassType::Graphics, [&](RGPassBuilder& pass) { pass.write(depth); }, nullptr);
+    ASSERT_TRUE(graph.compile());
+    EXPECT_EQ(graph.executionOrder(), (std::vector<std::string_view>{"first", "depth", "consume", "overwrite"}));
+}

@@ -65,8 +65,9 @@ rhi::TextureHandle RenderGraphResourcePool::acquireTexture(rhi::IDevice& device,
                                                            u32 firstPass, u32 lastPass) {
     // Reuse a matching pooled texture whose lifetime in this frame strictly
     // ended before `firstPass` (aliasing!), or one unused so far this frame.
+    const u32 slot = device.transientSlot();
     for (PooledTexture& entry : textures_) {
-        if (!textureDescMatches(entry.desc, desc)) {
+        if (entry.slot != slot || !textureDescMatches(entry.desc, desc)) {
             continue;
         }
         const bool freeThisFrame = entry.aliasedFrame != frame || entry.lastPassEnd < firstPass;
@@ -78,6 +79,7 @@ rhi::TextureHandle RenderGraphResourcePool::acquireTexture(rhi::IDevice& device,
         }
     }
     PooledTexture created;
+    created.slot = slot;
     created.desc = desc;
     created.handle = device.createTexture(desc);
     created.lastUsedFrame = frame;
@@ -90,8 +92,9 @@ rhi::TextureHandle RenderGraphResourcePool::acquireTexture(rhi::IDevice& device,
 rhi::BufferHandle RenderGraphResourcePool::acquireBuffer(rhi::IDevice& device,
                                                          const rhi::BufferDesc& desc, u64 frame,
                                                          u32 firstPass, u32 lastPass) {
+    const u32 slot = device.transientSlot();
     for (PooledBuffer& entry : buffers_) {
-        if (!bufferDescMatches(entry.desc, desc)) {
+        if (entry.slot != slot || !bufferDescMatches(entry.desc, desc)) {
             continue;
         }
         const bool freeThisFrame = entry.aliasedFrame != frame || entry.lastPassEnd < firstPass;
@@ -103,6 +106,7 @@ rhi::BufferHandle RenderGraphResourcePool::acquireBuffer(rhi::IDevice& device,
         }
     }
     PooledBuffer created;
+    created.slot = slot;
     created.desc = desc;
     created.handle = device.createBuffer(desc);
     created.lastUsedFrame = frame;
@@ -248,6 +252,9 @@ void RenderGraph::markOutput(RGBufferHandle handle) {
 }
 
 Result<> RenderGraph::compile() {
+    compiled_ = false;
+    sortedPasses_.clear();
+    stats_ = {};
     const u32 passCount = static_cast<u32>(passes_.size());
     edges_.assign(passCount, {});
     std::vector<std::vector<u32>> reverseEdges(passCount);
@@ -286,13 +293,17 @@ Result<> RenderGraph::compile() {
             state.readersSinceWrite.push_back(passIdx);
         }
     };
+    bool uninitializedRead = false;
     const auto processWrite = [&](HazardState& state, u32 passIdx) {
         if (!state.preWriteReaders.empty()) {
             // Consumers declared before the first writer depend on this writer.
             for (const u32 reader : state.preWriteReaders) {
+                uninitializedRead |= passIdx == reader;
                 addEdge(passIdx, reader);
             }
-            state.preWriteReaders.clear();
+            // The next overwrite must wait for these readers too, even
+            // when another dependency delays them past the first writer.
+            state.readersSinceWrite.swap(state.preWriteReaders);
         } else if (!state.readersSinceWrite.empty()) {
             for (const u32 reader : state.readersSinceWrite) {
                 addEdge(reader, passIdx);
@@ -318,6 +329,30 @@ Result<> RenderGraph::compile() {
         for (const u32 b : pass.writeBuffers) {
             processWrite(bufHazards[b], p);
         }
+    }
+
+    if (uninitializedRead) {
+        return fail("render graph pass reads its own uninitialized transient output");
+    }
+
+    // A transient has no initial contents, even if a matching allocation
+    // remains in the pool. Check after resolving forward declarations.
+    const auto validate = [&](const auto& nodes, const auto& hazards) -> Result<> {
+        for (usize i = 0; i < nodes.size(); ++i) {
+            if (nodes[i].imported) {
+                continue;
+            }
+            if (!hazards[i].preWriteReaders.empty() || (nodes[i].output && hazards[i].lastWriter == kNoWriter)) {
+                return fail("render graph resource '{}' has no producer", nodes[i].name);
+            }
+        }
+        return {};
+    };
+    if (auto result = validate(textures_, texHazards); !result) {
+        return result;
+    }
+    if (auto result = validate(buffers_, bufHazards); !result) {
+        return result;
     }
 
     // Topological sort (Kahn's algorithm, min-heap preserves declaration order tie-breaking).
@@ -419,6 +454,15 @@ Result<> RenderGraph::compile() {
         for (const u32 t : pass.writeTextures) touchTex(t);
         for (const u32 b : pass.readBuffers) touchBuf(b);
         for (const u32 b : pass.writeBuffers) touchBuf(b);
+    }
+
+    // A downstream pass outside this graph can still sample an exported
+    // image or buffer. Do not alias its storage later in the same frame.
+    for (auto& tex : textures_) {
+        if (tex.output) tex.lastPass = ~u32{0};
+    }
+    for (auto& buf : buffers_) {
+        if (buf.output) buf.lastPass = ~u32{0};
     }
 
     // Determine automatic compute barriers: if any predecessor edge comes from

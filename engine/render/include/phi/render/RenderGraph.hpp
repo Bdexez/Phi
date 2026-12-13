@@ -58,6 +58,7 @@ public:
     struct PooledTexture {
         rhi::TextureDesc desc;
         rhi::TextureHandle handle;
+        u32 slot = 0;
         u64 lastUsedFrame = 0;
         u32 lastPassEnd = 0;  ///< In-frame aliasing cursor (exclusive of current frame).
         u64 aliasedFrame = ~u64{0};
@@ -65,6 +66,7 @@ public:
     struct PooledBuffer {
         rhi::BufferDesc desc;
         rhi::BufferHandle handle;
+        u32 slot = 0;
         u64 lastUsedFrame = 0;
         u32 lastPassEnd = 0;
         u64 aliasedFrame = ~u64{0};
@@ -152,7 +154,8 @@ public:
     [[nodiscard]] RGBufferHandle importBuffer(std::string name, rhi::BufferHandle handle,
                                               const rhi::BufferDesc& desc);
 
-    /// Marks a virtual resource as a graph output so its producing chain is never culled.
+    /// Keep a virtual resource and its producer through the end of the frame.
+    /// Import externally owned resources for history spanning multiple frames.
     void markOutput(RGTextureHandle handle);
     void markOutput(RGBufferHandle handle);
 

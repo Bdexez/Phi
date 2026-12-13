@@ -14,6 +14,7 @@
 #include <phi/platform/Input.hpp>
 #include <phi/platform/Window.hpp>
 #include <phi/render/DebugDraw.hpp>
+#include <phi/render/RenderGraph.hpp>
 #include <phi/render/Model.hpp>
 #include <phi/particles/Particles.hpp>
 #include <phi/render/Renderer.hpp>
@@ -3211,4 +3212,45 @@ TEST(HeadlessEngine, LensPanelConsumesDragWithoutTurningCameraAtBothOutputSizes)
         EXPECT_FALSE(editor.undo(world));
         EXPECT_EQ(editor.read(world), initial);
     }
+}
+
+TEST(VulkanHeadless, GraphPoolReusesResourcesOnlyAfterTheirFrameSlotRetires) {
+    Config config;
+    config.set("rhi.validation", "true");
+    config.set("jobs.threads", "2");
+    TestEngine test({"window_null", "rhi_vulkan"}, config);
+    if (!test.ready()) {
+        GTEST_SKIP() << "Vulkan is not available here: " << test.loadError << test.initError;
+    }
+    auto& device = test.device();
+    render::RenderGraphResourcePool pool;
+    rhi::TextureDesc texture;
+    texture.width = texture.height = 32;
+    texture.format = rhi::Format::R8Unorm;
+    texture.usage = rhi::TextureUsage::ColorAttachment | rhi::TextureUsage::Sampled;
+    rhi::BufferDesc buffer;
+    buffer.size = 128;
+    buffer.usage = rhi::BufferUsage::Storage;
+    const auto slots = device.framesInFlight();
+    std::vector<rhi::TextureHandle> images(slots);
+    std::vector<rhi::BufferHandle> data(slots);
+    for (u32 frame = 0; frame < 3 * slots; ++frame) {
+        device.beginFrame();
+        const auto slot = device.frameSlot();
+        const auto image = pool.acquireTexture(device, texture, frame, 0, 1);
+        const auto bytes = pool.acquireBuffer(device, buffer, frame, 0, 1);
+        EXPECT_TRUE(image.valid() && bytes.valid());
+        if (frame < slots) {
+            images[slot] = image;
+            data[slot] = bytes;
+        } else {
+            EXPECT_EQ(images[slot], image);
+            EXPECT_EQ(data[slot], bytes);
+        }
+        device.endFrame();
+    }
+    EXPECT_EQ(pool.textureCount(), slots);
+    EXPECT_EQ(pool.bufferCount(), slots);
+    pool.clear(device);
+    EXPECT_EQ(device.validationErrorCount(), 0u);
 }

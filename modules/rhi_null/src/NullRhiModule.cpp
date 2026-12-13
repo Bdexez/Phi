@@ -201,6 +201,8 @@ public:
     [[nodiscard]] u32 framesInFlight() const override { return 2; }
     [[nodiscard]] u32 frameSlot() const override { return static_cast<u32>(frameNumber_ % 2); }
 
+    [[nodiscard]] u32 transientSlot() const override { return 0; }
+
     ICommandList& beginFrame() override {
         PHI_ASSERT(!inFrame_, "beginFrame called twice");
         inFrame_ = true;
