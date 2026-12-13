@@ -4,8 +4,10 @@
 #include <phi/core/Math.hpp>
 #include <phi/core/Result.hpp>
 #include <phi/render/Components.hpp>
+#include <phi/render/RenderGraph.hpp>
 #include <phi/rhi/Device.hpp>
 
+#include <memory>
 #include <vector>
 
 namespace phi::forward {
@@ -23,6 +25,7 @@ public:
         render::PostProcessSettings defaults;
         /// FXAA after tone mapping.
         bool antialiasing = true;
+        bool ssaoGraph = false;
     };
 
     /// `outputFormat`: that of every target apply() writes to.
@@ -38,8 +41,9 @@ public:
                                                  bool wantDof = false);
     /// Builds bloom, SSAO, and optional auto-exposure histogram from the scene/depth targets;
     /// once per frame after the scene pass.
-    void prepare(rhi::ICommandList& commands, rhi::BindGroupHandle frameBindGroup,
-                 const render::PostProcessSettings& active, f32 deltaSeconds) const;
+    void prepare(rhi::IDevice& device, u64 frame, rhi::ICommandList& commands,
+                 rhi::BindGroupHandle frameBindGroup,
+                 const render::PostProcessSettings& active, f32 deltaSeconds);
     /// Tone maps and grades the scene target into `output`, which has the same extent.
     void apply(rhi::ICommandList& commands, rhi::TextureHandle output, Extent2D extent,
                const render::PostProcessSettings& active, const Mat4& projection) const;
@@ -60,6 +64,16 @@ private:
     void toneMap(rhi::ICommandList& commands, rhi::TextureHandle output, Extent2D extent,
                  const render::PostProcessSettings& active, const Mat4& projection) const;
     void releaseTargets(rhi::IDevice& device);
+
+    void buildSsaoGraph(rhi::IDevice& device);
+    void recordSsao(rhi::ICommandList& commands, rhi::TextureHandle target, bool blur) const;
+
+    // Graph imports are valid exactly as long as this target set. Only the
+    // current frame's uniform set and radius change between executions.
+    render::RenderGraph ssaoGraph_;
+    std::unique_ptr<render::RenderGraphResourcePool> ssaoPool_;
+    rhi::BindGroupHandle ssaoFrame_;
+    f32 ssaoRadius_ = 0.5f;
 
     Settings settings_;
     rhi::TextureHandle scene_;

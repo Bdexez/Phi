@@ -237,6 +237,7 @@ Result<> ForwardRenderer::initialize() {
             config.getBool("renderer.bloom", true)
                 ? static_cast<f32>(std::clamp(config.getFloat("renderer.bloom_intensity", 0.04), 0.0, 1.0))
                 : 0.0f;
+        settings.ssaoGraph = config.getBool("renderer.ssao_graph", false);
         settings.defaults.ssaoIntensity =
             config.getBool("renderer.ssao", false)
                 ? static_cast<f32>(std::clamp(config.getFloat("renderer.ssao_intensity", 0.5), 0.0, 1.0))
@@ -1413,7 +1414,7 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
             renderScene(commands, hdrTarget, extent_, activeWorld, camera, time);
             renderDecals(commands, hdrTarget, extent_, activeWorld);
             renderGpuParticles(commands, hdrTarget, extent_, activeWorld);
-            postProcess_.prepare(commands, frameBindGroups_[device_.frameSlot()], postSettings,
+            postProcess_.prepare(device_, time.frame, commands, frameBindGroups_[device_.frameSlot()], postSettings,
                                  static_cast<f32>(time.delta));
             postProcess_.apply(commands, target, extent_, postSettings, camera.projection);
             if (extraCapture) {

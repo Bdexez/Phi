@@ -1,5 +1,7 @@
 #include "PostProcess.hpp"
 
+#include <phi/core/Log.hpp>
+
 #include <algorithm>
 #include <utility>
 #include <array>
@@ -201,6 +203,12 @@ Result<> PostProcess::create(rhi::IDevice& device, assets::AssetManager& assets,
 }
 
 void PostProcess::releaseTargets(rhi::IDevice& device) {
+    ssaoGraph_.reset();
+    if (ssaoPool_) {
+        ssaoPool_->clear(device);
+        ssaoPool_.reset();
+    }
+    ssaoFrame_ = {};
     // Releases are deferred by the device until in-flight frames are done.
     device.destroyBindGroup(std::exchange(histogramBuildInputs_, {}));
     device.destroyBindGroup(std::exchange(toneMapInputs_, {}));
@@ -326,6 +334,9 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
         blurGroup.entries = {rawEntry, depthEntry};
         blurGroup.debugName = "ssao blur inputs";
         ssaoBlurInputs_ = device.createBindGroup(blurGroup);
+        if (settings_.ssaoGraph) {
+            buildSsaoGraph(device);
+        }
     }
 
     if (wantSsr && depthTarget.valid()) {
@@ -450,8 +461,69 @@ void PostProcess::filter(rhi::ICommandList& commands, rhi::PipelineHandle pipeli
     commands.endRendering();
 }
 
-void PostProcess::prepare(rhi::ICommandList& commands, rhi::BindGroupHandle frameBindGroup,
-                          const render::PostProcessSettings& active, f32 deltaSeconds) const {
+void PostProcess::buildSsaoGraph(rhi::IDevice& device) {
+    // All images are borrowed. Their descriptors are already bound and
+    // the RHI transitions attachments at beginRendering/endRendering.
+    const auto depth = ssaoGraph_.importTexture("depth", boundDepth_, device.textureDesc(boundDepth_));
+    const auto raw = ssaoGraph_.importTexture("raw", ssaoRaw_, device.textureDesc(ssaoRaw_));
+    const auto filtered = ssaoGraph_.importTexture("filtered", ssaoBlurred_, device.textureDesc(ssaoBlurred_));
+    ssaoGraph_.addPass("ssao.raw", render::RGPassType::Graphics,
+        [&](render::RGPassBuilder& pass) {
+            pass.read(depth);
+            pass.write(raw);
+        },
+        [this, raw](const render::RGPassResources& res, rhi::ICommandList& commands) {
+            recordSsao(commands, res.texture(raw), false);
+        });
+    ssaoGraph_.addPass("ssao.bilateral", render::RGPassType::Graphics,
+        [&](render::RGPassBuilder& pass) {
+            pass.read(depth);
+            pass.read(raw);
+            pass.write(filtered);
+        },
+        [this, filtered](const render::RGPassResources& res, rhi::ICommandList& commands) {
+            recordSsao(commands, res.texture(filtered), true);
+        });
+    ssaoGraph_.markOutput(filtered);  // consumed by apply() outside the graph
+    if (auto result = ssaoGraph_.compile(); !result) {
+        log::error("renderer", "SSAO graph failed, using direct recording: {}", result.error().message);
+        return;
+    }
+    ssaoPool_ = std::make_unique<render::RenderGraphResourcePool>();
+    const auto& stats = ssaoGraph_.stats();
+    log::info("renderer", "SSAO graph: {} passes, {} culled, {} compute barriers, 3 imports, 0 transient bytes",
+              stats.executedPasses, stats.culledPasses, stats.insertedComputeBarriers);
+}
+
+void PostProcess::recordSsao(rhi::ICommandList& commands, rhi::TextureHandle target, bool blur) const {
+    const std::array<rhi::ColorAttachment, 1> attachments = {{
+        {target, rhi::LoadOp::DontCare, rhi::StoreOp::Store, {1.0f, 1.0f, 1.0f, 1.0f}},
+    }};
+    commands.beginRendering({attachments, nullptr});
+    commands.setViewport({0.0f, 0.0f, static_cast<f32>(ssaoExtent_.width),
+                          static_cast<f32>(ssaoExtent_.height), 0.0f, 1.0f});
+    commands.setScissor({0, 0, ssaoExtent_.width, ssaoExtent_.height});
+    if (blur) {
+        commands.bindPipeline(ssaoBlurPipeline_);
+        commands.bindBindGroup(0, ssaoBlurInputs_);
+        const Vec4 texel(1.0f / static_cast<f32>(ssaoExtent_.width),
+                         1.0f / static_cast<f32>(ssaoExtent_.height), 0.0f, 0.0f);
+        commands.pushConstants(0, rhi::asBytes(texel));
+    } else {
+        commands.bindPipeline(ssaoPipeline_);
+        commands.bindBindGroup(0, ssaoFrame_);
+        commands.bindBindGroup(1, depthSource_);
+        const Vec4 params(ssaoRadius_, ssaoRadius_ * 0.04f, 1.0f / static_cast<f32>(sceneExtent_.width),
+                          1.0f / static_cast<f32>(sceneExtent_.height));
+        commands.pushConstants(0, rhi::asBytes(params));
+    }
+    commands.draw(3);
+    commands.endRendering();
+}
+
+void PostProcess::prepare(rhi::IDevice& device, u64 frame, rhi::ICommandList& commands,
+                          rhi::BindGroupHandle frameBindGroup, const render::PostProcessSettings& active,
+                          f32 deltaSeconds) {
     if (active.autoExposure && histogramBuildPipeline_.valid() && histogramAdaptPipeline_.valid() &&
         histogramBuildInputs_.valid() && histogramAdaptInputs_.valid()) {
         constexpr f32 kMinLogLum = -8.0f;
@@ -485,41 +557,13 @@ void PostProcess::prepare(rhi::ICommandList& commands, rhi::BindGroupHandle fram
 
     if (active.ssaoIntensity > 0.0f && ssaoRaw_.valid()) {
         commands.beginDebugGroup("ssao");
-        // Raw half-resolution hemisphere AO pass.
-        {
-            const std::array<rhi::ColorAttachment, 1> attachments = {{
-                {ssaoRaw_, rhi::LoadOp::DontCare, rhi::StoreOp::Store, {1.0f, 1.0f, 1.0f, 1.0f}},
-            }};
-            commands.beginRendering({attachments, nullptr});
-            commands.setViewport({0.0f, 0.0f, static_cast<f32>(ssaoExtent_.width),
-                                  static_cast<f32>(ssaoExtent_.height), 0.0f, 1.0f});
-            commands.setScissor({0, 0, ssaoExtent_.width, ssaoExtent_.height});
-            commands.bindPipeline(ssaoPipeline_);
-            commands.bindBindGroup(0, frameBindGroup);
-            commands.bindBindGroup(1, depthSource_);
-            const f32 radius = std::clamp(active.ssaoRadius, 0.05f, 5.0f);
-            const Vec4 params(radius, radius * 0.04f, 1.0f / static_cast<f32>(sceneExtent_.width),
-                              1.0f / static_cast<f32>(sceneExtent_.height));
-            commands.pushConstants(0, rhi::asBytes(params));
-            commands.draw(3);
-            commands.endRendering();
-        }
-        // Depth-aware bilateral blur pass.
-        {
-            const std::array<rhi::ColorAttachment, 1> attachments = {{
-                {ssaoBlurred_, rhi::LoadOp::DontCare, rhi::StoreOp::Store, {1.0f, 1.0f, 1.0f, 1.0f}},
-            }};
-            commands.beginRendering({attachments, nullptr});
-            commands.setViewport({0.0f, 0.0f, static_cast<f32>(ssaoExtent_.width),
-                                  static_cast<f32>(ssaoExtent_.height), 0.0f, 1.0f});
-            commands.setScissor({0, 0, ssaoExtent_.width, ssaoExtent_.height});
-            commands.bindPipeline(ssaoBlurPipeline_);
-            commands.bindBindGroup(0, ssaoBlurInputs_);
-            const Vec4 texel(1.0f / static_cast<f32>(ssaoExtent_.width),
-                             1.0f / static_cast<f32>(ssaoExtent_.height), 0.0f, 0.0f);
-            commands.pushConstants(0, rhi::asBytes(texel));
-            commands.draw(3);
-            commands.endRendering();
+        ssaoFrame_ = frameBindGroup;
+        ssaoRadius_ = std::clamp(active.ssaoRadius, 0.05f, 5.0f);
+        if (ssaoPool_) {
+            ssaoGraph_.execute(device, commands, *ssaoPool_, frame);
+        } else {
+            recordSsao(commands, ssaoRaw_, false);
+            recordSsao(commands, ssaoBlurred_, true);
         }
         commands.endDebugGroup();
     }

@@ -2253,9 +2253,12 @@ TEST(VulkanHeadless, PostProcessVolumeGradesSaturationVignetteAndAgx) {
 }
 
 TEST(VulkanHeadless, SsaoDarkensCrevicesComparedToOpenSurfaces) {
-    const auto measure = [](f32 ssaoIntensity) -> std::pair<int, int> {
+    assets::ImageData reference;
+    const auto measure = [&](f32 ssaoIntensity, bool graph = false) -> std::pair<int, int> {
         Config config;
         config.set("rhi.validation", "true");
+        config.set("jobs.threads", "2");
+        config.set("renderer.ssao_graph", graph ? "true" : "false");
         config.set("renderer.hdr", "true");
         config.set("renderer.tonemap", "none");
         config.set("renderer.bloom", "false");
@@ -2303,7 +2306,15 @@ TEST(VulkanHeadless, SsaoDarkensCrevicesComparedToOpenSurfaces) {
         test.world().emplace<render::MeshRenderer>(wall, test.renderer().createMesh(assets::makeCube()), mat);
 
         const std::filesystem::path path = std::filesystem::temp_directory_path() / "phi_tests_ssao.png";
-        test.engine->tick();
+        auto& windows = test.engine->services().get<platform::IWindowSystem>();
+        if (graph) {
+            EXPECT_TRUE(windows.resizeOffscreen({416, 256}));
+            test.engine->tick();
+            EXPECT_TRUE(windows.resizeOffscreen({320, 200}));
+        }
+        for (u32 i = 0; i <= test.device().framesInFlight(); ++i) {
+            test.engine->tick();
+        }
         test.renderer().requestScreenshot(path);
         test.engine->tick();
         const auto png = fs::readBinaryFile(path);
@@ -2311,6 +2322,35 @@ TEST(VulkanHeadless, SsaoDarkensCrevicesComparedToOpenSurfaces) {
         const auto image = png ? assets::decodePng(*png) : Result<assets::ImageData>{};
         if (!image || test.device().validationErrorCount() != 0) {
             return {-2, -2};
+        }
+        if (graph) {
+            const auto timings = test.device().lastGpuTimings();
+            if (!timings.empty()) {
+                const auto raw = std::ranges::find(timings, "ssao.raw", &rhi::GpuTiming::name);
+                const auto blur = std::ranges::find(timings, "ssao.bilateral", &rhi::GpuTiming::name);
+                EXPECT_NE(blur, timings.end());
+                EXPECT_LT(raw, blur);
+                if (raw != timings.end() && blur != timings.end()) {
+                    std::cout << "SSAO raw " << raw->milliseconds << " ms, bilateral "
+                              << blur->milliseconds << " ms\n";
+                }
+            }
+            if (reference.pixels.size() != image->pixels.size() || image->pixels.empty()) {
+                return {-3, -3};
+            }
+            // Same device and shader inputs. Allow one code level on
+            // average across RGB so rounding differences are harmless.
+            double diff = 0.0;
+            for (usize i = 0; i < image->pixels.size(); ++i) {
+                if (i % 4 != 3) {
+                    diff += std::abs(reference.pixels[i] - image->pixels[i]);
+                }
+            }
+            diff /= 3.0 * image->width * image->height;
+            std::cout << "SSAO graph vs direct mean absolute RGB error: " << diff << '\n';
+            EXPECT_LT(diff, 1.0);
+        } else if (ssaoIntensity > 0) {
+            reference = *image;
         }
         const render::CameraData view = render::makeCameraData(
             test.world().get<scene::WorldTransform>(camera).matrix, lens,
@@ -2335,6 +2375,10 @@ TEST(VulkanHeadless, SsaoDarkensCrevicesComparedToOpenSurfaces) {
     EXPECT_NEAR(creaseOff, openOff, 3);       // without SSAO, crease and open floor match
     EXPECT_LT(creaseOn + 20, openOn);         // with SSAO, crease is measurably darker than open floor
     EXPECT_LT(creaseOn + 20, creaseOff);      // and darker than without SSAO
+    const auto [creaseGraph, openGraph] = measure(1.0f, true);
+    ASSERT_GE(creaseGraph, 0);
+    EXPECT_NEAR(creaseOn, creaseGraph, 1);
+    EXPECT_NEAR(openOn, openGraph, 1);
 }
 
 TEST(VulkanHeadless, AutoExposureHistogramAdaptsBrightAndDimScenes) {
