@@ -55,11 +55,15 @@ private:
     Scene* active_ = nullptr;
 };
 
+/// Converts an affine matrix to a finite local pose, rejecting singular
+/// transforms and shear that Transform cannot represent.
+[[nodiscard]] Result<Transform> decomposeTransform(const Mat4& matrix);
+
 /// Attaches `child` under `parent`, or detaches it when `parent` is an
 /// invalid handle. With `keepWorldTransform`, the child's Transform is
 /// recomputed so it stays where it is in the world (from WorldTransforms
 /// as of the last update); otherwise its local Transform is kept. Fails,
-/// changing nothing, if `parent` is dead or below `child` (a cycle).
+/// changing nothing, for dead handles, cycles or unrepresentable poses.
 Result<> setParent(ecs::World& world, ecs::Entity child, ecs::Entity parent, bool keepWorldTransform = false);
 
 /// `root` and every entity below it through Parent links, breadth-first:

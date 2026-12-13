@@ -942,3 +942,25 @@ TEST(SceneFiles, MeshRenderersAreSavedByName) {
     ASSERT_FALSE(unknown.has_value());
     EXPECT_NE(unknown.error().message.find("teapot"), std::string::npos);
 }
+
+TEST(Hierarchy, InvalidParentChainsAndSingularPosesLeaveTheOriginalUntouched) {
+    Scene level("level");
+    auto& world = level.world();
+    const auto child = level.createEntity("child");
+    const auto a = level.createEntity("a");
+    const auto b = level.createEntity("b");
+    world.get<Transform>(child).position = {2, 1, 0};
+    const auto before = world.get<Transform>(child).localMatrix();
+    world.get<Transform>(a).scale.x = 0.0f;
+    updateWorldTransforms(world);
+    EXPECT_FALSE(setParent(world, child, a, true));
+    world.get<Transform>(a).scale.x = 2.0f;
+    world.get<Transform>(a).rotation = glm::angleAxis(0.7f, Vec3(0, 1, 0));
+    updateWorldTransforms(world);
+    EXPECT_FALSE(setParent(world, child, a, true));  // Would require shear.
+    world.emplace<Parent>(a, b);
+    world.emplace<Parent>(b, a);
+    EXPECT_FALSE(setParent(world, child, a));
+    EXPECT_FALSE(world.has<Parent>(child));
+    EXPECT_EQ(world.get<Transform>(child).localMatrix(), before);
+}

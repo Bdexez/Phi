@@ -3,6 +3,7 @@
 #include <glm/gtx/matrix_decompose.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <optional>
 #include <span>
 #include <unordered_map>
@@ -57,6 +58,26 @@ void SceneManager::destroy(Scene& scene) {
     std::erase_if(scenes_, [&scene](const auto& owned) { return owned.get() == &scene; });
 }
 
+Result<Transform> decomposeTransform(const Mat4& matrix) {
+    Transform pose;
+    Vec3 skew;
+    Vec4 perspective;
+    if (!glm::decompose(matrix, pose.scale, pose.rotation, pose.position, skew, perspective)) {
+        return fail("cannot decompose a singular transform");
+    }
+    const Mat4 rebuilt = pose.localMatrix();
+    for (int c = 0; c < 4; ++c) {
+        for (int r = 0; r < 4; ++r) {
+            const f32 value = matrix[c][r];
+            if (!std::isfinite(value) || !std::isfinite(rebuilt[c][r]) ||
+                std::abs(value - rebuilt[c][r]) > 1e-4f * std::max(1.0f, std::abs(value))) {
+                return fail("a local transform cannot represent shear or non-finite values");
+            }
+        }
+    }
+    return pose;
+}
+
 Result<> setParent(ecs::World& world, ecs::Entity child, ecs::Entity parent, bool keepWorldTransform) {
     if (!world.alive(child)) {
         return fail("setParent: the child is not alive");
@@ -65,7 +86,11 @@ Result<> setParent(ecs::World& world, ecs::Entity child, ecs::Entity parent, boo
         return fail("setParent: the parent is not alive");
     }
     // Walking up from the new parent must not reach the child.
+    usize remaining = world.entityCount();
     for (ecs::Entity ancestor = parent; ancestor.valid();) {
+        if (remaining-- == 0) {
+            return fail("setParent: existing cycle in the parent chain");
+        }
         if (ancestor == child) {
             return fail("setParent: the parent is the child or one of its descendants");
         }
@@ -79,11 +104,15 @@ Result<> setParent(ecs::World& world, ecs::Entity child, ecs::Entity parent, boo
             return cached != nullptr ? cached->matrix : world.get<Transform>(entity).localMatrix();
         };
         const Mat4 parentWorld = parent.valid() && world.has<Transform>(parent) ? worldOf(parent) : Mat4(1.0f);
-        const Mat4 local = glm::inverse(parentWorld) * worldOf(child);
-        Transform& transform = world.get<Transform>(child);
-        Vec3 skew;
-        Vec4 perspective;
-        glm::decompose(local, transform.scale, transform.rotation, transform.position, skew, perspective);
+        const f32 determinant = glm::determinant(parentWorld);
+        if (!std::isfinite(determinant) || std::abs(determinant) < 1e-8f) {
+            return fail("setParent: singular parent transform");
+        }
+        const auto local = decomposeTransform(glm::inverse(parentWorld) * worldOf(child));
+        if (!local) {
+            return fail("setParent: {}", local.error().message);
+        }
+        world.get<Transform>(child) = *local;
     }
     if (parent.valid()) {
         world.emplace<Parent>(child, parent);
