@@ -154,6 +154,17 @@ public:
     /// Number of errors reported by the backend's validation facilities since
     /// creation. Always 0 when validation is off.
     [[nodiscard]] virtual u32 validationErrorCount() const = 0;
+
+    /// Logical handles used by render targets and the pending release queue.
+    /// These counts describe lifetimes, not allocated bytes.
+    struct ResourceCounts {
+        usize buffers = 0;
+        usize textures = 0;
+        usize bindGroups = 0;
+        usize pendingReleases = 0;
+        bool operator==(const ResourceCounts&) const = default;
+    };
+    [[nodiscard]] virtual ResourceCounts resourceCounts() const { return {}; }
 };
 
 /// Convenience for the `std::span<const std::byte>` parameters.

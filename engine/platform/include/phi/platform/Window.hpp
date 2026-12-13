@@ -55,6 +55,9 @@ public:
 
     /// Pumps OS events and publishes them on the engine EventBus.
     virtual void pollEvents() = 0;
+
+    /// Resize a virtual framebuffer between frames. Native systems decline.
+    virtual bool resizeOffscreen(Extent2D) { return false; }
 };
 
 }  // namespace phi::platform

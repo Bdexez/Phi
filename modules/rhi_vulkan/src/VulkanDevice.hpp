@@ -159,6 +159,9 @@ public:
 
     [[nodiscard]] rhi::FrameStats lastFrameStats() const override { return lastStats_; }
     [[nodiscard]] std::vector<rhi::GpuTiming> lastGpuTimings() const override { return lastGpuTimings_; }
+    [[nodiscard]] ResourceCounts resourceCounts() const override {
+        return {buffers_.size(), textures_.size(), bindGroups_.size(), deferred_.size()};
+    }
     [[nodiscard]] u32 validationErrorCount() const override {
         return validationErrors_.load(std::memory_order_relaxed);
     }

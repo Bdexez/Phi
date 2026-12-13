@@ -33,6 +33,17 @@ public:
         }
     }
 
+    bool resize(Extent2D size) {
+        if (size.width == 0 || size.height == 0 || size.width > 16384 || size.height > 16384) {
+            return false;
+        }
+        if (size != size_) {
+            size_ = size;
+            events_->publish(platform::WindowResized{this, size});
+        }
+        return true;
+    }
+
     void setTitle(std::string_view) override {}
     void setCursorCaptured(bool) override {}
     // Nothing to cover: the virtual framebuffer keeps its size.
@@ -58,6 +69,7 @@ public:
     [[nodiscard]] bool isHeadless() const override { return true; }
     [[nodiscard]] std::vector<std::string> vulkanInstanceExtensions() const override { return {}; }
     void pollEvents() override {}
+    bool resizeOffscreen(Extent2D size) override { return window_.resize(size); }
 
 private:
     NullWindow window_;

@@ -244,6 +244,9 @@ public:
     void waitIdle() override {}
 
     [[nodiscard]] FrameStats lastFrameStats() const override { return lastStats_; }
+    [[nodiscard]] ResourceCounts resourceCounts() const override {
+        return {buffers_.size(), textures_.size(), groups_.size(), 0};
+    }
     [[nodiscard]] u32 validationErrorCount() const override { return 0; }
 
     /// Number of resources still alive (leak detection at shutdown).
