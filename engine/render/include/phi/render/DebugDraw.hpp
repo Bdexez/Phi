@@ -56,6 +56,22 @@ public:
 
     // --- Overlay: drawn on the final image, after post-processing, in
     // pixels from its top-left corner, never hidden by the scene. -----------
+    struct OverlayBoundary {
+        usize triangles;  ///< End offsets in the two vertex lists.
+        usize lines;
+        bool operator==(const OverlayBoundary&) const = default;
+    };
+
+    /// Begin a panel above all earlier overlay content. Within each layer
+    /// fills still precede text, keeping the draw count independent of the
+    /// number of controls.
+    void nextOverlayLayer() {
+        const OverlayBoundary end{overlayTriangles_.size(), overlay_.size()};
+        if (end != OverlayBoundary{} && (boundaries_.empty() || boundaries_.back() != end)) {
+            boundaries_.push_back(end);
+        }
+    }
+    [[nodiscard]] std::span<const OverlayBoundary> overlayBoundaries() const { return boundaries_; }
     void screenLine(const Vec2& from, const Vec2& to, const Vec4& color = Vec4(1.0f));
     /// Text whose first line's top-left corner is at `position`, `height`
     /// pixels tall.
@@ -74,6 +90,7 @@ public:
     void clear() {
         vertices_.clear();
         overlay_.clear();
+        boundaries_.clear();
         overlayTriangles_.clear();
     }
 
@@ -82,6 +99,7 @@ private:
                           const Vec4& color, const Vec3& right, const Vec3& up);
 
     std::vector<Vertex> vertices_;
+    std::vector<OverlayBoundary> boundaries_;
     std::vector<Vertex> overlay_;
     std::vector<Vertex> overlayTriangles_;
 };

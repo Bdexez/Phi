@@ -1502,6 +1502,14 @@ TEST(VulkanHeadless, OverlayLinesLandUntouchedOnTheFinalImage) {
     // A filled panel the line crosses: drawn first, under it.
     debug.screenRect(Vec2(140.0f, 90.0f), Vec2(180.0f, 120.0f), Vec4(0.0f, 0.0f, 1.0f, 1.0f));
 
+    // A later panel must cover older lettering, including its strokes.
+    debug.screenText({210, 4}, "HIDDEN", 12, Vec4(1, 0, 0, 1));
+    debug.nextOverlayLayer();
+    debug.nextOverlayLayer();
+    ASSERT_EQ(debug.overlayBoundaries().size(), 1u);
+    debug.screenRect({200, 1}, {319, 26}, Vec4(0, 0, 1, 1));
+    debug.screenLine({200, 22}, {319, 22}, Vec4(0, 1, 0, 1));
+
     const std::filesystem::path path = std::filesystem::temp_directory_path() / "phi_tests_overlay.png";
     test.renderer().requestScreenshot(path);
     test.engine->tick();
@@ -1534,6 +1542,13 @@ TEST(VulkanHeadless, OverlayLinesLandUntouchedOnTheFinalImage) {
         green += pixel(4, y)[1] == 255 && pixel(4, y)[0] == 0;
     }
     EXPECT_GE(green, 10);
+    for (u32 y = 2; y < 20; ++y) {
+        for (u32 x = 201; x < 318; ++x) {
+            ASSERT_EQ(pixel(x, y)[2], 255) << x << "," << y;
+        }
+    }
+    EXPECT_EQ(pixel(250, 22)[1], 255);
+    EXPECT_TRUE(debug.overlayBoundaries().empty());
     EXPECT_EQ(test.device().validationErrorCount(), 0u);
     test.engine->shutdown();
 }

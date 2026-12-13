@@ -51,6 +51,9 @@ void Context::panel(std::string_view title, const Vec2& at, f32 width) {
     panel_ = std::string(title);
     panelAt_ = at;
     panelWidth_ = width;
+    if (draw_) {
+        draw_->nextOverlayLayer();
+    }
     // The background goes first, so widgets land on it: as tall as the
     // panel was last frame.
     if (const auto known = heights_.find(panel_); known != heights_.end() && draw_ != nullptr) {

@@ -57,14 +57,13 @@ void Overlay::destroy(rhi::IDevice& device) {
     lines_ = {};
     triangles_ = {};
     current_ = {};
-    triangleVertices_ = 0;
-    lineVertices_ = 0;
+    layers_.clear();
 }
 
-void Overlay::upload(rhi::IDevice& device, std::span<const render::DebugDraw::Vertex> triangles,
-                     std::span<const render::DebugDraw::Vertex> lines) {
-    triangleVertices_ = 0;
-    lineVertices_ = 0;
+void Overlay::upload(rhi::IDevice& device, const render::DebugDraw& debug) {
+    const auto triangles = debug.overlayTriangles();
+    const auto lines = debug.overlayVertices();
+    layers_.clear();
     if ((triangles.empty() && lines.empty()) || buffers_.empty()) {
         return;
     }
@@ -84,12 +83,13 @@ void Overlay::upload(rhi::IDevice& device, std::span<const render::DebugDraw::Ve
     }
     device.writeBuffer(slot.buffer, rhi::asBytes(vertices));
     current_ = slot.buffer;
-    triangleVertices_ = static_cast<u32>(triangles.size());
-    lineVertices_ = static_cast<u32>(lines.size());
+    const auto boundaries = debug.overlayBoundaries();
+    layers_.assign(boundaries.begin(), boundaries.end());
+    layers_.push_back({triangles.size(), lines.size()});
 }
 
 void Overlay::draw(rhi::ICommandList& commands, rhi::TextureHandle target, Extent2D extent) const {
-    if (triangleVertices_ + lineVertices_ == 0) {
+    if (layers_.empty()) {
         return;
     }
     const std::array<rhi::ColorAttachment, 1> attachments = {{
@@ -101,16 +101,19 @@ void Overlay::draw(rhi::ICommandList& commands, rhi::TextureHandle target, Exten
     commands.setScissor({0, 0, extent.width, extent.height});
     const Vec2 size(static_cast<f32>(extent.width), static_cast<f32>(extent.height));
     commands.bindVertexBuffer(current_);
-    // Filled shapes first, so lines and text land on top of them.
-    if (triangleVertices_ > 0) {
-        commands.bindPipeline(triangles_);
-        commands.pushConstants(0, rhi::asBytes(std::span(&size, 1)));
-        commands.draw(triangleVertices_);
-    }
-    if (lineVertices_ > 0) {
-        commands.bindPipeline(lines_);
-        commands.pushConstants(0, rhi::asBytes(std::span(&size, 1)));
-        commands.draw(lineVertices_, 1, triangleVertices_, 0);
+    // One upload, at most two draws per layer, also for the capture target.
+    const auto emit = [&](rhi::PipelineHandle pipeline, usize first, usize count) {
+        if (count > 0) {
+            commands.bindPipeline(pipeline);
+            commands.pushConstants(0, rhi::asBytes(std::span(&size, 1)));
+            commands.draw(static_cast<u32>(count), 1, static_cast<u32>(first), 0);
+        }
+    };
+    render::DebugDraw::OverlayBoundary start{};
+    for (const auto& end : layers_) {
+        emit(triangles_, start.triangles, end.triangles - start.triangles);
+        emit(lines_, layers_.back().triangles + start.lines, end.lines - start.lines);
+        start = end;
     }
     commands.endRendering();
     commands.endDebugGroup();
