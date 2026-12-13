@@ -6,6 +6,7 @@
 //   ./benchmark --modules window_null,rhi_null,renderer_forward   CPU side only
 //
 // Configuration:
+//   bench.instanced  one InstancedMesh per material instead of one MeshRenderer per cube
 //   bench.entities   cubes (default 10000)
 //   bench.materials  distinct materials among them (default 4)
 //   bench.warmup     frames run before measuring (default 30)
@@ -18,6 +19,7 @@
 #include <phi/core/Log.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <format>
 #include <vector>
@@ -40,6 +42,31 @@ protected:
         warmup_ = static_cast<u64>(std::max<i64>(config.getInt("bench.warmup", 30), 0));
         measured_ = static_cast<u64>(std::max<i64>(config.getInt("bench.frames", 200), 1));
 
+        instanced_ = config.getBool("bench.instanced", false);
+        engine().scheduler().add(Phase::BeginFrame, "bench.start", [this](const FrameTime& time) {
+            if (time.frame == warmup_) {
+                engine().scheduler().resetStats();
+            }
+            start_ = Clock::now();
+        });
+        engine().scheduler().add(Phase::EndFrame, "bench.sample", [this](const FrameTime& time) {
+            if (time.frame < warmup_) {
+                return;
+            }
+            wall_.push_back(std::chrono::duration<f64, std::milli>(Clock::now() - start_).count());
+            const auto* device = engine().services().tryGet<rhi::IDevice>();
+            // Vulkan reads timestamps when the frame slot is reused. Drop
+            // warm-up results and report the actual number available.
+            if (device && time.frame - warmup_ >= device->framesInFlight()) {
+                for (const auto& timing : device->lastGpuTimings()) {
+                    if (timing.depth == 0 && timing.name == "frame") {
+                        gpu_.push_back(timing.milliseconds);
+                        break;
+                    }
+                }
+            }
+        });
+
         ecs::World& world = scene().world();
         // Square grid in the XY plane, seen from far enough to fit.
         const u32 side = static_cast<u32>(std::ceil(std::sqrt(static_cast<f32>(entities_))));
@@ -60,34 +87,69 @@ protected:
             desc.baseColor = Vec4(static_cast<f32>(i + 1) / static_cast<f32>(materialCount), 0.5f, 0.7f, 1.0f);
             materials.push_back(renderer().createMaterial(desc));
         }
+        std::vector<ecs::Entity> batches;
+        if (instanced_) {
+            for (const auto material : materials) {
+                const auto entity = scene().createEntity("batch");
+                auto& batch = world.emplace<render::InstancedMesh>(entity);
+                batch.mesh = cube;
+                batch.material = material;
+                batch.instances.reserve(entities_ / materialCount + 1);
+                batches.push_back(entity);
+            }
+        }
         for (u32 i = 0; i < entities_; ++i) {
-            const ecs::Entity entity = scene().createEntity("cube");
-            world.get<scene::Transform>(entity).position =
+            const Vec3 position =
                 Vec3(static_cast<f32>(i % side) - static_cast<f32>(side) * 0.5f,
                      static_cast<f32>(i / side) - static_cast<f32>(side) * 0.5f, 0.0f);
-            world.emplace<render::MeshRenderer>(entity, cube, materials[i % materials.size()]);
+            const auto slot = i % materials.size();
+            if (instanced_) {
+                world.get<render::InstancedMesh>(batches[slot]).instances.push_back(glm::translate(Mat4(1.0f), position));
+            } else {
+                const auto entity = scene().createEntity("cube");
+                world.get<scene::Transform>(entity).position = position;
+                world.emplace<render::MeshRenderer>(entity, cube, materials[slot]);
+            }
         }
         return {};
     }
 
     void onUpdate(const FrameTime& time) override {
-        if (time.frame == warmup_) {
-            engine().scheduler().resetStats();  // measure from here
-        }
         if (time.frame + 1 == warmup_ + measured_) {
             engine().requestExit();  // after this frame
         }
     }
 
+    static void report(const char* label, std::vector<f64>& samples) {
+        if (samples.empty()) {
+            log::info("bench", "{} unavailable", label);
+            return;
+        }
+        std::ranges::sort(samples);
+        const auto quantile = [&](f64 q) {
+            const auto index = q * static_cast<f64>(samples.size() - 1);
+            return std::lerp(samples[static_cast<usize>(index)], samples[static_cast<usize>(std::ceil(index))],
+                             index - std::floor(index));
+        };
+        log::info("bench", "{} n={} median={:.3f} p95={:.3f} p99={:.3f} ms",
+                  label, samples.size(), quantile(0.5), quantile(0.95), quantile(0.99));
+    }
+
     void onStop() override {
-        log::info("bench", "{} entities, {} frames measured after {} of warm-up", entities_, measured_, warmup_);
-        f64 total = 0.0;
+        log::info("bench", "{} cubes, {}, {} frames measured after {} of warm-up", entities_,
+                  instanced_ ? "InstancedMesh" : "MeshRenderer", wall_.size(), warmup_);
+        report("wall", wall_);
+        report("GPU timestamps", gpu_);
         for (const TaskStats& task : engine().scheduler().taskStats()) {
             log::info("bench", "  {:<32} {:>8.3f} ms", task.name, task.averageMs);
-            total += task.averageMs * static_cast<f64>(task.runs) / static_cast<f64>(measured_);
         }
-        log::info("bench", "  {:<32} {:>8.3f} ms per frame (CPU)", "total", total);
         if (const auto* device = engine().services().tryGet<rhi::IDevice>()) {
+            const auto info = device->info();
+            if (engine().services().has<render::IRenderer>()) {
+                const auto size = renderer().renderExtent();
+                log::info("bench", "{} {} {}x{} validation={}", info.backend, info.deviceName,
+                          size.width, size.height, info.validationEnabled);
+            }
             const rhi::FrameStats stats = device->lastFrameStats();
             log::info("bench", "  last frame: {} draws, {} instances, {} triangles", stats.drawCalls,
                       stats.instances, stats.triangles);
@@ -95,6 +157,10 @@ protected:
     }
 
 private:
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point start_;
+    std::vector<f64> wall_, gpu_;
+    bool instanced_ = false;
     u32 entities_ = 0;
     u64 warmup_ = 0;
     u64 measured_ = 0;
