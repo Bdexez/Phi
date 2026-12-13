@@ -71,8 +71,16 @@ public:
     /// Game time runs at this multiple of real time: 0.25 for slow motion,
     /// 0 pauses (fixed steps stop, FrameTime::delta is 0); FrameTime's
     /// unscaledDelta keeps real time. Starts from engine.time_scale (1).
-    void setTimeScale(f64 scale) { timeScale_ = std::isfinite(scale) ? std::clamp(scale, 0.0, 100.0) : 1.0; }
+    void setTimeScale(f64 scale) {
+        timeScale_ = std::isfinite(scale) ? std::clamp(scale, 0.0, 100.0) : 1.0;
+        if (timeScale_ != 0.0) {
+            stepRequested_ = false;
+        }
+    }
     [[nodiscard]] f64 timeScale() const { return timeScale_; }
+    /// Advance the next paused frame by exactly one fixed step. Multiple
+    /// requests coalesce. Resuming before the tick cancels the request.
+    void requestStep() { stepRequested_ = timeScale_ == 0.0; }
     [[nodiscard]] bool exitRequested() const { return exitRequested_; }
 
     /// Shuts modules down, then releases tasks, events, services and plugin
@@ -106,6 +114,7 @@ private:
     bool firstTick_ = true;
     bool exitRequested_ = false;
     bool shutDown_ = false;
+    bool stepRequested_ = false;
 };
 
 }  // namespace phi

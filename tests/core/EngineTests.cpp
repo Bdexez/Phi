@@ -225,3 +225,31 @@ TEST(Engine, QueuedEventsAreFlushedDuringTheFrame) {
     engine.tick();
     EXPECT_EQ(total, 10);
 }
+
+TEST(Engine, PausedStepAdvancesExactlyOnceAndKeepsTheFractionalClock) {
+    Config config;
+    config.set("engine.fixed_timestep", "0.25");
+    config.set("engine.forced_delta", "0.125");
+    Engine engine(config);
+    ASSERT_TRUE(engine.initialize());
+    int steps = 0;
+    engine.scheduler().add(Phase::FixedUpdate, "count", [&](const FrameTime&) { ++steps; });
+    engine.tick();
+    engine.setTimeScale(0);
+    engine.requestStep();
+    engine.requestStep();
+    engine.tick();
+    EXPECT_EQ(steps, 1);
+    EXPECT_DOUBLE_EQ(engine.time().delta, 0.25);
+    EXPECT_DOUBLE_EQ(engine.time().fixedAlpha, 1.0);
+    engine.tick();
+    EXPECT_EQ(steps, 1);
+    EXPECT_DOUBLE_EQ(engine.time().delta, 0.0);
+    EXPECT_DOUBLE_EQ(engine.time().fixedAlpha, 1.0);
+    engine.requestStep();
+    engine.setTimeScale(1);
+    engine.tick();
+    EXPECT_EQ(steps, 2);
+    EXPECT_DOUBLE_EQ(engine.time().fixedAlpha, 0.0);
+    EXPECT_DOUBLE_EQ(engine.time().elapsed, 0.5);
+}

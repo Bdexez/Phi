@@ -59,7 +59,9 @@ bool Engine::tick() {
     const f64 wallDelta = std::chrono::duration<f64>(now - lastTick_).count();
     lastTick_ = now;
     time_.unscaledDelta = forcedDelta_ > 0.0 ? forcedDelta_ : std::min(wallDelta, kMaxFrameDelta);
-    time_.delta = time_.unscaledDelta * timeScale_;
+    const bool stepping = stepRequested_ && timeScale_ == 0.0;
+    stepRequested_ = false;
+    time_.delta = stepping ? fixedTimestep_ : time_.unscaledDelta * timeScale_;
     time_.elapsed += time_.delta;
 
     scheduler_.run(Phase::BeginFrame, time_);
@@ -69,22 +71,32 @@ bool Engine::tick() {
     // Fixed-step simulation: consume the accumulated time in constant slices.
     // The fixed clock advances by exactly one step per run, independently of
     // the frame clock, so FixedUpdate is deterministic for a given step count.
-    fixedAccumulator_ += time_.delta;
+    // A paused step must neither consume a fractional remainder nor
+    // accumulate rounding error across repeated single steps.
+    if (!stepping) {
+        fixedAccumulator_ += time_.delta;
+    }
     FrameTime fixedTime = time_;
     fixedTime.delta = fixedTimestep_;
     fixedTime.fixedAlpha = 0.0;
     u32 steps = 0;
-    while (fixedAccumulator_ >= fixedTimestep_ && steps < maxFixedSteps_) {
+    while (stepping ? steps == 0 : (fixedAccumulator_ >= fixedTimestep_ && steps < maxFixedSteps_)) {
         fixedElapsed_ += fixedTimestep_;
         fixedTime.elapsed = fixedElapsed_;
         scheduler_.run(Phase::FixedUpdate, fixedTime);
-        fixedAccumulator_ -= fixedTimestep_;
+        if (!stepping) {
+            fixedAccumulator_ -= fixedTimestep_;
+        }
         ++steps;
     }
     if (fixedAccumulator_ >= fixedTimestep_) {
         fixedAccumulator_ = 0.0;  // cannot keep up: drop the backlog
     }
-    time_.fixedAlpha = std::clamp(fixedAccumulator_ / fixedTimestep_, 0.0, 1.0);
+    // Keep the displayed pose frozen while paused. After a step, display
+    // the new pose instead of interpolating back to the previous one.
+    if (stepping || timeScale_ != 0.0) {
+        time_.fixedAlpha = stepping ? 1.0 : std::clamp(fixedAccumulator_ / fixedTimestep_, 0.0, 1.0);
+    }
 
     scheduler_.run(Phase::Update, time_);
     scheduler_.run(Phase::PostUpdate, time_);

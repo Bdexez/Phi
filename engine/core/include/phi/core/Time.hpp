@@ -17,7 +17,8 @@ struct FrameTime {
     /// Fraction of a fixed step accumulated but not yet simulated, in [0, 1).
     /// Outside FixedUpdate, blend the last two fixed-step states with it
     /// (`mix(previous, current, fixedAlpha)`) for smooth motion at any frame
-    /// rate. Always 0 inside FixedUpdate.
+    /// rate. Always 0 inside FixedUpdate. A paused single step displays
+    /// the current pose with a weight of 1 until simulation resumes.
     f64 fixedAlpha = 0.0;
     /// Real seconds since the previous frame, whatever the time scale: for
     /// what must not slow down or pause (a camera, menus, the interface).
