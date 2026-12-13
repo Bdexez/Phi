@@ -1,6 +1,7 @@
 #include "PostProcess.hpp"
 
 #include <algorithm>
+#include <utility>
 #include <array>
 
 namespace phi::forward {
@@ -200,20 +201,20 @@ Result<> PostProcess::create(rhi::IDevice& device, assets::AssetManager& assets,
 
 void PostProcess::releaseTargets(rhi::IDevice& device) {
     // Releases are deferred by the device until in-flight frames are done.
-    device.destroyBindGroup(histogramBuildInputs_);
-    device.destroyBindGroup(toneMapInputs_);
-    device.destroyBindGroup(toneMappedSource_);
-    device.destroyTexture(toneMapped_);
-    device.destroyBindGroup(ssaoBlurInputs_);
-    device.destroyBindGroup(ssrInputs_);
-    device.destroyTexture(ssrTarget_);
-    device.destroyBindGroup(dofInputs_);
-    device.destroyTexture(dofTarget_);
-    device.destroyBindGroup(depthSource_);
-    device.destroyTexture(ssaoBlurred_);
-    device.destroyTexture(ssaoRaw_);
-    device.destroyBindGroup(sceneSource_);
-    device.destroyTexture(scene_);
+    device.destroyBindGroup(std::exchange(histogramBuildInputs_, {}));
+    device.destroyBindGroup(std::exchange(toneMapInputs_, {}));
+    device.destroyBindGroup(std::exchange(toneMappedSource_, {}));
+    device.destroyTexture(std::exchange(toneMapped_, {}));
+    device.destroyBindGroup(std::exchange(ssaoBlurInputs_, {}));
+    device.destroyBindGroup(std::exchange(ssrInputs_, {}));
+    device.destroyTexture(std::exchange(ssrTarget_, {}));
+    device.destroyBindGroup(std::exchange(dofInputs_, {}));
+    device.destroyTexture(std::exchange(dofTarget_, {}));
+    device.destroyBindGroup(std::exchange(depthSource_, {}));
+    device.destroyTexture(std::exchange(ssaoBlurred_, {}));
+    device.destroyTexture(std::exchange(ssaoRaw_, {}));
+    device.destroyBindGroup(std::exchange(sceneSource_, {}));
+    device.destroyTexture(std::exchange(scene_, {}));
     for (const BloomLevel& level : bloom_) {
         device.destroyBindGroup(level.source);
         device.destroyTexture(level.texture);
