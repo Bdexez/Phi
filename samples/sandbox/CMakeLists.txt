@@ -66,12 +66,8 @@ if(PHI_BUILD_TESTS)
 endif()
 
 if(PHI_BUILD_TESTS)
-    add_test(NAME sandbox.play COMMAND sandbox --modules window_null,rhi_null,renderer_forward,audio_null
-        --frames 42 --set jobs.threads=2 --set engine.forced_delta=0.0167
-        --set sandbox.studio=true --set sandbox.studio_cycles=true)
-    set_tests_properties(sandbox.play PROPERTIES
-        PASS_REGULAR_EXPRESSION "10 isolated simulations verified"
-        FAIL_REGULAR_EXPRESSION "ERROR: AddressSanitizer|ERROR: LeakSanitizer|runtime error:")
+    add_test(NAME sandbox.play COMMAND ${CMAKE_COMMAND}
+        -DSANDBOX=$<TARGET_FILE:sandbox> -DPLAY=ON -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckStudio.cmake)
     add_test(NAME sandbox.studio COMMAND ${CMAKE_COMMAND}
         -DSANDBOX=$<TARGET_FILE:sandbox> -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckStudio.cmake)
 endif()

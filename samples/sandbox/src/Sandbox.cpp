@@ -120,7 +120,9 @@ protected:
                 return fail("sandbox.studio needs a renderer");
             }
             sceneFile_ = "studio_scene.ini";
-            if (engine().config().getBool("sandbox.studio_check", false) && std::filesystem::exists(sceneFile_)) {
+            cycleTest_ = engine().config().getBool("sandbox.studio_cycles", false);
+            const bool check = engine().config().getBool("sandbox.studio_check", false);
+            if ((cycleTest_ || check) && std::filesystem::exists(sceneFile_)) {
                 return fail("run the studio check in an empty directory");
             }
             if (const auto built = palette_.create(renderer()); !built) {
@@ -131,7 +133,6 @@ protected:
             lens_.bind(scene());
             outliner_.start(engine());
             engine().setTimeScale(0.0);
-            cycleTest_ = engine().config().getBool("sandbox.studio_cycles", false);
             engine().scheduler().add(Phase::EndFrame, "studio.stop", [this](const FrameTime&) {
                 if (stopRequested_) {
                     stopPlay();
@@ -260,7 +261,7 @@ protected:
                 if (!studio_) {
                     scene::destroyHierarchy(scene().world(), selected_);
                     selected_ = {};
-                } else if (outliner_.erase(scene().world(), selected_, serializers_)) {
+                } else if (outliner_.edits().erase(scene().world(), selected_, serializers_)) {
                     selected_ = {};
                 } else {
                     log::warn("studio", "cannot capture selection for undo");
@@ -377,25 +378,52 @@ private:
         panel_.resetInput();
     }
 
+    bool preparePlayCheck() {
+        createCube();
+        auto& world = scene().world();
+        auto& edits = outliner_.edits();
+        if (!edits.reparent(world, selected_, scene().find("Floor"))) {
+            return false;
+        }
+        auto moved = world.get<scene::Transform>(selected_);
+        const auto initial = moved.position;
+        moved.position.x += 1;
+        if (!edits.set(world, selected_, moved, false, false) || !edits.undo(world, &serializers_) ||
+            world.get<scene::Transform>(selected_).position != initial) {
+            return false;
+        }
+        editSnapshot_ = sceneText();
+        saveScene();
+        return !edits.dirty();
+    }
+
+    bool checkCube() {
+        const auto cube = scene().find("Cube");
+        auto& world = scene().world();
+        return world.has<scene::Parent, render::MeshRenderer, physics::BoxCollider>(cube) &&
+               world.get<scene::Parent>(cube).entity == scene().find("Floor");
+    }
+
     // One edit frame, one running frame, one paused frame and one step.
     void checkPlay(u64 frame) {
         if (frame == 0) {
-            selected_ = scene().find("Light panel");
-            editSnapshot_ = sceneText();
-            cycleOk_ = selected_.valid();
-        }
-        if (frame == 40) {
-            if (cycleOk_ && !editScene_ && sceneText() == editSnapshot_ &&
-                engine().services().get<scene::SceneManager>().sceneCount() == 1) {
-                log::info("studio", "10 isolated simulations verified");
-            }
-            return;
+            cycleOk_ = preparePlayCheck();
         }
         if (!cycleOk_ || frame > 40) {
             return;
         }
+        if (frame == 40) {
+            if (!editScene_ && selected_ == scene().find("Cube") && sceneText() == editSnapshot_ &&
+                engine().services().get<scene::SceneManager>().sceneCount() == 1) {
+                loadScene();
+                if (!selected_.valid() && checkCube() && sceneText() == editSnapshot_) {
+                    log::info("studio", "10 isolated simulations verified, child reopened");
+                }
+            }
+            return;
+        }
         if (frame % 4 == 0) {
-            cycleOk_ = sceneText() == editSnapshot_ && selected_ == scene().find("Light panel") && startPlay();
+            cycleOk_ = sceneText() == editSnapshot_ && selected_ == scene().find("Cube") && startPlay() && checkCube();
             if (cycleOk_) {
                 throwBall();
                 cycleOk_ = !balls_.empty();
@@ -644,7 +672,7 @@ private:
         world.get<scene::Transform>(selected_).position = eye.position + eye.forward() * 3.0f;
         world.emplace<render::MeshRenderer>(selected_, palette_.cube, palette_.cubes.front());
         world.emplace<physics::BoxCollider>(selected_, Vec3(0.5f));
-        outliner_.created(world, selected_);
+        outliner_.edits().created(world, selected_);
     }
 
     bool canChangeBranch() const {
@@ -675,7 +703,7 @@ private:
         }
         selected_ = copy;
         if (studio_) {
-            outliner_.created(world, copy);
+            outliner_.edits().created(world, copy);
         }
     }
 

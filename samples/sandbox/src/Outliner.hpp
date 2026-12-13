@@ -19,10 +19,7 @@ public:
               const phi::scene::ComponentSerializers& serializers);
     bool wantsPointer() const { return visible_ && ui_.wantsPointer(); }
     bool wantsKeyboard() const { return editing_ || consumed_; }
-    void created(const phi::ecs::World& world, phi::ecs::Entity entity) { editor_.created(world, entity); }
-    bool erase(phi::ecs::World& world, phi::ecs::Entity entity, const phi::scene::ComponentSerializers& serializers) {
-        return editor_.erase(world, entity, serializers);
-    }
+    TransformEditor& edits() { return editor_; }
     static bool editable(const phi::ecs::World& world, phi::ecs::Entity entity);
 
 private:
