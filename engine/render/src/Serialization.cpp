@@ -2,6 +2,8 @@
 
 #include <phi/render/Components.hpp>
 
+#include <cmath>
+
 namespace phi::render {
 
 using scene::EntityRefs;
@@ -147,6 +149,11 @@ void addComponentSerializers(scene::ComponentSerializers& serializers) {
             out["max_exposure"] = formatField(vol.settings.maxExposure);
             out["exposure_adaptation_speed"] = formatField(vol.settings.exposureAdaptationSpeed);
             out["auto_exposure_key"] = formatField(vol.settings.autoExposureKey);
+            out["ssr_intensity"] = formatField(vol.settings.ssrIntensity);
+            out["ssr_max_distance"] = formatField(vol.settings.ssrMaxDistance);
+            out["dof_focus_distance"] = formatField(vol.settings.dofFocusDistance);
+            out["dof_focus_range"] = formatField(vol.settings.dofFocusRange);
+            out["dof_max_blur"] = formatField(vol.settings.dofMaxBlur);
             out["extents"] = formatField(vol.extents);
             out["blend_radius"] = formatField(vol.blendRadius);
             out["blend_weight"] = formatField(vol.blendWeight);
@@ -154,7 +161,7 @@ void addComponentSerializers(scene::ComponentSerializers& serializers) {
             out["unbound"] = formatField(vol.unbound);
             out["enabled"] = formatField(vol.enabled);
         },
-        [](PostProcessVolume& vol, const Fields& in, const EntityRefs&) {
+        [](PostProcessVolume& vol, const Fields& in, const EntityRefs&) -> Result<> {
             u32 toneMapper = static_cast<u32>(vol.settings.toneMapper);
             const auto parsed = parseAll(
                 [&] { return parseField(in, "exposure", vol.settings.exposure); },
@@ -174,12 +181,23 @@ void addComponentSerializers(scene::ComponentSerializers& serializers) {
                 [&] { return parseField(in, "max_exposure", vol.settings.maxExposure); },
                 [&] { return parseField(in, "exposure_adaptation_speed", vol.settings.exposureAdaptationSpeed); },
                 [&] { return parseField(in, "auto_exposure_key", vol.settings.autoExposureKey); },
+                [&] { return parseField(in, "ssr_intensity", vol.settings.ssrIntensity); },
+                [&] { return parseField(in, "ssr_max_distance", vol.settings.ssrMaxDistance); },
+                [&] { return parseField(in, "dof_focus_distance", vol.settings.dofFocusDistance); },
+                [&] { return parseField(in, "dof_focus_range", vol.settings.dofFocusRange); },
+                [&] { return parseField(in, "dof_max_blur", vol.settings.dofMaxBlur); },
                 [&] { return parseField(in, "extents", vol.extents); },
                 [&] { return parseField(in, "blend_radius", vol.blendRadius); },
                 [&] { return parseField(in, "blend_weight", vol.blendWeight); },
                 [&] { return parseField(in, "priority", vol.priority); },
                 [&] { return parseField(in, "unbound", vol.unbound); },
                 [&] { return parseField(in, "enabled", vol.enabled); });
+            const auto& s = vol.settings;
+            if (parsed && (!std::isfinite(s.ssrIntensity) || !std::isfinite(s.ssrMaxDistance) ||
+                           !std::isfinite(s.dofFocusDistance) || !std::isfinite(s.dofFocusRange) ||
+                           !std::isfinite(s.dofMaxBlur) || !std::isfinite(vol.priority))) {
+                return fail("non-finite reflection, focus or volume priority");
+            }
             if (parsed) {
                 vol.settings.toneMapper =
                     toneMapper <= static_cast<u32>(ToneMapper::Reinhard) ? static_cast<ToneMapper>(toneMapper)

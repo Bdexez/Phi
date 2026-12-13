@@ -4,6 +4,8 @@
 
 #include <gtest/gtest.h>
 
+#include <limits>
+
 using namespace phi;
 using namespace phi::render;
 
@@ -95,6 +97,11 @@ TEST(PostProcessVolumes, RoundTripsThroughSceneFiles) {
     vol.settings.maxExposure = 6.0f;
     vol.settings.exposureAdaptationSpeed = 4.5f;
     vol.settings.autoExposureKey = 0.22f;
+    vol.settings.ssrIntensity = 0.65f;
+    vol.settings.ssrMaxDistance = 37.0f;
+    vol.settings.dofFocusDistance = 4.25f;
+    vol.settings.dofFocusRange = 0.75f;
+    vol.settings.dofMaxBlur = 9.0f;
     vol.extents = Vec3(5.0f, 3.0f, 7.0f);
     vol.blendRadius = 3.5f;
     vol.priority = 4.0f;
@@ -123,4 +130,81 @@ TEST(PostProcessVolumes, RoundTripsThroughSceneFiles) {
     EXPECT_FLOAT_EQ(out.blendRadius, 3.5f);
     EXPECT_FLOAT_EQ(out.priority, 4.0f);
     EXPECT_FALSE(out.unbound);
+
+    const auto check = [](const PostProcessSettings& settings) {
+        EXPECT_FLOAT_EQ(settings.ssrIntensity, 0.65f);
+        EXPECT_FLOAT_EQ(settings.ssrMaxDistance, 37.0f);
+        EXPECT_FLOAT_EQ(settings.dofFocusDistance, 4.25f);
+        EXPECT_FLOAT_EQ(settings.dofFocusRange, 0.75f);
+        EXPECT_FLOAT_EQ(settings.dofMaxBlur, 9.0f);
+    };
+    check(out.settings);
+    check(blendPostProcessVolumes(copy.world(), Vec3(0.0f), {}));
+
+    scene::Scene reopened("reopened");
+    ASSERT_TRUE(serializers.load(reopened.world(), serializers.save(copy.world())));
+    check(blendPostProcessVolumes(reopened.world(), Vec3(0.0f), {}));
+}
+
+TEST(PostProcessVolumes, LegacyDefaultsAndMalformedFieldRollback) {
+    auto serializers = scene::ComponentSerializers::withSceneComponents();
+    render::addComponentSerializers(serializers);
+    scene::Scene level("legacy");
+    ecs::World& world = level.world();
+    ASSERT_TRUE(serializers.load(world, "[entity.0]\nName.value = Old\nPostProcessVolume.exposure = 2\n"));
+    const auto original = level.find("Old");
+    const auto& s = world.get<PostProcessVolume>(original).settings;
+    EXPECT_FLOAT_EQ(s.ssrIntensity, 0.0f);
+    EXPECT_FLOAT_EQ(s.ssrMaxDistance, 15.0f);
+    EXPECT_FLOAT_EQ(s.dofFocusDistance, 10.0f);
+    EXPECT_FLOAT_EQ(s.dofFocusRange, 5.0f);
+    EXPECT_FLOAT_EQ(s.dofMaxBlur, 0.0f);
+
+    EXPECT_FALSE(serializers.load(world, "[entity.0]\nName.value = New\n[entity.1]\n"
+                                         "PostProcessVolume.dof_focus_range = broken\n"));
+    EXPECT_FALSE(serializers.load(world, "[entity.0]\nPostProcessVolume.ssr_intensity = nan\n"));
+    EXPECT_FALSE(serializers.load(world, "[entity.0]\nPostProcessVolume.dof_max_blur = inf\n"));
+    EXPECT_EQ(world.entityCount(), 1u);
+    EXPECT_EQ(level.find("Old"), original);
+    EXPECT_FLOAT_EQ(world.get<PostProcessVolume>(original).settings.exposure, 2.0f);
+}
+
+TEST(PostProcessVolumes, ClampsBeforeWeightingAndIgnoresInvalidOverrides) {
+    scene::Scene level("stack");
+    ecs::World& world = level.world();
+    PostProcessVolume high;
+    high.priority = 10.0f;
+    high.blendWeight = 0.5f;
+    high.settings.ssrIntensity = 3.0f;
+    high.settings.ssrMaxDistance = -5.0f;
+    high.settings.dofFocusDistance = 800.0f;
+    high.settings.dofFocusRange = -10.0f;
+    high.settings.dofMaxBlur = 90.0f;
+    world.emplace<PostProcessVolume>(level.createEntity("high"), high);
+
+    PostProcessVolume low;
+    low.settings.ssrIntensity = 0.2f;
+    low.settings.ssrMaxDistance = 9.0f;
+    low.settings.dofFocusDistance = 8.0f;
+    low.settings.dofFocusRange = 1.95f;
+    low.settings.dofMaxBlur = 4.0f;
+    world.emplace<PostProcessVolume>(level.createEntity("low"), low);
+    PostProcessVolume invalid;
+    invalid.priority = 20.0f;
+    invalid.settings.ssrIntensity = std::numeric_limits<f32>::infinity();
+    invalid.settings.ssrMaxDistance = std::numeric_limits<f32>::quiet_NaN();
+    invalid.settings.dofFocusDistance = -std::numeric_limits<f32>::infinity();
+    invalid.settings.dofFocusRange = invalid.settings.ssrMaxDistance;
+    invalid.settings.dofMaxBlur = invalid.settings.ssrIntensity;
+    world.emplace<PostProcessVolume>(level.createEntity("invalid"), invalid);
+    high.enabled = false;
+    high.priority = 30.0f;
+    world.emplace<PostProcessVolume>(level.createEntity("off"), high);
+
+    const auto s = blendPostProcessVolumes(world, Vec3(0.0f), {});
+    EXPECT_FLOAT_EQ(s.ssrIntensity, 0.6f);
+    EXPECT_FLOAT_EQ(s.ssrMaxDistance, 5.0f);
+    EXPECT_FLOAT_EQ(s.dofFocusDistance, 254.0f);
+    EXPECT_FLOAT_EQ(s.dofFocusRange, 1.0f);
+    EXPECT_FLOAT_EQ(s.dofMaxBlur, 18.0f);
 }

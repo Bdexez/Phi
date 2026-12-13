@@ -30,7 +30,7 @@ PostProcessSettings blendPostProcessVolumes(const ecs::World& world, const Vec3&
     };
     std::vector<Entry> entries;
     world.view<const PostProcessVolume>().each([&](ecs::Entity entity, const PostProcessVolume& vol) {
-        if (!vol.enabled) {
+        if (!vol.enabled || !std::isfinite(vol.priority)) {
             return;
         }
         entries.push_back({&vol, world.tryGet<scene::WorldTransform>(entity), entity.index});
