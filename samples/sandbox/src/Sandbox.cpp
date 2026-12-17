@@ -25,6 +25,7 @@
 #include "Outliner.hpp"
 #include "Palette.hpp"
 #include "Project.hpp"
+#include "Picking.hpp"
 #include "SceneDocument.hpp"
 #include "SettingsPanel.hpp"
 #include "Studio.hpp"
@@ -705,6 +706,7 @@ private:
             outliner_.reset();
         }
         selected_ = {};
+        picked_.reset();
         flyCamera_.adoptFacing(world, camera_);
         platform_ = scene().find("Platform");
         // The throws came back with the scene: track them again, so the
@@ -870,7 +872,7 @@ private:
                                      .castShadows = true});
     }
 
-    /// Picks the nearest drawn object under the cursor (bounding spheres).
+    /// Picks the nearest drawn object under the cursor (broad phase followed by triangle tests).
     void selectUnderCursor() {
         const platform::InputState* pointer = input();
         if (pointer == nullptr || !engine().services().has<render::IRenderer>()) {
@@ -881,30 +883,27 @@ private:
         const render::CameraData view = render::makeCameraData(
             world.get<scene::WorldTransform>(camera_).matrix, world.get<render::Camera>(camera_),
             static_cast<f32>(extent.width) / static_cast<f32>(std::max(extent.height, 1u)));
-        // Cursor coordinates are taken as framebuffer pixels, which holds
-        // unless the display scales the window (HiDPI).
-        const render::Ray ray = render::rayThroughPixel(view.viewProjection, pointer->mousePosition(), extent);
-
-        selected_ = {};
-        f32 nearest = std::numeric_limits<f32>::max();
-        world.view<const render::MeshRenderer, const scene::WorldTransform>().each(
-            [&](ecs::Entity entity, const render::MeshRenderer& mesh, const scene::WorldTransform& transform) {
-                const auto bounds = renderer().meshBounds(mesh.mesh);
-                if (!bounds || !mesh.visible) {
-                    return;
-                }
-                const auto hit = render::intersect(ray, render::transformSphere(*bounds, transform.matrix));
-                if (!hit) {
-                    return;
-                }
-                // Bounds around the camera (the ground) say nothing about what
-                // is under the cursor: they only win when nothing else is hit.
-                const f32 rank = *hit > 0.0f ? *hit : std::numeric_limits<f32>::max() * 0.5f;
-                if (rank < nearest) {
-                    nearest = rank;
-                    selected_ = entity;
-                }
-            });
+        // InputState already reports framebuffer pixels, including on HiDPI.
+        const auto ray = render::rayThroughPixel(view.viewProjection, pointer->mousePosition(), extent);
+        const auto hit = sandbox::pick(world, ray, [&](render::MeshHandle mesh) -> std::optional<sandbox::PickGeometry> {
+            const auto bounds = renderer().meshBounds(mesh);
+            if (!bounds) return {};
+            const auto name = palette_.names.nameOf(mesh);
+            const auto* data = project_ ? project_->geometry(mesh) : nullptr;
+            static const auto cube = assets::makeCube();
+            static const auto floor = assets::makePlane(20);
+            static const auto ground = assets::makePlane(40, 20);
+            if (mesh == palette_.cube || name == "studio/cube") data = &cube;
+            if (name == "studio/floor") data = &floor;
+            if (mesh == palette_.plane) data = &ground;
+            if (mesh == palette_.sphere) {
+                static const auto sphere = assets::makeSphere(0.5f, 48, 24);
+                data = &sphere;
+            }
+            return sandbox::PickGeometry{*bounds, data};
+        });
+        selected_ = hit ? hit->entity : ecs::Entity{};
+        picked_ = hit;
         if (const auto* name = world.tryGet<scene::Name>(selected_)) {
             log::info("sandbox", "selected '{}'", name->value);
         }
@@ -1125,6 +1124,7 @@ private:
     f64 secondsSinceWatch_ = 0.0;
     scene::ComponentSerializers serializers_;
     ecs::Entity selected_;
+    std::optional<sandbox::Hit> picked_;
 
     ecs::Entity camera_;
     sandbox::FlyCamera flyCamera_;

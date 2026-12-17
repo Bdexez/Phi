@@ -63,6 +63,7 @@ add_executable(phi_tests
     scene/StreamingTests.cpp
     ui/UiTests.cpp
     ui/HierarchyTests.cpp
+    ui/PickingTests.cpp
     ui/LensEditorTests.cpp
     robustness/MutationTests.cpp
     ../samples/sandbox/src/SettingsPanel.cpp
