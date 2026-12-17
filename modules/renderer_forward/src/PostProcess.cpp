@@ -204,6 +204,8 @@ Result<> PostProcess::create(rhi::IDevice& device, assets::AssetManager& assets,
 
 void PostProcess::releaseTargets(rhi::IDevice& device) {
     ssaoGraph_.reset();
+    for (const auto& slot : ssaoSlots_) device.destroyBindGroup(slot.group);
+    ssaoSlots_.clear();
     if (ssaoPool_) {
         ssaoPool_->clear(device);
         ssaoPool_.reset();
@@ -275,7 +277,7 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
                                             bool wantSsao, bool wantSsr, bool wantDof) {
     const bool needBloomAllocation = wantBloom && bloom_.empty();
     const bool needSsaoAllocation =
-        wantSsao && (!ssaoRaw_.valid() || boundDepth_ != depthTarget);
+        wantSsao && (!ssaoBlurred_.valid() || boundDepth_ != depthTarget);
     const bool needSsrAllocation =
         wantSsr && (!ssrTarget_.valid() || boundDepth_ != depthTarget);
     const bool needDofAllocation =
@@ -314,28 +316,16 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
         aoDesc.height = ssaoExtent_.height;
         aoDesc.format = rhi::Format::R8Unorm;
         aoDesc.usage = rhi::TextureUsage::ColorAttachment | rhi::TextureUsage::Sampled;
-        aoDesc.debugName = "ssao raw";
-        ssaoRaw_ = device.createTexture(aoDesc);
         aoDesc.debugName = "ssao blurred";
         ssaoBlurred_ = device.createTexture(aoDesc);
         depthSource_ = sampling(device, depthTarget, depthSampler_);
         boundDepth_ = depthTarget;
 
-        rhi::BindGroupDesc blurGroup;
-        blurGroup.layout = ssaoBlurLayout_;
-        rhi::BindGroupEntry rawEntry;
-        rawEntry.binding = 0;
-        rawEntry.texture = ssaoRaw_;
-        rawEntry.sampler = sampler_;
-        rhi::BindGroupEntry depthEntry;
-        depthEntry.binding = 1;
-        depthEntry.texture = depthTarget;
-        depthEntry.sampler = depthSampler_;
-        blurGroup.entries = {rawEntry, depthEntry};
-        blurGroup.debugName = "ssao blur inputs";
-        ssaoBlurInputs_ = device.createBindGroup(blurGroup);
-        if (settings_.ssaoGraph) {
-            buildSsaoGraph(device);
+        if (settings_.ssaoGraph) buildSsaoGraph(device);
+        if (!ssaoPool_) {
+            aoDesc.debugName = "ssao raw";
+            ssaoRaw_ = device.createTexture(aoDesc);
+            ssaoBlurInputs_ = blurInputs(device, ssaoRaw_);
         }
     }
 
@@ -461,11 +451,27 @@ void PostProcess::filter(rhi::ICommandList& commands, rhi::PipelineHandle pipeli
     commands.endRendering();
 }
 
+rhi::BindGroupHandle PostProcess::blurInputs(rhi::IDevice& device, rhi::TextureHandle raw) const {
+    rhi::BindGroupDesc blurGroup;
+    blurGroup.layout = ssaoBlurLayout_;
+    rhi::BindGroupEntry rawEntry;
+    rawEntry.binding = 0;
+    rawEntry.texture = raw;
+    rawEntry.sampler = sampler_;
+    rhi::BindGroupEntry depthEntry;
+    depthEntry.binding = 1;
+    depthEntry.texture = boundDepth_;
+    depthEntry.sampler = depthSampler_;
+    blurGroup.entries = {rawEntry, depthEntry};
+    blurGroup.debugName = "ssao blur inputs";
+    return device.createBindGroup(blurGroup);
+}
+
 void PostProcess::buildSsaoGraph(rhi::IDevice& device) {
-    // All images are borrowed. Their descriptors are already bound and
-    // the RHI transitions attachments at beginRendering/endRendering.
     const auto depth = ssaoGraph_.importTexture("depth", boundDepth_, device.textureDesc(boundDepth_));
-    const auto raw = ssaoGraph_.importTexture("raw", ssaoRaw_, device.textureDesc(ssaoRaw_));
+    auto rawDesc = device.textureDesc(ssaoBlurred_);
+    rawDesc.debugName = "ssao raw";
+    const auto raw = ssaoGraph_.createTexture("raw", rawDesc);
     const auto filtered = ssaoGraph_.importTexture("filtered", ssaoBlurred_, device.textureDesc(ssaoBlurred_));
     ssaoGraph_.addPass("ssao.raw", render::RGPassType::Graphics,
         [&](render::RGPassBuilder& pass) {
@@ -473,7 +479,7 @@ void PostProcess::buildSsaoGraph(rhi::IDevice& device) {
             pass.write(raw);
         },
         [this, raw](const render::RGPassResources& res, rhi::ICommandList& commands) {
-            recordSsao(commands, res.texture(raw), false);
+            recordSsao(commands, res.texture(raw));
         });
     ssaoGraph_.addPass("ssao.bilateral", render::RGPassType::Graphics,
         [&](render::RGPassBuilder& pass) {
@@ -481,21 +487,29 @@ void PostProcess::buildSsaoGraph(rhi::IDevice& device) {
             pass.read(raw);
             pass.write(filtered);
         },
-        [this, filtered](const render::RGPassResources& res, rhi::ICommandList& commands) {
-            recordSsao(commands, res.texture(filtered), true);
+        [this, &device, raw, filtered](const render::RGPassResources& res, rhi::ICommandList& commands) {
+            auto& slot = ssaoSlots_[device.transientSlot()];
+            const auto texture = res.texture(raw);
+            if (slot.raw != texture || !slot.group.valid()) {
+                device.destroyBindGroup(slot.group);
+                slot = {texture, blurInputs(device, texture)};
+            }
+            recordSsao(commands, res.texture(filtered), slot.group);
         });
     ssaoGraph_.markOutput(filtered);  // consumed by apply() outside the graph
     if (auto result = ssaoGraph_.compile(); !result) {
         log::error("renderer", "SSAO graph failed, using direct recording: {}", result.error().message);
         return;
     }
+    ssaoSlots_.resize(device.framesInFlight());
     ssaoPool_ = std::make_unique<render::RenderGraphResourcePool>();
     const auto& stats = ssaoGraph_.stats();
-    log::info("renderer", "SSAO graph: {} passes, {} culled, {} compute barriers, 3 imports, 0 transient bytes",
-              stats.executedPasses, stats.culledPasses, stats.insertedComputeBarriers);
+    log::info("renderer", "SSAO graph: {} passes, {} culled, {} compute barriers, 2 imports, {} raw bytes per active slot",
+              stats.executedPasses, stats.culledPasses, stats.insertedComputeBarriers,
+              static_cast<u64>(ssaoExtent_.width) * ssaoExtent_.height);
 }
 
-void PostProcess::recordSsao(rhi::ICommandList& commands, rhi::TextureHandle target, bool blur) const {
+void PostProcess::recordSsao(rhi::ICommandList& commands, rhi::TextureHandle target, rhi::BindGroupHandle blur) const {
     const std::array<rhi::ColorAttachment, 1> attachments = {{
         {target, rhi::LoadOp::DontCare, rhi::StoreOp::Store, {1.0f, 1.0f, 1.0f, 1.0f}},
     }};
@@ -503,9 +517,9 @@ void PostProcess::recordSsao(rhi::ICommandList& commands, rhi::TextureHandle tar
     commands.setViewport({0.0f, 0.0f, static_cast<f32>(ssaoExtent_.width),
                           static_cast<f32>(ssaoExtent_.height), 0.0f, 1.0f});
     commands.setScissor({0, 0, ssaoExtent_.width, ssaoExtent_.height});
-    if (blur) {
+    if (blur.valid()) {
         commands.bindPipeline(ssaoBlurPipeline_);
-        commands.bindBindGroup(0, ssaoBlurInputs_);
+        commands.bindBindGroup(0, blur);
         const Vec4 texel(1.0f / static_cast<f32>(ssaoExtent_.width),
                          1.0f / static_cast<f32>(ssaoExtent_.height), 0.0f, 0.0f);
         commands.pushConstants(0, rhi::asBytes(texel));
@@ -555,15 +569,15 @@ void PostProcess::prepare(rhi::IDevice& device, u64 frame, rhi::ICommandList& co
         commands.endDebugGroup();
     }
 
-    if (active.ssaoIntensity > 0.0f && ssaoRaw_.valid()) {
+    if (active.ssaoIntensity > 0.0f && ssaoBlurred_.valid()) {
         commands.beginDebugGroup("ssao");
         ssaoFrame_ = frameBindGroup;
         ssaoRadius_ = std::clamp(active.ssaoRadius, 0.05f, 5.0f);
         if (ssaoPool_) {
             ssaoGraph_.execute(device, commands, *ssaoPool_, frame);
         } else {
-            recordSsao(commands, ssaoRaw_, false);
-            recordSsao(commands, ssaoBlurred_, true);
+            recordSsao(commands, ssaoRaw_);
+            recordSsao(commands, ssaoBlurred_, ssaoBlurInputs_);
         }
         commands.endDebugGroup();
     }

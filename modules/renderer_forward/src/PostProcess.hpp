@@ -66,10 +66,16 @@ private:
     void releaseTargets(rhi::IDevice& device);
 
     void buildSsaoGraph(rhi::IDevice& device);
-    void recordSsao(rhi::ICommandList& commands, rhi::TextureHandle target, bool blur) const;
+    rhi::BindGroupHandle blurInputs(rhi::IDevice& device, rhi::TextureHandle raw) const;
+    void recordSsao(rhi::ICommandList& commands, rhi::TextureHandle target, rhi::BindGroupHandle blur = {}) const;
 
-    // Graph imports are valid exactly as long as this target set. Only the
-    // current frame's uniform set and radius change between executions.
+    // Depth and filtered output are imported. Raw occlusion belongs to
+    // the graph pool and its descriptor must follow the resolved handle.
+    struct SlotInputs {
+        rhi::TextureHandle raw;
+        rhi::BindGroupHandle group;
+    };
+    std::vector<SlotInputs> ssaoSlots_;
     render::RenderGraph ssaoGraph_;
     std::unique_ptr<render::RenderGraphResourcePool> ssaoPool_;
     rhi::BindGroupHandle ssaoFrame_;

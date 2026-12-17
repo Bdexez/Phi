@@ -2315,6 +2315,17 @@ TEST(VulkanHeadless, SsaoDarkensCrevicesComparedToOpenSurfaces) {
         for (u32 i = 0; i <= test.device().framesInFlight(); ++i) {
             test.engine->tick();
         }
+        if (graph) {
+            // Every retired slot now owns a raw texture and the matching
+            // bilateral input set. A second rotation must reuse both.
+            const auto stable = test.device().resourceCounts();
+            for (u32 i = 0; i < test.device().framesInFlight(); ++i) {
+                test.engine->tick();
+                const auto current = test.device().resourceCounts();
+                EXPECT_EQ(current.textures, stable.textures);
+                EXPECT_EQ(current.bindGroups, stable.bindGroups);
+            }
+        }
         test.renderer().requestScreenshot(path);
         test.engine->tick();
         const auto png = fs::readBinaryFile(path);
