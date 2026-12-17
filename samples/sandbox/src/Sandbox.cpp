@@ -365,7 +365,7 @@ private:
             gizmo_.mode == Mode::Move ? "move" : gizmo_.mode == Mode::Rotate ? "rotate" : "scale",
             gizmo_.local ? "local" : "world", gizmo_.snap ? "snap" : "free"), 12, Vec4(1));
         return gizmo_.draw(world, hit, view.viewProjection, extent, *debug, ui::fromInputState(*input()),
-                           panel_.wantsPointer() || outliner_.wantsPointer() || browser_.wantsPointer(), actions()->pressed("quit"), outliner_.edits());
+                           panel_.wantsPointer() || outliner_.wantsPointer() || browser_.wantsPointer(), actions()->pressed("quit"), outliner_.edits(), outliner_.selection());
     }
 
     void updatePlayground(const FrameTime& time) {
@@ -1015,7 +1015,9 @@ private:
             }
             return sandbox::PickGeometry{*bounds, data};
         });
-        selected_ = hit ? hit->entity : ecs::Entity{};
+        const bool extend = studio_ && hit && !hit->instance &&
+            (pointer->keyDown(platform::Key::LeftShift) || pointer->keyDown(platform::Key::RightShift));
+        outliner_.select(selected_, hit ? hit->entity : ecs::Entity{}, extend);
         picked_ = hit;
         if (const auto* name = world.tryGet<scene::Name>(selected_)) {
             log::info("sandbox", "selected '{}'", name->value);

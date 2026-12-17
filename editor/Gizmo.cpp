@@ -1,5 +1,7 @@
 #include "Gizmo.hpp"
 
+#include <phi/core/Log.hpp>
+
 #include <cmath>
 
 namespace sandbox {
@@ -14,7 +16,7 @@ Mat4* instanceMatrix(ecs::World& world, ecs::Entity entity, usize index) {
 
 bool Gizmo::draw(ecs::World& world, const Hit& hit, const Mat4& vp, Extent2D extent,
                  render::DebugDraw& debug, const ui::Input& mouse, bool blocked, bool cancel,
-                 TransformEditor& history) {
+                 TransformEditor& history, std::span<const ecs::Entity> selection) {
     if (drag_) {
         const auto d = *drag_;
         auto* pose = world.tryGet<scene::Transform>(d.hit.entity);
@@ -47,7 +49,12 @@ bool Gizmo::draw(ecs::World& world, const Hit& hit, const Mat4& vp, Extent2D ext
         if (instance && localPose) *instance = next;
         if (!instance && localPose) *pose = delta == 0 ? d.original : *localPose;
         if (mouse.released || !mouse.down) {
-            if (instance && *instance != d.base) {
+            if (mode == Mode::Move && !instance && selection.size() > 1) {
+                *pose = d.original;
+                if (auto result = history.translate(world, selection, delta * d.axis); !result) {
+                    log::warn("studio", "group translation cancelled: {}", result.error().message);
+                }
+            } else if (instance && *instance != d.base) {
                 history.property(world, d.hit.entity, [index = *d.hit.instance, before = d.base]
                                  (ecs::World& w, ecs::Entity e) mutable {
                     auto* matrix = instanceMatrix(w, e, index);

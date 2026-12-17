@@ -17,7 +17,7 @@ public:
 
     bool draw(phi::ecs::World& world, const Hit& hit, const phi::Mat4& viewProjection, phi::Extent2D extent,
               phi::render::DebugDraw& debug, const phi::ui::Input& mouse, bool blocked, bool cancel,
-              TransformEditor& history);
+              TransformEditor& history, std::span<const phi::ecs::Entity> selection = {});
     bool active() const { return drag_.has_value(); }
 
 private:

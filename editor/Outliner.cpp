@@ -59,12 +59,23 @@ void Outliner::start(Engine& engine) {
 void Outliner::reset() {
     editor_ = {};
     cache_ = {};
+    selection_.clear();
     ui_ = {};
     pinned_ = last_ = {};
     page_ = 0;
     properties_ = inspecting_ = editing_ = consumed_ = false;
     filter_.clear();
     message_.clear();
+}
+
+void Outliner::select(ecs::Entity& selected, ecs::Entity hit, bool extend) {
+    if (!extend || !hit.valid()) selection_.clear();
+    if (extend && hit.valid() && selected.valid()) {
+        if (selection_.empty()) selection_.push_back(selected);
+        std::erase(selection_, hit);
+        selection_.push_back(hit);
+    }
+    selected = hit;
 }
 
 void Outliner::markSaved() {
@@ -87,6 +98,8 @@ void Outliner::result(const Result<>& changed) {
 void Outliner::draw(Engine& engine, ecs::World& world, const platform::InputState& input,
                     const platform::InputActions& actions, ecs::Entity& selected,
                     const scene::ComponentSerializers& serializers) {
+    if (!selection_.empty() && selected != selection_.back()) selection_.clear();
+    std::erase_if(selection_, [&](ecs::Entity e) { return !world.alive(e); });
     consumed_ = editing_;
     if (editing_) {
         if (input.keyPressed(platform::Key::Backspace) && !filter_.empty()) {
@@ -148,9 +161,11 @@ void Outliner::draw(Engine& engine, ecs::World& world, const platform::InputStat
         for (usize i = page_ * kPage; i < std::min(rows.size(), (page_ + 1) * kPage); ++i) {
             const auto& row = rows[i];
             const auto prefix = std::string(std::min<usize>(row.depth, 4), '>');
-            if (ui_.button(std::format("{}{}{} {}", selected == row.entity ? "*" : "", prefix,
+            const bool active = selected == row.entity || std::ranges::find(selection_, row.entity) != selection_.end();
+            if (ui_.button(std::format("{}{}{} {}", active ? "*" : "", prefix,
                                        row.entity.index, row.name.substr(0, 14)))) {
-                selected = row.entity;
+                select(selected, row.entity, input.keyDown(platform::Key::LeftShift) ||
+                                             input.keyDown(platform::Key::RightShift));
                 editing_ = false;
                 message_.clear();
             }

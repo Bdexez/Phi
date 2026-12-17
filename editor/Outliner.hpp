@@ -15,6 +15,8 @@ public:
     void start(phi::Engine& engine);
     void reset();
     void markSaved();
+    void select(phi::ecs::Entity& selected, phi::ecs::Entity hit, bool extend);
+    std::span<const phi::ecs::Entity> selection() const { return selection_; }
     void draw(phi::Engine& engine, phi::ecs::World& world, const phi::platform::InputState& input,
               const phi::platform::InputActions& actions, phi::ecs::Entity& selected,
               const phi::scene::ComponentSerializers& serializers);
@@ -33,6 +35,7 @@ private:
     bool properties_ = false;
     TransformEditor editor_;
     HierarchyCache cache_;
+    std::vector<phi::ecs::Entity> selection_;
     phi::ecs::Entity pinned_, last_;
     phi::Subscription text_;
     std::string filter_, message_;

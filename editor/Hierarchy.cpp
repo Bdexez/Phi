@@ -175,6 +175,49 @@ void TransformEditor::property(const World& world, Entity entity, Exchange excha
     remember(std::move(state), dragging);
 }
 
+Result<> TransformEditor::translate(World& world, std::span<const Entity> selection, Vec3 delta) {
+    finish();
+    if (selection.empty() || delta == Vec3(0)) return {};
+    scene::updateWorldTransforms(world);
+    std::unordered_set<Entity> selected(selection.begin(), selection.end());
+    std::vector<Vec3> next;
+    State state{};
+    state.action = Action::Translate;
+    state.revision = revision_;
+    // Resolve every destination before modifying any pose. Descendants
+    // inherit their ancestor's translation exactly once.
+    for (const auto entity : selected) {
+        const auto* pose = world.tryGet<Transform>(entity);
+        if (!pose || world.has<render::Camera>(entity)) return fail("invalid selection");
+        const auto* link = world.tryGet<scene::Parent>(entity);
+        auto* ancestor = link;
+        usize remaining = world.entityCount();
+        while (ancestor && !selected.contains(ancestor->entity)) {
+            if (remaining-- == 0) return fail("parent cycle");
+            ancestor = world.tryGet<scene::Parent>(ancestor->entity);
+        }
+        if (ancestor) continue;
+        Vec3 localDelta = delta;
+        if (link) {
+            const auto* parent = world.tryGet<scene::WorldTransform>(link->entity);
+            if (!parent || std::abs(glm::determinant(parent->matrix)) < 1e-8f) return fail("invalid parent matrix");
+            localDelta = Vec3(glm::inverse(parent->matrix) * Vec4(delta, 0));
+        }
+        const Vec3 position = pose->position + localDelta;
+        if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z)) {
+            return fail("invalid translation");
+        }
+        state.parts.push_back(entity);
+        state.positions.push_back(pose->position);
+        next.push_back(position);
+    }
+    if (state.parts.empty()) return fail("no movable root");
+    state.entity = state.parts.front();
+    for (usize i = 0; i < state.parts.size(); ++i) world.get<Transform>(state.parts[i]).position = next[i];
+    remember(std::move(state), false);
+    return {};
+}
+
 void TransformEditor::created(const World& world, Entity root) {
     finish();
     auto state = snapshot(world, root);
@@ -285,6 +328,9 @@ bool TransformEditor::restore(World& world, State& state, const scene::Component
         for (auto& command : *stack) {
             rebind(command.entity);
             rebind(command.parent);
+            if (command.action == Action::Translate) {
+                for (auto& entity : command.parts) rebind(entity);
+            }
         }
     }
     state.entity = created->front();
@@ -305,7 +351,14 @@ bool TransformEditor::transfer(World& world, std::deque<State>& from, std::deque
             continue;
         }
         const u64 nextRevision = state.revision;
-        if (state.action == Action::Property) {
+        if (state.action == Action::Translate) {
+            for (const auto e : state.parts) {
+                if (!world.has<Transform>(e)) return false;
+            }
+            for (usize i = 0; i < state.parts.size(); ++i) {
+                std::swap(world.get<Transform>(state.parts[i]).position, state.positions[i]);
+            }
+        } else if (state.action == Action::Property) {
             if (!state.exchange(world, state.entity)) return false;
         } else if (state.action == Action::Pose) {
             const auto current = snapshot(world, state.entity);

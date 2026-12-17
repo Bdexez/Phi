@@ -3,6 +3,7 @@
 #include <phi/platform/Events.hpp>
 #include <phi/platform/TextInput.hpp>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <iostream>
 #include "Hierarchy.hpp"
@@ -227,4 +228,31 @@ TEST(StudioHierarchy, CameraInspectorDragIsOneReversibleProperty) {
     ASSERT_TRUE(outliner.edits().undo(w));
     EXPECT_EQ(camera.verticalFov, original);
     EXPECT_FALSE(outliner.edits().undo(w));
+}
+
+TEST(StudioHierarchy, GroupTranslationMovesDescendantsOnceAndSurvivesStructuralUndo) {
+    scene::Scene level("multi");
+    auto& w = level.world();
+    const auto frame = level.createEntity("frame");
+    const auto parent = level.createEntity("parent");
+    const auto child = level.createEntity("child");
+    const auto other = level.createEntity("other");
+    w.get<scene::Transform>(frame).scale = Vec3(2);
+    ASSERT_TRUE(scene::setParent(w, parent, frame));
+    ASSERT_TRUE(scene::setParent(w, child, parent));
+    sandbox::TransformEditor history;
+    const auto registry = scene::ComponentSerializers::withSceneComponents();
+    const std::array selected{child, parent, other, child};
+    ASSERT_TRUE(history.translate(w, selected, {1, 0, 0}));
+    scene::updateWorldTransforms(w);
+    EXPECT_EQ(w.get<scene::WorldTransform>(child).matrix[3].x, 1);
+    EXPECT_EQ(w.get<scene::Transform>(child).position.x, 0);
+    EXPECT_EQ(w.get<scene::Transform>(parent).position.x, 0.5f);
+    EXPECT_EQ(w.get<scene::Transform>(other).position.x, 1);
+    ASSERT_TRUE(history.erase(w, parent, registry));
+    ASSERT_TRUE(history.undo(w, &registry));
+    ASSERT_TRUE(history.undo(w, &registry));
+    EXPECT_EQ(w.get<scene::Transform>(level.find("parent")).position.x, 0);
+    EXPECT_EQ(w.get<scene::Transform>(other).position.x, 0);
+    EXPECT_FALSE(history.dirty());
 }

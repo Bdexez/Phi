@@ -49,6 +49,7 @@ public:
     /// No pointers into component pools survive a drag or structural undo.
     using Exchange = std::function<bool(World&, Entity)>;
     void property(const World& world, Entity entity, Exchange exchange, bool dragging = false);
+    phi::Result<> translate(World& world, std::span<const Entity> selection, phi::Vec3 delta);
     void created(const World& world, Entity root);
     phi::Result<Entity> duplicate(World& world, Entity root, const phi::scene::ComponentSerializers& serializers);
     bool erase(World& world, Entity root, const phi::scene::ComponentSerializers& serializers);
@@ -60,7 +61,7 @@ public:
     [[nodiscard]] bool dirty() const { return revision_ != saved_; }
 
 private:
-    enum class Action { Pose, Property, Remove, Restore };
+    enum class Action { Pose, Property, Translate, Remove, Restore };
     struct State {
         Entity entity;
         Entity parent;
@@ -70,6 +71,7 @@ private:
         std::string text{};
         std::vector<Entity> parts{};
         Exchange exchange{};
+        std::vector<phi::Vec3> positions{};
     };
     State snapshot(const World& world, Entity entity) const;
     void remember(State before, bool dragging);
