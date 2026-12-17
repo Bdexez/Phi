@@ -1,6 +1,9 @@
 #include "Outliner.hpp"
 #include <phi/platform/Events.hpp>
 #include <phi/platform/TextInput.hpp>
+#include <algorithm>
+#include <chrono>
+#include <iostream>
 #include "Hierarchy.hpp"
 
 #include <gtest/gtest.h>
@@ -140,4 +143,54 @@ TEST(StudioHierarchy, RestoreRemapsChildCommandsWithoutTouchingReusedSlots) {
     EXPECT_FALSE(level.find("Leg").valid());
     EXPECT_EQ(world.get<scene::Transform>(unrelated).position, Vec3(9, 0, 0));
     EXPECT_EQ(world.entityCount(), 2u);
+}
+
+TEST(StudioHierarchy, CachedRowsTrackRenamesReparentingFilterAndRecycledSlots) {
+    scene::Scene level("tree");
+    auto& w = level.world();
+    auto root = level.createEntity("Root");
+    auto child = level.createEntity("Child");
+    sandbox::HierarchyCache cache;
+    ASSERT_EQ(cache.rows(w, "").size(), 2u);
+    EXPECT_EQ(cache.rows(w, "")[1].depth, 0u);
+    ASSERT_TRUE(scene::setParent(w, child, root));
+    EXPECT_EQ(cache.rows(w, "")[1].depth, 1u);
+    EXPECT_EQ(cache.rows(w, "other").size(), 0u);
+    w.get<scene::Name>(child).value = "Other";
+    ASSERT_EQ(cache.rows(w, "other").size(), 1u);
+    w.destroy(child);
+    const auto reused = level.createEntity("Other");
+    EXPECT_EQ(cache.rows(w, "other")[0].entity, reused);
+    EXPECT_EQ(cache.rows(w, "other")[0].depth, 0u);
+    w.destroy(reused);
+    EXPECT_TRUE(cache.rows(w, "other").empty());
+}
+
+// Opt-in timing, independent of CI assertions and GPU backend.
+TEST(StudioHierarchy, DISABLED_ProfileVisibleRows) {
+    using Clock = std::chrono::steady_clock;
+    for (const int count : {1000, 10000}) {
+        scene::Scene level("benchmark");
+        auto& w = level.world();
+        ecs::Entity parent;
+        for (int i = 0; i < count; ++i) {
+            const auto part = level.createEntity("Scene object " + std::to_string(i));
+            if (i % 10 == 0) parent = part;
+            else w.emplace<scene::Parent>(part, parent);
+        }
+        sandbox::HierarchyCache cache;
+        for (const bool cached : {false, true}) {
+            std::vector<double> samples;
+            for (int i = -10; i < 101; ++i) {
+                const auto start = Clock::now();
+                const auto size = cached ? cache.rows(w, "").size() : sandbox::hierarchyRows(w, "").size();
+                const auto elapsed = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+                ASSERT_EQ(size, static_cast<usize>(count));
+                if (i >= 0) samples.push_back(elapsed);
+            }
+            std::ranges::sort(samples);
+            std::cout << count << (cached ? " cached" : " rebuild") << " n=101 ms p50=" << samples[50]
+                      << " p95=" << samples[95] << " p99=" << samples[99] << '\n';
+        }
+    }
 }

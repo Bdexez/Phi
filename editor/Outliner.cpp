@@ -26,6 +26,7 @@ void Outliner::start(Engine& engine) {
 
 void Outliner::reset() {
     editor_ = {};
+    cache_ = {};
     ui_ = {};
     pinned_ = last_ = {};
     page_ = 0;
@@ -93,12 +94,12 @@ void Outliner::draw(Engine& engine, ecs::World& world, const platform::InputStat
             editing_ = false;
             page_ = 0;
         }
-        auto rows = hierarchyRows(world, filter_);
+        auto rows = cache_.rows(world, filter_);
         if (selected != last_ && selected.valid()) {
             auto found = std::ranges::find(rows, selected, &HierarchyRow::entity);
             if (found == rows.end()) {
                 filter_.clear();
-                rows = hierarchyRows(world, filter_);
+                rows = cache_.rows(world, filter_);
                 found = std::ranges::find(rows, selected, &HierarchyRow::entity);
             }
             if (found != rows.end()) {

@@ -28,6 +28,7 @@ private:
 
     phi::ui::Context ui_;
     TransformEditor editor_;
+    HierarchyCache cache_;
     phi::ecs::Entity pinned_, last_;
     phi::Subscription text_;
     std::string filter_, message_;

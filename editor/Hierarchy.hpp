@@ -18,6 +18,22 @@ struct HierarchyRow {
 /// Iterative traversal, including malformed cycles at most once.
 std::vector<HierarchyRow> hierarchyRows(const phi::ecs::World& world, std::string_view filter);
 
+/// Compare only inputs that affect the tree, including in-place component
+/// mutations by gameplay code. Stable frames neither allocate nor sort.
+class HierarchyCache {
+public:
+    std::span<const HierarchyRow> rows(const phi::ecs::World& world, std::string_view filter);
+
+private:
+    struct Input {
+        phi::ecs::Entity entity, parent;
+        std::string name;
+    };
+    std::vector<Input> inputs_;
+    std::vector<HierarchyRow> rows_;
+    std::string filter_;
+};
+
 /// Pose edits store a single local transform. Structural edits capture
 /// just the affected branch and rebind earlier commands when it returns.
 class TransformEditor {

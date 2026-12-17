@@ -63,6 +63,31 @@ std::vector<HierarchyRow> hierarchyRows(const ecs::World& world, std::string_vie
     return rows;
 }
 
+std::span<const HierarchyRow> HierarchyCache::rows(const ecs::World& world, std::string_view filter) {
+    bool changed = filter != filter_;
+    usize n = 0;
+    world.view<const scene::Transform>().each([&](ecs::Entity entity, const scene::Transform&) {
+        const auto* link = world.tryGet<scene::Parent>(entity);
+        const auto parent = link ? link->entity : ecs::Entity{};
+        const auto* label = world.tryGet<scene::Name>(entity);
+        const std::string_view name = label ? std::string_view(label->value) : "Unnamed";
+        if (n == inputs_.size()) inputs_.emplace_back();
+        auto& input = inputs_[n++];
+        if (input.entity != entity || input.parent != parent || input.name != name) {
+            input.entity = entity;
+            input.parent = parent;
+            input.name = name;
+            changed = true;
+        }
+    });
+    if (changed || n != inputs_.size()) {
+        inputs_.resize(n);
+        filter_ = filter;
+        rows_ = hierarchyRows(world, filter);
+    }
+    return rows_;
+}
+
 Result<scene::Transform> TransformEditor::read(const World& world, Entity entity, bool worldSpace) {
     const auto* local = world.tryGet<Transform>(entity);
     if (!local) {

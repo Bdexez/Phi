@@ -21,10 +21,10 @@ TEST(StudioPick, NarrowBarsDoNotHideTheGapOrAnInclinedPlane) {
         auto& pose = w.get<scene::Transform>(bar);
         pose.position = {x, 0, -2};
         pose.scale = {0.05f, 3, 0.05f};
-        w.emplace<render::MeshRenderer>(bar, cube);
+        w.emplace<render::MeshRenderer>(bar, cube, render::MaterialHandle{});
     }
     const auto hidden = level.createEntity("hidden");
-    w.emplace<render::MeshRenderer>(hidden, cube).visible = false;
+    w.emplace<render::MeshRenderer>(hidden, cube, render::MaterialHandle{}).visible = false;
     scene::updateWorldTransforms(w);
     const render::Ray ray{};
     EXPECT_FALSE(sandbox::pick(w, ray, lookup));
@@ -32,7 +32,7 @@ TEST(StudioPick, NarrowBarsDoNotHideTheGapOrAnInclinedPlane) {
     auto& transform = w.get<scene::Transform>(back);
     transform.position.z = -4;
     transform.rotation = glm::angleAxis(1.0f, Vec3(1, 0, 0));
-    w.emplace<render::MeshRenderer>(back, ground);
+    w.emplace<render::MeshRenderer>(back, ground, render::MaterialHandle{});
     scene::updateWorldTransforms(w);
     const auto center = sandbox::pick(w, ray, lookup);
     ASSERT_TRUE(center);
