@@ -57,14 +57,11 @@ add_executable(phi_tests
     scene/AbilitySystemTests.cpp
     scene/BvhTests.cpp
     scene/SaveGameTests.cpp
-    ../samples/sandbox/src/SceneDocument.cpp
     scene/SceneDocumentTests.cpp
     scene/SceneTests.cpp
     scene/SplineTests.cpp
     scene/StreamingTests.cpp
     ui/UiTests.cpp
-    ../samples/sandbox/src/Hierarchy.cpp
-    ../samples/sandbox/src/Outliner.cpp
     ui/HierarchyTests.cpp
     ui/LensEditorTests.cpp
     robustness/MutationTests.cpp
@@ -74,6 +71,7 @@ add_executable(phi_tests
     integration/HeadlessEngineTests.cpp)
 target_include_directories(phi_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(phi_tests PRIVATE
+    phi::editor
     phi::core
     phi::ecs
     phi::platform

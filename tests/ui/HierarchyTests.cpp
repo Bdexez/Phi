@@ -1,7 +1,7 @@
-#include "../../samples/sandbox/src/Outliner.hpp"
+#include "Outliner.hpp"
 #include <phi/platform/Events.hpp>
 #include <phi/platform/TextInput.hpp>
-#include "../../samples/sandbox/src/Hierarchy.hpp"
+#include "Hierarchy.hpp"
 
 #include <gtest/gtest.h>
 

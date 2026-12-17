@@ -70,6 +70,10 @@ endif()
 add_subdirectory(engine)
 add_subdirectory(modules)
 
+if(PHI_BUILD_SAMPLES OR PHI_BUILD_TESTS)
+    add_subdirectory(editor)
+endif()
+
 if(PHI_BUILD_SAMPLES)
     add_subdirectory(samples)
 endif()

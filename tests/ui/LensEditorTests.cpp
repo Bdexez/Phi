@@ -1,4 +1,4 @@
-#include "../../samples/sandbox/src/LensEditor.hpp"
+#include "LensEditor.hpp"
 
 #include <gtest/gtest.h>
 

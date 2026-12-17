@@ -1,19 +1,16 @@
 add_executable(sandbox
     src/FlyCamera.cpp
-    src/Hierarchy.cpp
-    src/Outliner.cpp
     src/Hud.cpp
     src/Lamps.cpp
     src/Level.cpp
     src/Palette.cpp
-    src/SceneDocument.cpp
     src/Sandbox.cpp
     src/SettingsPanel.cpp
     src/Studio.cpp
     src/SkyFeature.cpp
     src/Sounds.cpp
     src/Sparks.cpp)
-target_link_libraries(sandbox PRIVATE phi::app phi::ui)
+target_link_libraries(sandbox PRIVATE phi::editor)
 phi_configure_target(sandbox)
 
 # The executable does not link against any module: these are the ones it can

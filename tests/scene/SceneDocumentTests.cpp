@@ -1,6 +1,6 @@
-#include "../../samples/sandbox/src/Hierarchy.hpp"
+#include "Hierarchy.hpp"
 #include "../../samples/sandbox/src/StudioSerializers.hpp"
-#include "../../samples/sandbox/src/SceneDocument.hpp"
+#include "SceneDocument.hpp"
 
 #include <phi/core/FileSystem.hpp>
 #include <phi/render/Components.hpp>
