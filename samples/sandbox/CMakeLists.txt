@@ -63,6 +63,8 @@ if(PHI_BUILD_TESTS)
 endif()
 
 if(PHI_BUILD_TESTS)
+    add_test(NAME sandbox.project COMMAND ${CMAKE_COMMAND}
+        -DSANDBOX=$<TARGET_FILE:sandbox> -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckProject.cmake)
     add_test(NAME sandbox.play COMMAND ${CMAKE_COMMAND}
         -DSANDBOX=$<TARGET_FILE:sandbox> -DPLAY=ON -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckStudio.cmake)
     add_test(NAME sandbox.studio COMMAND ${CMAKE_COMMAND}

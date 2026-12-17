@@ -24,6 +24,7 @@
 #include "Level.hpp"
 #include "Outliner.hpp"
 #include "Palette.hpp"
+#include "Project.hpp"
 #include "SceneDocument.hpp"
 #include "SettingsPanel.hpp"
 #include "Studio.hpp"
@@ -115,7 +116,8 @@ protected:
     }
 
     Result<> onStart() override {
-        studio_ = engine().config().getBool("sandbox.studio", false);
+        const bool project = !engine().config().getString("studio.project").empty();
+        studio_ = project || engine().config().getBool("sandbox.studio", false);
         if (studio_) {
             if (!engine().services().has<render::IRenderer>()) {
                 return fail("sandbox.studio needs a renderer");
@@ -129,7 +131,13 @@ protected:
             if (const auto built = palette_.create(renderer()); !built) {
                 return built;
             }
-            camera_ = sandbox::buildStudio(scene(), renderer(), palette_.names);
+            registerSerializers();
+            if (project) {
+                if (cycleTest_ || check) return fail("studio checks require the reference scene");
+                if (auto result = openProject(); !result) return result;
+            } else {
+                camera_ = sandbox::buildStudio(scene(), renderer(), palette_.names);
+            }
             flyCamera_.adoptFacing(scene().world(), camera_);
             lens_.bind(scene());
             outliner_.start(engine());
@@ -139,7 +147,6 @@ protected:
                     stopPlay();
                 }
             });
-            registerSerializers();
             if (!engine().config().getBool("sandbox.panel", true)) {
                 panel_.toggle();
             }
@@ -151,6 +158,9 @@ protected:
             engine().scheduler().add(Phase::PostRender, "studio.restore", [this](const FrameTime&) {
                 lens_.endPreview(scene().world());
             });
+            if (project && engine().config().getBool("studio.play", false) && !startPlay()) {
+                return fail("project simulation failed");
+            }
             return {};
         }
         // Without a renderer module the sandbox still runs its simulation.
@@ -332,6 +342,13 @@ private:
     }
 
     void updatePlay(const FrameTime& time) {
+        if (project_ && time.frame == 3) {
+            usize animated = 0;
+            scene().world().view<const animation::AnimationPlayer>().each([&](const animation::AnimationPlayer& player) {
+                if (player.time > 0 && !player.targets.empty()) ++animated;
+            });
+            log::info("project", "playing {} animated models", animated);
+        }
         const auto* controls = actions();
         if (!controls || !input()) {
             return;
@@ -494,7 +511,125 @@ private:
     // Shows how applications extend scene files: Spin is the sandbox's own
     // component, and MeshRenderer handles are saved as model names.
 
-    std::string_view sceneFile_ = "sandbox_scene.ini";
+    Result<> openProject() {
+        const auto& config = engine().config();
+        const bool create = config.getBool("studio.new", false);
+        auto& project = project_.emplace();
+        if (auto result = project.open(config.getString("studio.project"), create, config.getString("studio.scene"),
+                                       renderer(), palette_.names, clips_); !result) return result;
+        asset_ = config.getString("studio.asset", "Lamp");
+        const auto source = config.getString("studio.import");
+        const auto replacement = config.getString("studio.reimport");
+        if (!source.empty() && !replacement.empty()) return fail("choose either import or reimport");
+        bool changed = create;
+        if (!source.empty() || !replacement.empty()) {
+            std::filesystem::path path = source.empty() ? replacement : source;
+            if (path == "lamp") {
+                const auto bundled = engine().services().get<VirtualFileSystem>().resolve("app:/models/lamp.gltf");
+                if (!bundled) return std::unexpected(bundled.error());
+                path = *bundled;
+            }
+            if (auto result = project.import(path, asset_, !replacement.empty()); result) {
+                changed = true;
+            } else if (replacement.empty() || !project.catalog().has("assets." + asset_)) {
+                return result;
+            } else {
+                log::warn("project", "reimport rejected, retaining previous version: {}", result.error().message);
+            }
+        }
+        if (auto result = project.loadVariants(); !result) return result;
+
+        auto& world = scene().world();
+        sceneFile_ = project.scenePath().string();
+        if (create) {
+            camera_ = scene().createEntity("View");
+            world.emplace<render::Camera>(camera_);
+            world.get<scene::Transform>(camera_).position = {0, 1.5f, 5};
+            const auto game = scene().createEntity("View");
+            world.emplace<render::Camera>(game).primary = false;
+            world.get<scene::Transform>(game).position = {0, 1.5f, 5};
+            const auto lens = scene().createEntity("Global");
+            world.emplace<render::PostProcessVolume>(lens);
+            world.emplace<render::DirectionalLight>(scene().createEntity("Sun"));
+            sandbox::identifyMissing(world);
+            world.get<sandbox::Identity>(camera_).role = "navigation";
+            world.get<sandbox::Identity>(game).role = "game";
+            world.get<sandbox::Identity>(lens).role = "lens";
+        } else {
+            const auto text = fs::readTextFile(sceneFile_);
+            if (!text) return std::unexpected(text.error());
+            if (!restoreScene(*text, sceneFile_)) return fail("cannot open project scene '{}'", sceneFile_);
+        }
+        if (const auto name = config.getString("studio.save_as"); !name.empty()) {
+            if (auto result = project.saveAs(name); !result) return result;
+            sceneFile_ = project.scenePath().string();
+            changed = true;
+        }
+        if (const auto name = config.getString("studio.select"); !name.empty()) {
+            const auto matches = scene().findAll(name);
+            if (matches.size() != 1) return fail("expected one object named '{}'", name);
+            selected_ = matches.front();
+        }
+        if (config.getBool("studio.place", false)) {
+            auto placed = project.place(scene(), asset_, Vec3(0));
+            if (!placed) return std::unexpected(placed.error());
+            selected_ = *placed;
+            changed = true;
+        }
+        if (config.getBool("studio.duplicate", false)) {
+            if (!canChangeBranch()) return fail("select an editable branch to duplicate");
+            duplicateSelection();
+            changed = true;
+        }
+        if (const auto name = config.getString("studio.rename"); !name.empty()) {
+            if (!canChangeBranch() || name.find_first_of("\r\n") != name.npos) return fail("invalid rename");
+            world.get<scene::Name>(selected_).value = name;
+            changed = true;
+        }
+        if (const auto position = config.getString("studio.position"); !position.empty()) {
+            if (!canChangeBranch()) return fail("select an editable object to move");
+            auto& pose = world.get<scene::Transform>(selected_);
+            if (auto r = scene::parseField({{"position", position}}, "position", pose.position); !r) return r;
+            changed = true;
+        }
+        scene::Fields edits;
+        for (const std::string key : {"roughness", "metallic", "emission", "color", "albedo"}) {
+            if (auto value = config.find("studio." + key)) edits[key] = *value;
+        }
+        if (!edits.empty()) {
+            if (!world.has<render::MeshRenderer>(selected_)) {
+                for (auto part : scene::branch(world, selected_)) {
+                    if (world.has<render::MeshRenderer>(part)) {
+                        selected_ = part;
+                        break;
+                    }
+                }
+            }
+            auto* mesh = world.tryGet<render::MeshRenderer>(selected_);
+            if (!mesh) return fail("select an imported mesh or model root");
+            auto local = project.variant(mesh->material, edits);
+            if (!local) return std::unexpected(local.error());
+            mesh->material = *local;
+            changed = true;
+        }
+        if (const auto move = config.getString("studio.move"); !move.empty()) {
+            if (auto result = project.move(asset_, move); !result) return result;
+        }
+        if (changed && !saveScene()) return fail("cannot save project changes");
+        log::info("project", "opened {} with {} animated models", project.sceneName(),
+                  world.view<animation::AnimationPlayer>().count());
+        world.view<const render::MeshRenderer>().each([&](ecs::Entity entity, const render::MeshRenderer& mesh) {
+            if (const auto* material = project.material(mesh.material)) {
+                log::info("project", "{} {} roughness {}", world.get<scene::Name>(entity).value,
+                          palette_.names.nameOf(mesh.material), material->roughness);
+            }
+        });
+        return {};
+    }
+
+    std::optional<sandbox::Project> project_;
+    std::string asset_;
+    std::string sceneFile_ = "sandbox_scene.ini";
 
 
     void registerSerializers() {
@@ -508,18 +643,30 @@ private:
         return coverage.has_value();
     }
 
-    void saveScene() {
-        if (!canSerialize()) return;
+    bool saveScene() {
+        if (!canSerialize()) return false;
+        if (project_) sandbox::identifyMissing(scene().world());
         const std::string text = sceneText();
+        if (project_) {
+            if (auto checked = sandbox::validateScene(serializers_, text, true); !checked) {
+                log::error("project", "{}", checked.error().message);
+                return false;
+            }
+            if (auto result = project_->publish(); !result) {
+                log::error("project", "{}", result.error().message);
+                return false;
+            }
+        }
         if (const auto written = sandbox::saveSceneFile(sceneFile_, serializers_, text, studio_); !written) {
             log::error("sandbox", "{}", written.error().message);
-            return;
+            return false;
         }
         if (studio_) {
             lens_.markSaved(scene().world());
             outliner_.markSaved();
         }
         log::info("sandbox", "scene saved to {} ({} entities)", sceneFile_, scene().world().entityCount());
+        return true;
     }
 
     void loadScene() {
@@ -695,6 +842,7 @@ private:
         if (auto* transform = world.tryGet<scene::Transform>(copy)) {
             transform->position.y += 1.5f;
         }
+        if (project_) sandbox::identifyBranch(world, copy);
         selected_ = copy;
         if (studio_) {
             outliner_.edits().created(world, copy);
@@ -933,6 +1081,7 @@ private:
                       scene().world().entityCount());
         }
         if (engine().services().has<render::IRenderer>()) {
+            if (project_) project_->release();
             lamps_.release(renderer());
         }
     }
