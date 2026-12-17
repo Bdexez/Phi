@@ -27,6 +27,7 @@
 #include "Project.hpp"
 #include "Picking.hpp"
 #include "Gizmo.hpp"
+#include "Browser.hpp"
 #include "SceneDocument.hpp"
 #include "SettingsPanel.hpp"
 #include "Studio.hpp"
@@ -141,6 +142,7 @@ protected:
             if (project) {
                 if (cycleTest_ || check) return fail("studio checks require the reference scene");
                 if (auto result = openProject(); !result) return result;
+                browser_.start(engine());
             } else {
                 camera_ = sandbox::buildStudio(scene(), renderer(), palette_.names);
             }
@@ -209,6 +211,11 @@ protected:
                 manipulate();
                 return;
             }
+            if (project_ && input() && !outliner_.wantsKeyboard()) {
+                const auto& eye = scene().world().get<scene::Transform>(camera_);
+                if (browser_.draw(engine(), *project_, scene(), *input(), selected_, outliner_.edits(),
+                                  eye.position + eye.forward() * 4.0f)) return;
+            }
             if (actions() && input()) {
                 outliner_.draw(engine(), scene().world(), *input(), *actions(), selected_, serializers_);
             }
@@ -227,7 +234,7 @@ protected:
         }
         if (const auto* controls = actions(); controls != nullptr && input() != nullptr) {
             flyCamera_.update(scene().world(), *controls, *input(), window(), static_cast<f32>(time.unscaledDelta),
-                              panel_.wantsPointer() || outliner_.wantsPointer());
+                              panel_.wantsPointer() || outliner_.wantsPointer() || browser_.wantsPointer());
         }
 
         if (const platform::InputActions* controls = actions(); controls != nullptr) {
@@ -256,7 +263,7 @@ protected:
                 flyCamera_.setWalking(scene().world(), !flyCamera_.walking());
                 log::info("sandbox", "{}", flyCamera_.walking() ? "walking (G to fly)" : "flying (G to walk)");
             }
-            if (controls->pressed("select") && !panel_.wantsPointer() && !outliner_.wantsPointer()) {
+            if (controls->pressed("select") && !panel_.wantsPointer() && !outliner_.wantsPointer() && !browser_.wantsPointer()) {
                 selectUnderCursor();  // unless the click was on the panel
             }
             if (controls->pressed("save_scene")) {
@@ -336,7 +343,7 @@ private:
             gizmo_.mode == Mode::Move ? "move" : gizmo_.mode == Mode::Rotate ? "rotate" : "scale",
             gizmo_.local ? "local" : "world", gizmo_.snap ? "snap" : "free"), 12, Vec4(1));
         return gizmo_.draw(world, hit, view.viewProjection, extent, *debug, ui::fromInputState(*input()),
-                           panel_.wantsPointer() || outliner_.wantsPointer(), actions()->pressed("quit"), outliner_.edits());
+                           panel_.wantsPointer() || outliner_.wantsPointer() || browser_.wantsPointer(), actions()->pressed("quit"), outliner_.edits());
     }
 
     void updatePlayground(const FrameTime& time) {
@@ -1169,6 +1176,7 @@ private:
     ecs::Entity selected_;
     std::optional<sandbox::Hit> picked_;
     sandbox::Gizmo gizmo_;
+    sandbox::Browser browser_;
 
     ecs::Entity camera_;
     sandbox::FlyCamera flyCamera_;

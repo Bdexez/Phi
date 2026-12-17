@@ -144,7 +144,7 @@ Result<> Project::move(std::string_view id, const Path& relative) {
 }
 
 Result<> Project::import(const Path& source, std::string id, bool replace) {
-    if (!variants_.empty() || !identifier(id) || models_.contains(id) != replace) return fail("invalid or conflicting model ID '{}'", id);
+    if ((replace && !variants_.empty()) || !identifier(id) || models_.contains(id) != replace) return fail("invalid or conflicting model ID '{}'", id);
     const auto ext = source.extension().string();
     if (ext != ".glb" && ext != ".gltf") return fail("expected an embedded .gltf or .glb");
     const auto relative = Path("Assets") / (id + "-" + stamp() + ext);
