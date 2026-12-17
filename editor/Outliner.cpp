@@ -3,6 +3,8 @@
 #include <phi/core/Log.hpp>
 #include <phi/platform/TextInput.hpp>
 #include <phi/render/Components.hpp>
+#include <phi/physics/Physics.hpp>
+#include <phi/ui/Inspector.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -13,6 +15,36 @@ namespace sandbox {
 using namespace phi;
 
 void Outliner::start(Engine& engine) {
+    registry_.registerType<render::Camera>("Camera")
+        .property("Vertical FOV (rad)", &render::Camera::verticalFov).range(0.17, 2.8)
+        .property("Near (m)", &render::Camera::nearPlane).range(0.01, 2)
+        .property("Far (m)", &render::Camera::farPlane).range(3, 5000);
+    registry_.registerType<render::PointLight>("Point light")
+        .property("Light RGB", &render::PointLight::color).range(0, 1)
+        .property("Intensity", &render::PointLight::intensity).range(0, 100)
+        .property("Range (m)", &render::PointLight::range).range(0.1, 100);
+    registry_.registerType<render::DirectionalLight>("Sun")
+        .property("Sun RGB", &render::DirectionalLight::color).range(0, 1)
+        .property("Intensity", &render::DirectionalLight::intensity).range(0, 20)
+        .property("Cast shadows", &render::DirectionalLight::castShadows);
+    registry_.registerType<render::SpotLight>("Spot")
+        .property("Spot RGB", &render::SpotLight::color).range(0, 1)
+        .property("Intensity", &render::SpotLight::intensity).range(0, 100)
+        .property("Range (m)", &render::SpotLight::range).range(0.1, 100)
+        .property("Cast shadows", &render::SpotLight::castShadows);
+    registry_.registerType<physics::SphereCollider>("Sphere")
+        .property("Radius (m)", &physics::SphereCollider::radius).range(0.01, 10);
+    registry_.registerType<physics::BoxCollider>("Box")
+        .property("Half size (m)", &physics::BoxCollider::halfExtents).range(0.01, 25);
+    registry_.registerType<physics::CapsuleCollider>("Capsule")
+        .property("Radius (m)", &physics::CapsuleCollider::radius).range(0.01, 10)
+        .property("Half height (m)", &physics::CapsuleCollider::halfHeight).range(0.01, 10);
+    registry_.registerType<render::PostProcessVolume>("Volume")
+        .property("Unbound", &render::PostProcessVolume::unbound)
+        .property("Half size (m)", &render::PostProcessVolume::extents).range(0.01, 100)
+        .property("Blend radius (m)", &render::PostProcessVolume::blendRadius).range(0, 30)
+        .property("Blend weight", &render::PostProcessVolume::blendWeight).range(0, 1)
+        .property("Priority", &render::PostProcessVolume::priority).range(-10, 10);
     visible_ = engine.config().getBool("sandbox.hierarchy", false);
     text_ = engine.events().subscribe<platform::TextInput>([this](const platform::TextInput& event) {
         // The overlay stroke font supports ASCII. Use text input rather
@@ -30,7 +62,7 @@ void Outliner::reset() {
     ui_ = {};
     pinned_ = last_ = {};
     page_ = 0;
-    inspecting_ = editing_ = consumed_ = false;
+    properties_ = inspecting_ = editing_ = consumed_ = false;
     filter_.clear();
     message_.clear();
 }
@@ -77,11 +109,13 @@ void Outliner::draw(Engine& engine, ecs::World& world, const platform::InputStat
     ui_.begin(mouse, *debug);
     if (selected != last_) {
         editor_.finish();
-        inspecting_ = false;
+        properties_ = inspecting_ = false;
         message_.clear();
     }
     ui_.panel("SCENE", {12, 88}, 292);
-    if (inspecting_ && editable(world, selected)) {
+    if (properties_ && world.has<scene::Transform>(selected)) {
+        properties(world, selected, mouse.down);
+    } else if (inspecting_ && editable(world, selected)) {
         details(world, selected, mouse.down);
     } else {
         constexpr usize kPage = 10;
@@ -121,6 +155,10 @@ void Outliner::draw(Engine& engine, ecs::World& world, const platform::InputStat
                 message_.clear();
             }
         }
+        if (world.has<scene::Transform>(selected) && ui_.button("Properties")) {
+            properties_ = true;
+            editing_ = false;
+        }
         if (editable(world, selected)) {
             if (ui_.button("Transform")) {
                 inspecting_ = true;
@@ -155,6 +193,35 @@ void Outliner::draw(Engine& engine, ecs::World& world, const platform::InputStat
     ui_.endPanel();
     ui_.end();
     last_ = selected;
+}
+
+void Outliner::properties(ecs::World& world, ecs::Entity selected, bool down) {
+    if (ui_.button("Back to hierarchy")) {
+        properties_ = false;
+        return;
+    }
+    const auto inspect = [&]<class T>() {
+        auto* component = world.tryGet<T>(selected);
+        if (!component) return;
+        auto draft = *component;
+        if (!ui::inspect(ui_, registry_, draft)) return;
+        editor_.property(world, selected, [prior = *component](ecs::World& w, ecs::Entity e) mutable {
+            auto* target = w.tryGet<T>(e);
+            if (!target) return false;
+            std::swap(*target, prior);
+            return true;
+        }, down);
+        *component = draft;
+    };
+    inspect.operator()<render::Camera>();
+    inspect.operator()<render::PointLight>();
+    inspect.operator()<render::DirectionalLight>();
+    inspect.operator()<render::SpotLight>();
+    inspect.operator()<physics::SphereCollider>();
+    inspect.operator()<physics::BoxCollider>();
+    inspect.operator()<physics::CapsuleCollider>();
+    inspect.operator()<render::PostProcessVolume>();
+    if (world.has<render::MeshRenderer>(selected)) ui_.label("M for project materials");
 }
 
 void Outliner::details(ecs::World& world, ecs::Entity selected, bool down) {

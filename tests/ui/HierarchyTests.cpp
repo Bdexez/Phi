@@ -1,4 +1,5 @@
 #include "Outliner.hpp"
+#include <phi/render/Components.hpp>
 #include <phi/platform/Events.hpp>
 #include <phi/platform/TextInput.hpp>
 #include <algorithm>
@@ -193,4 +194,37 @@ TEST(StudioHierarchy, DISABLED_ProfileVisibleRows) {
                       << " p95=" << samples[95] << " p99=" << samples[99] << '\n';
         }
     }
+}
+
+TEST(StudioHierarchy, CameraInspectorDragIsOneReversibleProperty) {
+    Config config;
+    config.set("sandbox.hierarchy", "true");
+    Engine engine(config);
+    engine.services().provide(std::make_shared<render::DebugDraw>());
+    platform::InputState input(engine.events());
+    platform::InputActions actions(input);
+    sandbox::Outliner outliner;
+    outliner.start(engine);
+    const auto registry = scene::ComponentSerializers::withSceneComponents();
+    scene::Scene level("camera");
+    auto selected = level.createEntity("Eye");
+    auto& w = level.world();
+    auto& camera = w.emplace<render::Camera>(selected);
+    const auto original = camera.verticalFov;
+    const auto mouse = [&](double x, double y, bool down) {
+        input.beginFrame();
+        engine.events().publish(platform::MouseMoved{x, y});
+        engine.events().publish(platform::MouseButtonEvent{platform::MouseButton::Left, down});
+        outliner.draw(engine, w, input, actions, selected, registry);
+        EXPECT_TRUE(outliner.wantsPointer());
+    };
+    mouse(110, 254, true);  // properties, after one hierarchy row
+    mouse(110, 254, false);
+    mouse(180, 151, true);
+    mouse(240, 151, true);
+    mouse(240, 151, false);
+    EXPECT_GT(camera.verticalFov, original);
+    ASSERT_TRUE(outliner.edits().undo(w));
+    EXPECT_EQ(camera.verticalFov, original);
+    EXPECT_FALSE(outliner.edits().undo(w));
 }

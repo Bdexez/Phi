@@ -3,6 +3,7 @@
 #include "Hierarchy.hpp"
 
 #include <phi/core/Engine.hpp>
+#include <phi/core/Reflection.hpp>
 #include <phi/platform/Actions.hpp>
 #include <phi/ui/Ui.hpp>
 
@@ -23,10 +24,13 @@ public:
     static bool editable(const phi::ecs::World& world, phi::ecs::Entity entity);
 
 private:
+    void properties(phi::ecs::World& world, phi::ecs::Entity selected, bool down);
     void details(phi::ecs::World& world, phi::ecs::Entity selected, bool down);
     void result(const phi::Result<>& changed);
 
     phi::ui::Context ui_;
+    phi::reflect::TypeRegistry registry_;
+    bool properties_ = false;
     TransformEditor editor_;
     HierarchyCache cache_;
     phi::ecs::Entity pinned_, last_;

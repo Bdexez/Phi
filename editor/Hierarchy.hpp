@@ -48,7 +48,7 @@ public:
     /// Reversible field swaps resolve the current entity on every transfer.
     /// No pointers into component pools survive a drag or structural undo.
     using Exchange = std::function<bool(World&, Entity)>;
-    void property(const World& world, Entity entity, Exchange exchange);
+    void property(const World& world, Entity entity, Exchange exchange, bool dragging = false);
     void created(const World& world, Entity root);
     phi::Result<Entity> duplicate(World& world, Entity root, const phi::scene::ComponentSerializers& serializers);
     bool erase(World& world, Entity root, const phi::scene::ComponentSerializers& serializers);

@@ -167,12 +167,12 @@ void TransformEditor::markSaved() {
     saved_ = revision_;
 }
 
-void TransformEditor::property(const World& world, Entity entity, Exchange exchange) {
-    finish();
+void TransformEditor::property(const World& world, Entity entity, Exchange exchange, bool dragging) {
+    if (!dragging) finish();
     auto state = snapshot(world, entity);
     state.action = Action::Property;
     state.exchange = std::move(exchange);
-    remember(std::move(state), false);
+    remember(std::move(state), dragging);
 }
 
 void TransformEditor::created(const World& world, Entity root) {
