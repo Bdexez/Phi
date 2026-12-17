@@ -140,6 +140,7 @@ protected:
             }
             flyCamera_.adoptFacing(scene().world(), camera_);
             lens_.bind(scene());
+            lens_.shareHistory(outliner_.edits(), serializers_);
             outliner_.start(engine());
             engine().setTimeScale(0.0);
             engine().scheduler().add(Phase::EndFrame, "studio.stop", [this](const FrameTime&) {
@@ -645,6 +646,7 @@ private:
 
     bool saveScene() {
         if (!canSerialize()) return false;
+        if (studio_) lens_.finish(scene().world());
         if (project_) sandbox::identifyMissing(scene().world());
         const std::string text = sceneText();
         if (project_) {
@@ -698,6 +700,7 @@ private:
         camera_ = sandbox::cameraFor(scene(), false);
         if (studio_) {
             lens_.bind(scene());
+            lens_.shareHistory(outliner_.edits(), serializers_);
             panel_.resetInput();
             outliner_.reset();
         }

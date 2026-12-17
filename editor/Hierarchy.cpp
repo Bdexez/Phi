@@ -140,6 +140,14 @@ void TransformEditor::markSaved() {
     saved_ = revision_;
 }
 
+void TransformEditor::property(const World& world, Entity entity, Exchange exchange) {
+    finish();
+    auto state = snapshot(world, entity);
+    state.action = Action::Property;
+    state.exchange = std::move(exchange);
+    remember(std::move(state), false);
+}
+
 void TransformEditor::created(const World& world, Entity root) {
     finish();
     auto state = snapshot(world, root);
@@ -235,7 +243,9 @@ bool TransformEditor::transfer(World& world, std::deque<State>& from, std::deque
             continue;
         }
         const u64 nextRevision = state.revision;
-        if (state.action == Action::Pose) {
+        if (state.action == Action::Property) {
+            if (!state.exchange(world, state.entity)) return false;
+        } else if (state.action == Action::Pose) {
             const auto current = snapshot(world, state.entity);
             if (!scene::setParent(world, state.entity, state.parent)) {
                 return false;

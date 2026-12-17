@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Roles.hpp"
+#include "Hierarchy.hpp"
 
 #include <phi/render/Components.hpp>
 #include <phi/scene/Scene.hpp>
@@ -40,6 +41,11 @@ class LensEditor {
 public:
     static constexpr auto kName = "Studio lens";
     static constexpr phi::usize kCapacity = 64;
+
+    void shareHistory(TransformEditor& history, const phi::scene::ComponentSerializers& serializers) {
+        history_ = &history;
+        serializers_ = &serializers;
+    }
 
     // Bind only on scene replacement. Never silently retarget by name after a deletion.
     bool bind(const phi::scene::Scene& scene) {
@@ -87,6 +93,18 @@ public:
 
     void finish(const phi::ecs::World& world) {
         if (start_ && read(world) != start_) {
+            if (history_) {
+                history_->property(world, target_, [value = *start_](phi::ecs::World& w, phi::ecs::Entity e) mutable {
+                    auto* volume = w.tryGet<phi::render::PostProcessVolume>(e);
+                    if (!volume) return false;
+                    const LensValues previous(*volume);
+                    value.apply(*volume);
+                    value = previous;
+                    return true;
+                });
+                start_.reset();
+                return;
+            }
             if (undo_.size() == kCapacity) {
                 undo_.pop_front();
             }
@@ -96,8 +114,14 @@ public:
         start_.reset();
     }
 
-    bool undo(phi::ecs::World& world) { return transfer(world, undo_, redo_); }
-    bool redo(phi::ecs::World& world) { return transfer(world, redo_, undo_); }
+    bool undo(phi::ecs::World& world) {
+        finish(world);
+        return history_ ? history_->undo(world, serializers_) : transfer(world, undo_, redo_);
+    }
+    bool redo(phi::ecs::World& world) {
+        finish(world);
+        return history_ ? history_->redo(world, serializers_) : transfer(world, redo_, undo_);
+    }
 
     // Only during rendering. F5 always sees the edited settings.
     void previewSaved(phi::ecs::World& world) {
@@ -128,6 +152,8 @@ private:
         return true;
     }
 
+    TransformEditor* history_ = nullptr;
+    const phi::scene::ComponentSerializers* serializers_ = nullptr;
     phi::ecs::Entity target_;
     std::optional<LensValues> start_, saved_, preview_;
     std::deque<LensValues> undo_, redo_;

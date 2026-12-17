@@ -4,6 +4,7 @@
 #include <phi/scene/Serialization.hpp>
 
 #include <deque>
+#include <functional>
 #include <string>
 
 namespace sandbox {
@@ -28,6 +29,10 @@ public:
     static phi::Result<Transform> read(const World& world, Entity entity, bool worldSpace);
     phi::Result<> set(World& world, Entity entity, const Transform& pose, bool worldSpace, bool dragging);
     phi::Result<> reparent(World& world, Entity entity, Entity parent);
+    /// Reversible field swaps resolve the current entity on every transfer.
+    /// No pointers into component pools survive a drag or structural undo.
+    using Exchange = std::function<bool(World&, Entity)>;
+    void property(const World& world, Entity entity, Exchange exchange);
     void created(const World& world, Entity root);
     bool erase(World& world, Entity root, const phi::scene::ComponentSerializers& serializers);
     [[nodiscard]] Entity affected() const { return affected_; }
@@ -38,7 +43,7 @@ public:
     [[nodiscard]] bool dirty() const { return revision_ != saved_; }
 
 private:
-    enum class Action { Pose, Remove, Restore };
+    enum class Action { Pose, Property, Remove, Restore };
     struct State {
         Entity entity;
         Entity parent;
@@ -47,6 +52,7 @@ private:
         Action action = Action::Pose;
         std::string text{};
         std::vector<Entity> parts{};
+        Exchange exchange{};
     };
     State snapshot(const World& world, Entity entity) const;
     void remember(State before, bool dragging);

@@ -80,3 +80,28 @@ TEST_F(LensEditorTest, RejectsReusedSlotsAndAmbiguousNamesAndClearsHistoryOnRelo
 }
 
 }  // namespace
+
+TEST_F(LensEditorTest, HistoryOrdersLensAndPoseAndInvalidatesRedoAcrossTools) {
+    const auto registry = scene::ComponentSerializers::withSceneComponents();
+    sandbox::TransformEditor history;
+    editor.shareHistory(history, registry);
+    const auto cube = level.createEntity("Cube");
+    auto pose = world.get<scene::Transform>(cube);
+    pose.position.x = 2;
+    ASSERT_TRUE(history.set(world, cube, pose, false, false));
+    auto values = *editor.read(world);
+    values.focus = 6;
+    editor.edit(world, values, true);
+    values.focus = 8;
+    editor.edit(world, values, true);
+    editor.finish(world);
+    ASSERT_TRUE(history.undo(world));
+    EXPECT_FALSE(editor.dirty(world));
+    EXPECT_EQ(world.get<scene::Transform>(cube).position.x, 2);
+    ASSERT_TRUE(editor.undo(world));
+    EXPECT_EQ(world.get<scene::Transform>(cube).position.x, 0);
+    EXPECT_FALSE(history.dirty());
+    editor.edit(world, values);
+    EXPECT_FALSE(history.redo(world));
+    EXPECT_TRUE(history.dirty());
+}
