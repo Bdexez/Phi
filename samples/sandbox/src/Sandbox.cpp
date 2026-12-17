@@ -31,6 +31,7 @@
 #include "Sounds.hpp"
 #include "Sparks.hpp"
 #include "Spin.hpp"
+#include "StudioSerializers.hpp"
 
 #include <phi/animation/Animation.hpp>
 #include <phi/app/Application.hpp>
@@ -493,27 +494,8 @@ private:
 
 
     void registerSerializers() {
-        serializers_ = scene::ComponentSerializers::withSceneComponents();
-        render::addComponentSerializers(serializers_);
-        physics::addComponentSerializers(serializers_);
-        audio::addComponentSerializers(serializers_);
-        particles::addComponentSerializers(serializers_);
-        animation::addComponentSerializers(serializers_, clips_);  // the lanterns sway on after a load
-        serializers_.add<sandbox::Spin>(
-            "Spin",
-            [](const sandbox::Spin& spin, scene::Fields& out, const scene::EntityRefs&) {
-                out["axis"] = scene::formatField(spin.axis);
-                out["speed"] = scene::formatField(spin.speed);
-            },
-            [](sandbox::Spin& spin, const scene::Fields& in, const scene::EntityRefs&) -> Result<> {
-                if (auto parsed = scene::parseField(in, "axis", spin.axis); !parsed) {
-                    return parsed;
-                }
-                return scene::parseField(in, "speed", spin.speed);
-            });
-        if (engine().services().has<render::IRenderer>()) {
-            render::addMeshRendererSerializer(serializers_, palette_.names);  // by the names given at creation
-        }
+        serializers_ = sandbox::studioSerializers(clips_, engine().services().has<render::IRenderer>()
+                                                             ? &palette_.names : nullptr);
     }
 
     void saveScene() {
