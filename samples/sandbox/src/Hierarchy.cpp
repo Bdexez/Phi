@@ -1,5 +1,7 @@
 #include "Hierarchy.hpp"
 
+#include <phi/core/Log.hpp>
+
 #include <phi/scene/Prefab.hpp>
 
 #include <algorithm>
@@ -149,11 +151,15 @@ bool TransformEditor::capture(const World& world, State& state, const scene::Com
     if (!world.has<Transform>(state.entity)) {
         return false;
     }
+    state.parts = scene::branch(world, state.entity);
+    if (const auto coverage = serializers.checkCoverage(world, state.parts); !coverage) {
+        log::error("studio", "{}", coverage.error().message);
+        return false;
+    }
     const auto prefab = scene::Prefab::createFromHierarchy(world, state.entity, serializers);
     if (!prefab) {
         return false;
     }
-    state.parts = scene::branch(world, state.entity);
     // Verify resource names and entity references before destroying anything.
     World scratch;
     const auto decoded = serializers.load(scratch, prefab->text());

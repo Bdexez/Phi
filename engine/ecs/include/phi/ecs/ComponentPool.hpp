@@ -1,7 +1,7 @@
 #pragma once
 
 #include <phi/core/Assert.hpp>
-#include <phi/core/Types.hpp>
+#include <phi/core/TypeId.hpp>
 
 #include <span>
 #include <type_traits>
@@ -23,6 +23,7 @@ struct Cloneable : std::bool_constant<std::is_copy_constructible_v<T>> {};
 class IComponentPool {
 public:
     virtual ~IComponentPool() = default;
+    [[nodiscard]] virtual std::string_view componentName() const = 0;
 
     virtual void remove(u32 entityIndex) = 0;
     [[nodiscard]] virtual bool contains(u32 entityIndex) const = 0;
@@ -40,6 +41,8 @@ public:
 template <class T>
 class ComponentPool final : public IComponentPool {
 public:
+    [[nodiscard]] std::string_view componentName() const override { return typeName<T>(); }
+
     template <class... Args>
     T& emplace(u32 entityIndex, Args&&... args) {
         if (contains(entityIndex)) {

@@ -61,6 +61,7 @@ public:
     template <class T>
     void add(std::string name, Save<T> save, Load<T> load) {
         Entry entry;
+        entry.type = typeId<T>();
         entry.name = std::move(name);
         entry.has = [](const ecs::World& world, ecs::Entity entity) { return world.has<T>(entity); };
         entry.save = [save = std::move(save)](const ecs::World& world, ecs::Entity entity, Fields& fields,
@@ -83,6 +84,12 @@ public:
     /// cameras and lights.)
     [[nodiscard]] static ComponentSerializers withSceneComponents();
 
+    /// Editors cannot safely discard unknown components on the next save.
+    void requireKnownComponents() { strict_ = true; }
+    /// Check authored components before replacing a file, simulating or removing a branch.
+    [[nodiscard]] Result<> checkCoverage(const ecs::World& world) const;
+    [[nodiscard]] Result<> checkCoverage(const ecs::World& world, std::span<const ecs::Entity> entities) const;
+
     /// Writes every entity owning at least one registered component, apart
     /// from Transient ones; the world is only read.
     [[nodiscard]] std::string save(const ecs::World& world) const;
@@ -96,7 +103,9 @@ public:
     [[nodiscard]] Result<std::vector<ecs::Entity>> load(ecs::World& world, std::string_view text) const;
 
 private:
+    bool strict_ = false;
     struct Entry {
+        TypeId type;
         std::string name;
         std::function<bool(const ecs::World&, ecs::Entity)> has;
         std::function<void(const ecs::World&, ecs::Entity, Fields&, const EntityRefs&)> save;

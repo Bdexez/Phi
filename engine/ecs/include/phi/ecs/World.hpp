@@ -47,6 +47,15 @@ public:
     [[nodiscard]] bool alive(Entity entity) const;
     [[nodiscard]] usize entityCount() const { return aliveCount_; }
 
+    /// Read-only inspection without allocating or instantiating missing pools.
+    template <class Fn>
+    void visitComponents(Entity entity, Fn&& visit) const {
+        if (!alive(entity)) return;
+        for (const auto& [id, pool] : pools_) {
+            if (pool->contains(entity.index)) visit(id, pool->componentName());
+        }
+    }
+
     /// Destroys every entity and component.
     void clear();
 

@@ -284,7 +284,7 @@ std::string ComponentSerializers::saveEntities(const ecs::World& world,
     return text;
 }
 
-std::string ComponentSerializers::save(const ecs::World& world) const {
+static std::vector<ecs::Entity> persistentEntities(const ecs::World& world) {
     // Transient entities stay out, with everything below them.
     std::unordered_set<u32> transient;
     world.view<const Transient>().each([&](ecs::Entity root, const Transient&) {
@@ -299,7 +299,31 @@ std::string ComponentSerializers::save(const ecs::World& world) const {
             candidates.push_back(entity);
         }
     }
-    return saveEntities(world, candidates);
+    return candidates;
+}
+
+Result<> ComponentSerializers::checkCoverage(const ecs::World& world) const {
+    return checkCoverage(world, persistentEntities(world));
+}
+
+Result<> ComponentSerializers::checkCoverage(const ecs::World& world, std::span<const ecs::Entity> entities) const {
+    std::unordered_set<TypeId> registered;
+    for (const auto& entry : entries_) registered.insert(entry.type);
+    for (const auto entity : entities) {
+        std::string_view missing;
+        world.visitComponents(entity, [&](TypeId type, std::string_view name) {
+            if (!registered.contains(type)) missing = name;
+        });
+        if (!missing.empty()) {
+            const auto* label = world.tryGet<Name>(entity);
+            return fail("entity {} '{}': no serializer for {}", entity.index, label ? label->value : "", missing);
+        }
+    }
+    return {};
+}
+
+std::string ComponentSerializers::save(const ecs::World& world) const {
+    return saveEntities(world, persistentEntities(world));
 }
 
 Result<std::vector<ecs::Entity>> ComponentSerializers::load(ecs::World& world, std::string_view text) const {
@@ -332,6 +356,41 @@ Result<std::vector<ecs::Entity>> ComponentSerializers::load(ecs::World& world, s
         }
     }
 
+    // Check file-local links before touching the destination. Each chain is
+    // visited once, without recursion even for deeply nested imported scenes.
+    std::unordered_map<usize, usize> parents;
+    for (const auto& [id, components] : entities) {
+        if (strict_) {
+            for (const auto& [name, fields] : components) {
+                if (std::ranges::none_of(entries_, [&](const Entry& entry) { return entry.name == name; })) {
+                    return fail("scene: entity {}: unknown component '{}', refusing destructive load", id, name);
+                }
+            }
+        }
+        const auto parent = components.find("Parent");
+        if (parent == components.end()) continue;
+        const auto field = parent->second.find("entity");
+        if (field == parent->second.end()) return fail("scene: entity {}: missing Parent.entity", id);
+        const auto& value = field->second;
+        if (value.empty() && !strict_) continue;  // legacy detached roots
+        usize target = 0;
+        const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), target);
+        if (error != std::errc{} || end != value.data() + value.size() || !entities.contains(target)) {
+            return fail("scene: entity {}: Parent refers to unknown entity '{}'", id, value);
+        }
+        parents.emplace(id, target);
+    }
+    std::unordered_map<usize, usize> visited;
+    for (const auto& [start, parent] : parents) {
+        for (usize id = start; parents.contains(id); id = parents.at(id)) {
+            const auto [it, fresh] = visited.emplace(id, start);
+            if (!fresh) {
+                if (it->second == start) return fail("scene: Parent cycle at entity {}", id);
+                break;
+            }
+        }
+    }
+
     // Two passes: every entity exists before components refer to them.
     EntityRefs refs;
     refs.world_ = &world;
@@ -352,7 +411,10 @@ Result<std::vector<ecs::Entity>> ComponentSerializers::load(ecs::World& world, s
                 for (const ecs::Entity entity : created) {
                     world.destroy(entity);  // leave the world as it was
                 }
-                return fail("scene: entity {}: {}", id, loaded.error().message);
+                const auto label = components.find("Name");
+                std::string entityName;
+                if (label != components.end()) parseField(label->second, "value", entityName);
+                return fail("scene: entity {} '{}': {}: {}", id, entityName, name, loaded.error().message);
             }
         }
     }

@@ -305,6 +305,7 @@ private:
     // Keep the edit scene, camera controller and selection alive. Only the
     // serialized studio is simulated. Never interpret edit handles in play.
     bool startPlay() {
+        if (!canSerialize()) return false;
         auto& scenes = engine().services().get<scene::SceneManager>();
         const auto text = sceneText();
         auto& play = scenes.create("Studio play");
@@ -498,7 +499,14 @@ private:
                                                              ? &palette_.names : nullptr);
     }
 
+    bool canSerialize() const {
+        const auto coverage = serializers_.checkCoverage(scene().world());
+        if (!coverage) log::error("studio", "{}", coverage.error().message);
+        return coverage.has_value();
+    }
+
     void saveScene() {
+        if (!canSerialize()) return;
         const std::string text = sceneText();
         if (const auto written = sandbox::saveSceneFile(sceneFile_, serializers_, text, studio_); !written) {
             log::error("sandbox", "{}", written.error().message);
@@ -512,6 +520,7 @@ private:
     }
 
     void loadScene() {
+        if (!canSerialize()) return;
         const auto text = fs::readTextFile(std::filesystem::path(sceneFile_));
         if (!text) {
             log::warn("sandbox", "{}", text.error().message);

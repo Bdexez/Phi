@@ -15,6 +15,7 @@ inline phi::scene::ComponentSerializers studioSerializers(phi::animation::ClipNa
                                                            const phi::render::ResourceNames* names) {
     using namespace phi;
     auto registry = scene::ComponentSerializers::withSceneComponents();
+    registry.requireKnownComponents();
     render::addComponentSerializers(registry);
     physics::addComponentSerializers(registry);
     audio::addComponentSerializers(registry);

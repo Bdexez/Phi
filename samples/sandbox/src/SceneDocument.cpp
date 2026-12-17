@@ -29,6 +29,18 @@ Result<> validateScene(const scene::ComponentSerializers& serializers, std::stri
 
 Result<> saveSceneFile(const std::filesystem::path& path, const scene::ComponentSerializers& serializers,
                        std::string_view text, bool studio) {
+    // A user may press Save after a failed Open, or a newer editor may have
+    // written the file since it was opened. Never overwrite an unreadable scene.
+    std::error_code status;
+    if (std::filesystem::exists(path, status)) {
+        if (!std::filesystem::is_regular_file(path, status)) return fail("expected a scene file");
+        const auto previous = fs::readTextFile(path);
+        if (!previous) return std::unexpected(previous.error());
+        if (auto result = validateScene(serializers, *previous, studio); !result) {
+            return fail("refusing to overwrite '{}': {}", path.string(), result.error().message);
+        }
+    }
+    if (status) return fail("cannot inspect '{}': {}", path.string(), status.message());
     auto temp = path;
     temp += std::format(".{}.tmp", std::chrono::steady_clock::now().time_since_epoch().count());
     std::ofstream output(temp, std::ios::binary | std::ios::noreplace);

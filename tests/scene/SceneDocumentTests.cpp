@@ -183,3 +183,49 @@ TEST(SceneDocument, SkinsRemapJointsAndRecomputePalettesAndDecalsResolveTextures
     EXPECT_NE(invalid.error().message.find("Body"), std::string::npos);
     EXPECT_EQ(dest.entityCount(), 3u);
 }
+
+TEST(SceneDocument, UnregisteredDataAndInvalidGraphsCannotReplaceAuthoredState) {
+    struct CustomBrush {};
+    animation::ClipNames clips;
+    render::ResourceNames names;
+    const auto registry = sandbox::studioSerializers(clips, &names);
+    scene::Scene edit("source");
+    auto& world = edit.world();
+    const auto root = edit.createEntity("Terrain");
+    world.emplace<CustomBrush>(root);
+    const auto check = registry.checkCoverage(world);
+    ASSERT_FALSE(check);
+    EXPECT_NE(check.error().message.find("CustomBrush"), std::string::npos);
+    EXPECT_NE(check.error().message.find("Terrain"), std::string::npos);
+    sandbox::TransformEditor editor;
+    EXPECT_FALSE(editor.erase(world, root, registry));
+    EXPECT_TRUE(world.has<CustomBrush>(root));
+    world.emplace<scene::Transient>(root);
+    EXPECT_TRUE(registry.checkCoverage(world));
+    EXPECT_EQ(registry.save(world), "# phi scene\n");
+    for (const auto* bad : {"Parent.entity = 0", "Parent.entity = 1\n[entity.1]\nParent.entity = 0",
+                            "Parent.entity = 42", "Parent.entity =", "FutureComponent.extra = true",
+                            "Transform.position = nan 0 0", "SkinnedMesh.count = 1\nSkinnedMesh.joint.0 = 8"}) {
+        SCOPED_TRACE(bad);
+        EXPECT_FALSE(registry.load(world, std::string("[entity.0]\n") + bad));
+        EXPECT_TRUE(world.has<CustomBrush>(root));
+        EXPECT_EQ(world.entityCount(), 1u);
+    }
+}
+
+TEST(SceneDocument, CannotOverwriteAFileFromANewerEditor) {
+    animation::ClipNames clips;
+    const auto registry = sandbox::studioSerializers(clips, nullptr);
+    scene::Scene level("valid");
+    level.world().emplace<render::Camera>(level.createEntity("Camera"));
+    const auto path = std::filesystem::temp_directory_path() /
+        std::format("phi-future-{}.ini", std::chrono::steady_clock::now().time_since_epoch().count());
+    const auto compatible = registry.save(level.world());
+    const auto future = compatible + "NewFeature.field = keep\n";
+    ASSERT_TRUE(fs::writeBinaryFile(path, future.data(), future.size()));
+    EXPECT_FALSE(sandbox::saveSceneFile(path, registry, compatible, false));
+    const auto unchanged = fs::readTextFile(path);
+    std::filesystem::remove(path);
+    ASSERT_TRUE(unchanged);
+    EXPECT_EQ(*unchanged, future);
+}
