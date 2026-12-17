@@ -1,3 +1,5 @@
+#include "../../samples/sandbox/src/Hierarchy.hpp"
+#include "../../samples/sandbox/src/StudioSerializers.hpp"
 #include "../../samples/sandbox/src/SceneDocument.hpp"
 
 #include <phi/core/FileSystem.hpp>
@@ -41,4 +43,95 @@ TEST(SceneDocument, FailedValidationAndWritesPreserveTheLastGoodFile) {
     EXPECT_EQ(*saved, second);
     EXPECT_EQ(std::distance(std::filesystem::directory_iterator(root), std::filesystem::directory_iterator{}), 1);
     std::filesystem::remove_all(root);
+}
+
+TEST(SceneDocument, StudioPreservesBatchesAndDetailAcrossSavePlayAndUndo) {
+    animation::ClipNames clips;
+    render::ResourceNames names;
+    const render::MeshHandle fine{11, 1}, coarse{12, 1};
+    const render::MaterialHandle paint{2, 1};
+    names.name(fine, "fine");
+    names.name(coarse, "coarse");
+    names.name(paint, "paint");
+    const auto registry = sandbox::studioSerializers(clips, &names);
+    scene::Scene edit("edit");
+    auto& world = edit.world();
+    world.emplace<render::Camera>(edit.createEntity("Camera"));
+    world.emplace<render::PostProcessVolume>(edit.createEntity("Studio lens"));
+    const auto root = edit.createEntity("Batch");
+    const auto child = edit.createEntity("Detail");
+    ASSERT_TRUE(scene::setParent(world, child, root));
+    const std::vector<Mat4> transforms{Mat4(1), glm::translate(Mat4(1), Vec3(1, 2, 3)),
+                                      glm::scale(Mat4(1), Vec3(0.5f, 2, 1))};
+    world.emplace<render::InstancedMesh>(root, fine, paint, transforms, false, false);
+    world.emplace<render::MeshRenderer>(child, fine, paint, true);
+    world.emplace<render::LodGroup>(child, std::vector<render::LodLevel>{{fine, 0.6f}, {coarse, 0}}, 1.5f, 1);
+    const auto check = [&](scene::Scene& copy) {
+        SCOPED_TRACE(copy.name());
+        auto& w = copy.world();
+        const auto batch = copy.find("Batch"), detail = copy.find("Detail");
+        EXPECT_TRUE(w.has<render::Camera>(copy.find("Camera")));
+        EXPECT_TRUE(w.has<render::PostProcessVolume>(copy.find("Studio lens")));
+        ASSERT_TRUE(w.has<scene::Parent>(detail));
+        EXPECT_EQ(w.get<scene::Parent>(detail).entity, batch);
+        EXPECT_EQ(w.get<render::MeshRenderer>(detail).material, paint);
+        EXPECT_TRUE(w.has<render::InstancedMesh>(batch));
+        EXPECT_TRUE(w.has<render::LodGroup>(detail));
+        if (const auto* group = w.tryGet<render::LodGroup>(detail)) {
+            ASSERT_EQ(group->levels.size(), 2u);
+            EXPECT_EQ(group->levels[0].mesh, fine);
+            EXPECT_EQ(group->levels[0].minScreenSize, 0.6f);
+            EXPECT_EQ(group->levels[1].mesh, coarse);
+            EXPECT_EQ(group->levels[1].minScreenSize, 0);
+            EXPECT_EQ(group->lodBias, 1.5f);
+            EXPECT_EQ(group->shadowLod, 1);
+        }
+        if (const auto* mesh = w.tryGet<render::InstancedMesh>(batch)) {
+            EXPECT_EQ(mesh->instances, transforms);
+            EXPECT_EQ(mesh->mesh, fine);
+            EXPECT_EQ(mesh->material, paint);
+            EXPECT_FALSE(mesh->visible);
+            EXPECT_FALSE(mesh->castShadows);
+        }
+    };
+    check(edit);
+    const auto path = std::filesystem::temp_directory_path() /
+        std::format("phi-batch-{}.ini", std::chrono::steady_clock::now().time_since_epoch().count());
+    ASSERT_TRUE(sandbox::saveSceneFile(path, registry, registry.save(world), true));
+    const auto data = fs::readTextFile(path);
+    std::filesystem::remove(path);
+    ASSERT_TRUE(data);
+    scene::Scene reopened("disk"), play("play");
+    reopened.createEntity("unrelated");
+    ASSERT_TRUE(registry.load(reopened.world(), *data));
+    check(reopened);
+    ASSERT_TRUE(registry.load(play.world(), registry.save(world)));
+    check(play);
+    sandbox::TransformEditor editor;
+    ASSERT_TRUE(editor.erase(world, root, registry));
+    ASSERT_TRUE(editor.undo(world, &registry));
+    EXPECT_NE(root, edit.find("Batch"));
+    check(edit);
+}
+
+TEST(SceneDocument, InvalidBatchOrDetailDataRollsBack) {
+    animation::ClipNames clips;
+    render::ResourceNames names;
+    names.name(render::MeshHandle{0, 1}, "box");
+    names.name(render::MaterialHandle{1, 1}, "paint");
+    const auto registry = sandbox::studioSerializers(clips, &names);
+    ecs::World world;
+    const auto kept = world.create();
+    for (const auto* bad : {"LodGroup.count = 4294967295", "LodGroup.count = 0\nLodGroup.shadow = 0",
+                            "LodGroup.count = 0\nLodGroup.bias = -1",
+                            "LodGroup.count = 1\nLodGroup.mesh.0 = missing\nLodGroup.threshold.0 = 0",
+                            "InstancedMesh.mesh = box\nInstancedMesh.material = paint\nInstancedMesh.count = 1",
+                            "InstancedMesh.mesh = box\nInstancedMesh.material = paint\nInstancedMesh.count = 1\n"
+                            "InstancedMesh.instance.0.0 = inf 0 0 0\nInstancedMesh.instance.0.1 = 0 1 0 0\n"
+                            "InstancedMesh.instance.0.2 = 0 0 1 0\nInstancedMesh.instance.0.3 = 0 0 0 1"}) {
+        SCOPED_TRACE(bad);
+        EXPECT_FALSE(registry.load(world, std::string("[entity.0]\nName.value = mesh\n") + bad));
+        EXPECT_TRUE(world.alive(kept));
+        EXPECT_EQ(world.entityCount(), 1u);
+    }
 }

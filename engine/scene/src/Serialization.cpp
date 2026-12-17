@@ -23,7 +23,7 @@ Result<> parseFloats(std::string_view key, std::string_view text, f32* out, int 
         }
         text.remove_prefix(begin);
         const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), out[i]);
-        if (error != std::errc{}) {
+        if (error != std::errc{} || !std::isfinite(out[i])) {
             return fail("'{}': '{}' is not a number", key, text);
         }
         text.remove_prefix(static_cast<usize>(end - text.data()));
