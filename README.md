@@ -110,7 +110,7 @@ Launch the optional [studio](docs/STUDIO.md) to edit reflections and depth of fi
 ./build/bin/sandbox --set sandbox.studio=true --set sandbox.hierarchy=true --set jobs.threads=2
 ```
 
-Press F1 for bindings, Tab for the lens panel, H for the scene tree and P to play or stop. F5 and F9 use `studio_scene.ini` in the current directory. The regular playground below remains the default.
+Press F1 for bindings, Tab for the lens panel, H for the scene tree and P to play or stop. F5 and F9 use `studio_scene.ini` in the current directory. See [Studio projects](docs/PROJECTS.md) to import a model and keep multiple scenes in a portable folder. The regular playground below remains the default.
 
 The demo features a textured ground plane, a sphere, animated cubes, and two moons carrying colored point lights, attached to a rotating pivot. A procedural sky demonstrates how applications can add custom render features. The window title displays FPS and average frame time.
 

@@ -12,6 +12,8 @@ printf 'Studio files in %s\n' "$OUT"
   --set sandbox.hierarchy=true --set window.width=1280 --set window.height=720)
 ```
 
+For a portable scene with imported glTF models, see [Studio projects](PROJECTS.md). The following walkthrough uses the built-in reference scene.
+
 ## Edit a shot
 
 The jade panel lights its own pixels. Look at its reflection on the dark floor, then at the bright bars on the left and right. The left group should have clearer edges. Press F1 for the current bindings. For a French layout, use the arrows or bind `move_forward = Z, Up` and `move_left = Q, Left` under `[input]` in the executable's sandbox.ini.
@@ -22,13 +24,13 @@ The jade panel lights its own pixels. Look at its reflection on the dark floor, 
 | Drag Reflection strength to zero | The jade reflection disappears. Move Ray length to change how far the ray can travel. |
 | Drag Focus toward 8 m | The far group sharpens. Focus range controls the sharp interval. Blur limits the radius in pixels. |
 | Volume active | Bypass the volume and keep its five settings. Other volumes may still affect the image. |
-| U / I | Undo or redo a lens change. Drag beyond the panel and release to commit one edit. |
+| U / I | Undo or redo the latest document change. Drag beyond the panel and release to commit one edit. |
 | Hold B | Render the last saved lens, or the initial lens before the first save. Release to resume editing. The mixed readout describes the edited lens. |
 | Reset lens | Apply component defaults. U restores the previous settings. |
-| F5 / F9 | Save to or reopen studio_scene.ini in the working directory. Reopening clears selection and histories. |
+| F5 / F9 | Save to or reopen studio_scene.ini in the working directory. Reopening clears selection and undo history. |
 | F2 | Save a screenshot in the working directory. |
 
-The inspector edits the unique entity named `Studio lens`. The top values belong to that component. Camera mix reports the blended settings at the eye. Both effects require the HDR path and sampled depth. A null device can exercise the controls but produces no pixels. Reflections only see visible screen data and can disappear as the source leaves the frame. The depth-aware blur approximates the lens at half resolution. It cannot reveal hidden geometry.
+The inspector follows a selected post-process volume. Project scenes use explicit roles for the default volume and cameras. Older reference shots still use the name `Studio lens`. The top values belong to that component. Camera mix reports the blended settings at the eye. Both effects require the HDR path and sampled depth. A null device can exercise the controls but produces no pixels. Reflections only see visible screen data and can disappear as the source leaves the frame. The depth-aware blur approximates the lens at half resolution. It cannot reveal hidden geometry.
 
 | Scene field | Studio | Missing field in an older scene |
 | --- | ---: | ---: |
@@ -40,13 +42,13 @@ The inspector edits the unique entity named `Studio lens`. The top values belong
 
 ## Build and play a scene
 
-1. Press H for the hierarchy. Click Filter by name and type part of a name. Backspace edits the filter. Enter or Escape leaves text input. A row shows its entity index and nesting. Search accepts printable ASCII in the current stroke font. Viewport picking uses approximate bounding spheres. Use the list to disambiguate thin or overlapping objects.
+1. Press H for the hierarchy. Click Filter by name and type part of a name. Backspace edits the filter. Enter or Escape leaves text input. A row shows its entity index and nesting. Search accepts printable ASCII in the current stroke font. Picking checks triangles for registered static geometry and can select an individual instance. Use the list for deformed meshes with approximate bounds.
 2. Select Floor and choose Mark as parent. Press Insert to create a cube three metres ahead. Choose Attach to with the floor's index. Select Transform, change X, then Undo scene edit. The cube remains attached. Local and world modes offer translation, Euler angles, scale, reset and configurable snapping. A singular parent or a matrix with shear can prevent world-space edits. Use local space in that case.
-3. F10 duplicates a branch. Delete removes it. Undo scene edit and Redo scene edit track creation, duplication, deletion, parenting and pose changes independently from lens history. Each history holds 64 edits. Camera and post-process volume branches are protected. Structural undo uses components registered with the scene serializers. Custom components need serializers and named resources before relying on their restoration.
-4. Save, press P, then F8 to throw a ball or C for a crate. K pauses or resumes. N requests one fixed tick and leaves playback paused. P or Escape leaves play. The engine discards the cloned simulation and returns to the edit camera and selection. Escape in edit mode quits.
+3. F10 duplicates a branch. Delete removes it. Lens, property, transform and hierarchy commands share one 64-edit undo history. Camera and post-process volume branches are protected. Structural undo uses components registered with the scene serializers. Custom components need serializers and named resources before relying on their restoration.
+4. Save, press P, then F8 to throw a ball or C for a crate. K pauses or resumes. N requests one fixed tick and leaves playback paused. P or Escape leaves play. The engine discards the cloned simulation and returns to the edit camera and selection. Escape cancels an active drag. When quitting with unsaved edits, save with F5 or repeat the close request within four seconds to discard them.
 5. Press F9. Verify the cube is still under Floor and the play objects are absent. A save is written to an exclusive sibling file, read back and loaded into a scratch scene before rename. A failed parse or failed replacement leaves the prior file intact. This is a replacement safeguard without a crash recovery journal or power-loss durability guarantee.
 
-The scene edit indicator tracks hierarchy commands. Camera navigation and other playground shortcuts are outside that history. Save before quitting. Filtering captures typing. There is no interactive console overlay in this sandbox build.
+The scene edit indicator tracks document commands. Camera navigation and other playground shortcuts are outside that history. Save before quitting. Filtering captures typing. There is no interactive console overlay in this sandbox build.
 
 ## Reproducible checks
 
@@ -55,7 +57,7 @@ Run these from the root after the build above. Check discovery first. A missing 
 ```sh
 ctest --preset release -N
 ctest --preset release -j 1 --no-tests=error --output-on-failure -R \
-  'PostProcessVolumes|LensEditor|LensPanel|StudioHierarchy|SceneDocument|ScreenSpaceReflections|DepthOfField|InstancedMesh|StudioCombines|OverlayLines|sandbox\.'
+  'PostProcessVolumes|LensEditor|LensPanel|StudioHierarchy|StudioPick|StudioProject|SceneDocument|ScreenSpaceReflections|DepthOfField|InstancedMesh|StudioCombines|OverlayLines|sandbox\.'
 ctest --preset release -j 1 --no-tests=error -V -R 'StudioCombines|SsaoDarkens|RenderGraph|GraphPool'
 ctest --preset release -j 1 --no-tests=error --output-on-failure
 ```
