@@ -76,6 +76,7 @@ ModelResources uploadModel(IRenderer& renderer, const assets::ModelData& model, 
         desc.metallicRoughnessMap = textureFor(material.metallicRoughnessImage, TextureColorSpace::Linear);
         desc.occlusionMap = textureFor(material.occlusionImage, TextureColorSpace::Linear);
         desc.emissiveMap = textureFor(material.emissiveImage, TextureColorSpace::Srgb);
+        resources.descriptions.push_back(desc);
         resources.materials.push_back(renderer.createMaterial(desc));
         if (names != nullptr) {
             names->name(resources.materials.back(), std::format("{}/{}", prefix, itemName(model.materials, index)));

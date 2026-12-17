@@ -17,6 +17,8 @@ struct ModelResources {
     std::vector<MaterialHandle> materials;
     MaterialHandle defaultMaterial;  ///< For primitives without one.
     std::vector<TextureHandle> textures;
+    /// Resolved PBR inputs, including texture bindings, for local variants.
+    std::vector<MaterialDesc> descriptions;
 };
 
 /// Converts a glTF metallic-roughness material into the engine's PBR MaterialDesc.
