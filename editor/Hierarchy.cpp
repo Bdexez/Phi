@@ -1,4 +1,5 @@
 #include "Hierarchy.hpp"
+#include "Roles.hpp"
 
 #include <phi/core/Log.hpp>
 
@@ -105,7 +106,8 @@ Result<scene::Transform> TransformEditor::read(const World& world, Entity entity
 
 TransformEditor::State TransformEditor::snapshot(const World& world, Entity entity) const {
     const auto* link = world.tryGet<scene::Parent>(entity);
-    return {entity, link ? link->entity : Entity{}, world.get<Transform>(entity), revision_};
+    const auto* pose = world.tryGet<Transform>(entity);
+    return {entity, link ? link->entity : Entity{}, pose ? *pose : Transform{}, revision_};
 }
 
 void TransformEditor::remember(State before, bool dragging) {
@@ -185,6 +187,18 @@ bool TransformEditor::capture(const World& world, State& state, const scene::Com
         return false;
     }
     state.parts = scene::branch(world, state.entity);
+    const std::unordered_set<Entity> removed(state.parts.begin(), state.parts.end());
+    bool referenced = false;
+    world.view<const render::SkinnedMesh>().each([&](Entity owner, const render::SkinnedMesh& skin) {
+        if (removed.contains(owner)) return;
+        for (const auto joint : skin.joints) {
+            if (removed.contains(joint)) {
+                log::error("studio", "cannot remove joint {} used by skin {}", joint.index, owner.index);
+                referenced = true;
+            }
+        }
+    });
+    if (referenced) return false;
     if (const auto coverage = serializers.checkCoverage(world, state.parts); !coverage) {
         log::error("studio", "{}", coverage.error().message);
         return false;
@@ -197,11 +211,34 @@ bool TransformEditor::capture(const World& world, State& state, const scene::Com
     World scratch;
     const auto decoded = serializers.load(scratch, prefab->text());
     if (!decoded || decoded->size() != state.parts.size()) {
+        if (!decoded) log::error("studio", "{}", decoded.error().message);
         return false;
     }
     state.text = prefab->text();
     state.action = Action::Restore;
     return true;
+}
+
+Result<ecs::Entity> TransformEditor::duplicate(World& world, Entity root,
+                                                const scene::ComponentSerializers& serializers) {
+    if (!world.has<Transform>(root)) return fail("missing root transform");
+    const auto parts = scene::branch(world, root);
+    if (auto coverage = serializers.checkCoverage(world, parts); !coverage) return std::unexpected(coverage.error());
+    // Resolve every file-local reference against the copies, including skin
+    // joints. A generic ECS clone can only fix up the Parent link.
+    const auto state = snapshot(world, root);
+    const auto prefab = scene::Prefab::createFromHierarchy(world, root, serializers);
+    if (!prefab) return std::unexpected(prefab.error());
+    const auto copies = serializers.load(world, prefab->text());
+    if (!copies) return std::unexpected(copies.error());
+    if (copies->size() != parts.size() || copies->empty() || !scene::setParent(world, copies->front(), state.parent)) {
+        for (auto entity : *copies) world.destroy(entity);
+        return fail("incomplete branch copy");
+    }
+    const auto copy = copies->front();
+    if (world.has<Identity>(root)) identifyBranch(world, copy);
+    created(world, copy);
+    return copy;
 }
 
 bool TransformEditor::erase(World& world, Entity root, const scene::ComponentSerializers& serializers) {

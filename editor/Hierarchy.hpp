@@ -50,6 +50,7 @@ public:
     using Exchange = std::function<bool(World&, Entity)>;
     void property(const World& world, Entity entity, Exchange exchange);
     void created(const World& world, Entity root);
+    phi::Result<Entity> duplicate(World& world, Entity root, const phi::scene::ComponentSerializers& serializers);
     bool erase(World& world, Entity root, const phi::scene::ComponentSerializers& serializers);
     [[nodiscard]] Entity affected() const { return affected_; }
     void finish();

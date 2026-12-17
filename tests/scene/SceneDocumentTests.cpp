@@ -256,3 +256,33 @@ TEST(SceneDocument, ExplicitRolesResolveDuplicateLabelsAndRejectDuplicateIds) {
     w.get<sandbox::Identity>(game).id = w.get<sandbox::Identity>(lens).id;
     EXPECT_FALSE(sandbox::validateScene(registry, registry.save(w), true));
 }
+
+TEST(SceneDocument, DuplicateRigOwnsItsJointsAndRejectsRemovingAReferencedBone) {
+    animation::ClipNames clips;
+    render::ResourceNames names;
+    const auto registry = sandbox::studioSerializers(clips, &names);
+    scene::Scene level("rig");
+    auto& w = level.world();
+    const auto rig = level.createEntity("rig");
+    const auto bone = level.createEntity("bone");
+    ASSERT_TRUE(scene::setParent(w, bone, rig));
+    w.emplace<render::SkinnedMesh>(rig).joints.push_back(bone);
+    sandbox::identifyMissing(w);
+    sandbox::TransformEditor history;
+    const auto copy = history.duplicate(w, rig, registry);
+    ASSERT_TRUE(copy);
+    const auto duplicateBone = w.get<render::SkinnedMesh>(*copy).joints.at(0);
+    EXPECT_NE(duplicateBone, bone);
+    EXPECT_EQ(w.get<scene::Parent>(duplicateBone).entity, *copy);
+    EXPECT_TRUE(sandbox::validateIdentities(w));
+    EXPECT_FALSE(history.erase(w, duplicateBone, registry));
+    EXPECT_TRUE(w.alive(duplicateBone));
+    EXPECT_TRUE(history.undo(w, &registry));
+    EXPECT_FALSE(w.alive(duplicateBone));
+    EXPECT_TRUE(w.alive(bone));
+    ASSERT_TRUE(history.redo(w, &registry));
+    const auto restored = history.affected();
+    const auto joint = w.get<render::SkinnedMesh>(restored).joints.at(0);
+    EXPECT_EQ(w.get<scene::Parent>(joint).entity, restored);
+    EXPECT_NE(joint, bone);
+}

@@ -651,7 +651,7 @@ private:
         }
         if (config.getBool("studio.duplicate", false)) {
             if (!canChangeBranch()) return fail("select an editable branch to duplicate");
-            duplicateSelection();
+            if (!duplicateSelection()) return fail("cannot duplicate branch");
             changed = true;
         }
         if (const auto name = config.getString("studio.rename"); !name.empty()) {
@@ -910,20 +910,21 @@ private:
 
     /// Copies the selected object and everything attached to it, a little
     /// above the original, and selects the copy.
-    void duplicateSelection() {
+    bool duplicateSelection() {
         ecs::World& world = scene().world();
-        if (!canChangeBranch()) {
-            return;
-        }
-        const ecs::Entity copy = scene::cloneHierarchy(world, selected_);
-        if (auto* transform = world.tryGet<scene::Transform>(copy)) {
-            transform->position.y += 1.5f;
-        }
-        if (project_) sandbox::identifyBranch(world, copy);
-        selected_ = copy;
+        if (!canChangeBranch()) return false;
         if (studio_) {
-            outliner_.edits().created(world, copy);
+            const auto copy = outliner_.edits().duplicate(world, selected_, serializers_);
+            if (!copy) {
+                log::error("studio", "{}", copy.error().message);
+                return false;
+            }
+            selected_ = *copy;
+        } else {
+            selected_ = scene::cloneHierarchy(world, selected_);
         }
+        if (auto* transform = world.tryGet<scene::Transform>(selected_)) transform->position.y += 1.5f;
+        return selected_.valid();
     }
 
     void toggleFlashlight() {
