@@ -105,3 +105,27 @@ TEST_F(LensEditorTest, HistoryOrdersLensAndPoseAndInvalidatesRedoAcrossTools) {
     EXPECT_FALSE(history.redo(world));
     EXPECT_TRUE(history.dirty());
 }
+
+TEST_F(LensEditorTest, SelectingDuplicateVolumeNamesKeepsSeparateSavedValues) {
+    const auto second = level.createEntity("Studio lens");
+    world.emplace<render::PostProcessVolume>(second).settings.dofFocusDistance = 11;
+    const auto registry = scene::ComponentSerializers::withSceneComponents();
+    sandbox::TransformEditor history;
+    editor.shareHistory(history, registry);
+    editor.markSaved(world);
+    auto first = *editor.read(world);
+    first.focus = 3;
+    editor.edit(world, first);
+    editor.select(world, second);
+    auto next = *editor.read(world);
+    EXPECT_EQ(next.focus, 11);
+    next.focus = 7;
+    editor.edit(world, next);
+    editor.select(world, target);
+    EXPECT_EQ(editor.read(world), first);
+    ASSERT_TRUE(history.undo(world));
+    EXPECT_EQ(world.get<render::PostProcessVolume>(second).settings.dofFocusDistance, 11);
+    EXPECT_TRUE(editor.dirty(world));
+    ASSERT_TRUE(history.undo(world));
+    EXPECT_FALSE(editor.dirty(world));
+}

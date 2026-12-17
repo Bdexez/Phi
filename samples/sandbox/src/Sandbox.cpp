@@ -240,6 +240,7 @@ protected:
             if (actions() && input()) {
                 outliner_.draw(engine(), scene().world(), *input(), *actions(), selected_, serializers_);
             }
+            lens_.select(scene().world(), selected_);
             updateStudio(time);
             if (outliner_.wantsKeyboard()) {
                 highlightSelection();

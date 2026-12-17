@@ -8,6 +8,7 @@
 
 #include <deque>
 #include <optional>
+#include <unordered_map>
 
 namespace sandbox {
 
@@ -50,6 +51,7 @@ public:
     // Bind only on scene replacement. Never silently retarget by name after a deletion.
     bool bind(const phi::scene::Scene& scene) {
         *this = {};
+        markSaved(scene.world());
         target_ = role(scene, "lens");
         if (target_.valid()) {
             saved_ = read(scene.world());
@@ -72,7 +74,25 @@ public:
     }
 
     [[nodiscard]] bool dirty(const phi::ecs::World& world) const { return saved_ != read(world); }
-    void markSaved(const phi::ecs::World& world) { saved_ = read(world); }
+    void markSaved(const phi::ecs::World& world) {
+        saved_ = read(world);
+        baselines_.clear();
+        world.view<const phi::render::PostProcessVolume>().each(
+            [&](phi::ecs::Entity entity, const phi::render::PostProcessVolume& value) {
+                baselines_.emplace(entity, LensValues(value));
+            });
+    }
+    phi::ecs::Entity target() const { return target_; }
+
+    void select(const phi::ecs::World& world, phi::ecs::Entity entity) {
+        if (entity == target_ || preview_ || !world.has<phi::render::PostProcessVolume>(entity)) return;
+        finish(world);
+        target_ = entity;
+        saved_.reset();
+        if (auto it = baselines_.find(entity); it != baselines_.end()) saved_ = it->second;
+        undo_.clear();
+        redo_.clear();
+    }
 
     void edit(phi::ecs::World& world, const LensValues& next, bool dragging = false) {
         auto* volume = world.tryGet<phi::render::PostProcessVolume>(target_);
@@ -154,6 +174,7 @@ private:
 
     TransformEditor* history_ = nullptr;
     const phi::scene::ComponentSerializers* serializers_ = nullptr;
+    std::unordered_map<phi::ecs::Entity, LensValues> baselines_;
     phi::ecs::Entity target_;
     std::optional<LensValues> start_, saved_, preview_;
     std::deque<LensValues> undo_, redo_;

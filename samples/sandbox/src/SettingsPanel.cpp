@@ -65,6 +65,9 @@ void SettingsPanel::drawLens(Engine& engine, ecs::World& world, const platform::
         }
 
         const auto mixed = render::blendPostProcessVolumes(world, eye, {});
+        if (const auto* label = world.tryGet<scene::Name>(editor.target())) {
+            ui_.label(std::format("Volume {}  {}", editor.target().index, label->value.substr(0, 20)));
+        }
         ui_.label("CAMERA MIX  /  EDITED");
         ui_.label(std::format("SSR {:.2f}  /  {:.1f} m", mixed.ssrIntensity, mixed.ssrMaxDistance));
         ui_.label(std::format("Focus {:.2f} m  +/- {:.2f} m", mixed.dofFocusDistance, mixed.dofFocusRange));
@@ -78,7 +81,7 @@ void SettingsPanel::drawLens(Engine& engine, ecs::World& world, const platform::
                                   mixed.dofMaxBlur > 0 ? "ON" : "OFF"));
         }
     } else {
-        ui_.label("Check Studio lens name");
+        ui_.label("Select a post-process volume");
     }
     ui_.endPanel();
     ui_.end();
