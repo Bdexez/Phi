@@ -26,6 +26,7 @@
 #include "Palette.hpp"
 #include "Project.hpp"
 #include "Picking.hpp"
+#include "Gizmo.hpp"
 #include "SceneDocument.hpp"
 #include "SettingsPanel.hpp"
 #include "Studio.hpp"
@@ -104,6 +105,10 @@ protected:
         config.setDefault("input.throw_crate", "C");
         config.setDefault("input.studio_play", "P");
         config.setDefault("input.studio_pause", "K");
+        config.setDefault("input.studio_tool", "T");
+        config.setDefault("input.studio_axes", "L");
+        config.setDefault("input.studio_snap", "X");
+        config.setDefault("input.studio_frame", "F");
         config.setDefault("input.studio_step", "N");
         config.setDefault("input.studio_create", "Insert");
         config.setDefault("input.hierarchy", "H");
@@ -200,6 +205,10 @@ protected:
                 updatePlay(time);
                 return;
             }
+            if (gizmo_.active()) {
+                manipulate();
+                return;
+            }
             if (actions() && input()) {
                 outliner_.draw(engine(), scene().world(), *input(), *actions(), selected_, serializers_);
             }
@@ -208,6 +217,7 @@ protected:
                 highlightSelection();
                 return;
             }
+            if (manipulate()) return;
             if (actions() && actions()->pressed("studio_play")) {
                 startPlay();
                 return;
@@ -296,6 +306,39 @@ protected:
     }
 
 private:
+    bool manipulate() {
+        auto* debug = engine().services().tryGet<render::DebugDraw>();
+        if (!actions() || !input() || !debug) return false;
+        using Mode = sandbox::Gizmo::Mode;
+        if (!gizmo_.active()) {
+            if (actions()->pressed("studio_tool")) {
+                gizmo_.mode = gizmo_.mode == Mode::Move ? Mode::Rotate :
+                              gizmo_.mode == Mode::Rotate ? Mode::Scale : Mode::Move;
+            }
+            if (actions()->pressed("studio_axes")) gizmo_.local = !gizmo_.local;
+            if (actions()->pressed("studio_snap")) gizmo_.snap = !gizmo_.snap;
+        }
+        auto& world = scene().world();
+        if (picked_ && picked_->entity != selected_) picked_.reset();
+        if (!world.has<scene::WorldTransform>(selected_) && !gizmo_.active()) return false;
+        const auto hit = picked_.value_or(sandbox::Hit{selected_, {}, 0});
+        const Extent2D extent = renderer().renderExtent();
+        const auto view = render::makeCameraData(world.get<scene::WorldTransform>(camera_).matrix,
+            world.get<render::Camera>(camera_), static_cast<float>(extent.width) / static_cast<float>(std::max(1u, extent.height)));
+        if (actions()->pressed("studio_frame") && !gizmo_.active() && selected_ != camera_) {
+            Mat4 target = world.get<scene::WorldTransform>(selected_).matrix;
+            const auto* batch = world.tryGet<render::InstancedMesh>(selected_);
+            if (batch && hit.instance && *hit.instance < batch->instances.size()) target *= batch->instances[*hit.instance];
+            auto& eye = world.get<scene::Transform>(camera_);
+            eye.position = Vec3(target[3]) - eye.forward() * 3.0f;
+        }
+        debug->screenText({12, 65}, std::format("T {}   L {}   X {}   F frame",
+            gizmo_.mode == Mode::Move ? "move" : gizmo_.mode == Mode::Rotate ? "rotate" : "scale",
+            gizmo_.local ? "local" : "world", gizmo_.snap ? "snap" : "free"), 12, Vec4(1));
+        return gizmo_.draw(world, hit, view.viewProjection, extent, *debug, ui::fromInputState(*input()),
+                           panel_.wantsPointer() || outliner_.wantsPointer(), actions()->pressed("quit"), outliner_.edits());
+    }
+
     void updatePlayground(const FrameTime& time) {
         sparks_.update(scene().world());
         if (demo_) {
@@ -1125,6 +1168,7 @@ private:
     scene::ComponentSerializers serializers_;
     ecs::Entity selected_;
     std::optional<sandbox::Hit> picked_;
+    sandbox::Gizmo gizmo_;
 
     ecs::Entity camera_;
     sandbox::FlyCamera flyCamera_;
