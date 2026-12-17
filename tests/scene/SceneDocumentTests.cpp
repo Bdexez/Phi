@@ -4,6 +4,7 @@
 
 #include <phi/core/FileSystem.hpp>
 #include <phi/render/Components.hpp>
+#include <phi/render/Model.hpp>
 #include <phi/render/Serialization.hpp>
 #include <phi/scene/Scene.hpp>
 
@@ -134,4 +135,51 @@ TEST(SceneDocument, InvalidBatchOrDetailDataRollsBack) {
         EXPECT_TRUE(world.alive(kept));
         EXPECT_EQ(world.entityCount(), 1u);
     }
+}
+
+TEST(SceneDocument, SkinsRemapJointsAndRecomputePalettesAndDecalsResolveTextures) {
+    animation::ClipNames clips;
+    render::ResourceNames names;
+    const render::TextureHandle texture{19, 3}, replacement{2, 8};
+    names.name(texture, "moss");
+    auto registry = sandbox::studioSerializers(clips, &names);
+    scene::Scene edit("skin");
+    auto& w = edit.world();
+    const auto mesh = edit.createEntity("Body");
+    const auto joint = edit.createEntity("Hand");
+    w.get<scene::Transform>(joint).position.x = 2;
+    auto& skin = w.emplace<render::SkinnedMesh>(mesh);
+    skin.joints = {joint};
+    skin.inverseBindMatrices = {glm::translate(Mat4(1), Vec3(-0.5f, 0, 0))};
+    skin.boneMatrices = {Mat4(99)};
+    w.emplace<render::Decal>(mesh, texture, Vec4(0.5f), 0.7f, 0.25f, -3, false);
+    const auto data = registry.save(w);
+    EXPECT_EQ(data.find("99"), std::string::npos);
+    names.name(replacement, "moss");
+    scene::Scene loaded("target");
+    loaded.createEntity("extra");
+    auto& dest = loaded.world();
+    ASSERT_TRUE(registry.load(dest, data));
+    const auto body = loaded.find("Body");
+    const auto& restored = dest.get<render::SkinnedMesh>(body);
+    ASSERT_EQ(restored.joints.size(), 1u);
+    EXPECT_EQ(restored.joints.front(), loaded.find("Hand"));
+    EXPECT_EQ(restored.inverseBindMatrices, skin.inverseBindMatrices);
+    scene::updateWorldTransforms(dest);
+    render::updateSkinnedMeshes(dest);
+    ASSERT_EQ(restored.boneMatrices.size(), 1u);
+    EXPECT_EQ(restored.boneMatrices.front()[3].x, 1.5f);
+    const auto& decal = dest.get<render::Decal>(body);
+    EXPECT_EQ(decal.texture, replacement);
+    EXPECT_EQ(decal.color, Vec4(0.5f));
+    EXPECT_EQ(decal.opacity, 0.7f);
+    EXPECT_EQ(decal.fade, 0.25f);
+    EXPECT_EQ(decal.sortOrder, -3);
+    EXPECT_FALSE(decal.visible);
+    names.name(replacement, "renamed");
+    const auto invalid = registry.load(dest, data);
+    ASSERT_FALSE(invalid);
+    EXPECT_NE(invalid.error().message.find("moss"), std::string::npos);
+    EXPECT_NE(invalid.error().message.find("Body"), std::string::npos);
+    EXPECT_EQ(dest.entityCount(), 3u);
 }

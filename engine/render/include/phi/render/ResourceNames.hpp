@@ -9,7 +9,7 @@
 
 namespace phi::render {
 
-/// Names for meshes and materials, so scene files can refer to them: a GPU
+/// Names for meshes, materials and textures, so scene files can refer to them: a GPU
 /// handle means nothing once the program exits, a name ("lamp/glass")
 /// does. An application names what it creates; uploadModel can name a
 /// model's resources.
@@ -18,13 +18,16 @@ public:
     /// Names a mesh or material, replacing any name it or another had.
     void name(MeshHandle mesh, std::string_view name);
     void name(MaterialHandle material, std::string_view name);
+    void name(TextureHandle texture, std::string_view name);
 
     /// Invalid handles for unknown names.
     [[nodiscard]] MeshHandle mesh(std::string_view name) const;
     [[nodiscard]] MaterialHandle material(std::string_view name) const;
+    [[nodiscard]] TextureHandle texture(std::string_view name) const;
     /// Empty for unnamed handles.
     [[nodiscard]] std::string_view nameOf(MeshHandle mesh) const;
     [[nodiscard]] std::string_view nameOf(MaterialHandle material) const;
+    [[nodiscard]] std::string_view nameOf(TextureHandle texture) const;
 
 private:
     template <class HandleType>
@@ -39,6 +42,7 @@ private:
     };
     Table<MeshHandle> meshes_;
     Table<MaterialHandle> materials_;
+    Table<TextureHandle> textures_;
 };
 
 /// Registers MeshRenderer with scene files, saved as the names of its mesh

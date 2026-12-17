@@ -31,10 +31,13 @@ std::string_view ResourceNames::Table<HandleType>::nameOf(HandleType handle) con
 
 void ResourceNames::name(MeshHandle mesh, std::string_view name) { meshes_.set(mesh, name); }
 void ResourceNames::name(MaterialHandle material, std::string_view name) { materials_.set(material, name); }
+void ResourceNames::name(TextureHandle texture, std::string_view name) { textures_.set(texture, name); }
 MeshHandle ResourceNames::mesh(std::string_view name) const { return meshes_.find(name); }
 MaterialHandle ResourceNames::material(std::string_view name) const { return materials_.find(name); }
+TextureHandle ResourceNames::texture(std::string_view name) const { return textures_.find(name); }
 std::string_view ResourceNames::nameOf(MeshHandle mesh) const { return meshes_.nameOf(mesh); }
 std::string_view ResourceNames::nameOf(MaterialHandle material) const { return materials_.nameOf(material); }
+std::string_view ResourceNames::nameOf(TextureHandle texture) const { return textures_.nameOf(texture); }
 
 namespace {
 
@@ -139,10 +142,80 @@ void addBatches(scene::ComponentSerializers& registry, const ResourceNames& name
         });
 }
 
+void addSkinAndDecal(scene::ComponentSerializers& registry, const ResourceNames& names) {
+    registry.add<SkinnedMesh>(
+        "SkinnedMesh",
+        [](const SkinnedMesh& skin, Fields& out, const EntityRefs& refs) {
+            out["count"] = std::to_string(skin.joints.size());
+            out["bind_count"] = std::to_string(skin.inverseBindMatrices.size());
+            for (usize i = 0; i < skin.joints.size(); ++i) {
+                out[std::format("joint.{}", i)] = refs.save(skin.joints[i]);
+            }
+            for (usize i = 0; i < skin.inverseBindMatrices.size(); ++i) {
+                writeMatrix(out, std::format("bind.{}", i), skin.inverseBindMatrices[i]);
+            }
+            // Only a skeleton without joints has an authored palette.
+            if (skin.joints.empty()) {
+                out["palette"] = std::to_string(skin.boneMatrices.size());
+                for (usize i = 0; i < skin.boneMatrices.size(); ++i) {
+                    writeMatrix(out, std::format("bone.{}", i), skin.boneMatrices[i]);
+                }
+            }
+        },
+        [](SkinnedMesh& skin, const Fields& in, const EntityRefs& refs) -> Result<> {
+            u32 count = 0, binds = 0, palette = 0;
+            if (auto r = readCount(in, count, 1, 65536); !r) return r;
+            if (auto r = parseField(in, "bind_count", binds); !r) return r;
+            if (auto r = parseField(in, "palette", palette); !r) return r;
+            if ((binds && binds != count) || (count && palette) || palette > 65536 || palette > in.size() / 4) {
+                return fail("invalid SkinnedMesh matrix count");
+            }
+            for (u32 i = 0; i < count; ++i) {
+                std::string id;
+                parseField(in, std::format("joint.{}", i), id);
+                const auto joint = refs.load(id);
+                if (!joint.valid()) return fail("SkinnedMesh missing joint {} ('{}')", i, id);
+                skin.joints.push_back(joint);
+            }
+            for (u32 i = 0; i < binds; ++i) {
+                auto& matrix = skin.inverseBindMatrices.emplace_back();
+                if (auto r = readMatrix(in, std::format("bind.{}", i), matrix); !r) return r;
+            }
+            for (u32 i = 0; i < palette; ++i) {
+                auto& matrix = skin.boneMatrices.emplace_back();
+                if (auto r = readMatrix(in, std::format("bone.{}", i), matrix); !r) return r;
+            }
+            return {};
+        });
+    registry.add<Decal>(
+        "Decal",
+        [&names](const Decal& decal, Fields& out, const EntityRefs&) {
+            if (decal.texture.valid()) out["texture"] = names.nameOf(decal.texture);
+            out["color"] = formatField(decal.color);
+            out["opacity"] = formatField(decal.opacity);
+            out["fade"] = formatField(decal.fade);
+            out["order"] = std::to_string(decal.sortOrder);
+            out["visible"] = formatField(decal.visible);
+        },
+        [&names](Decal& decal, const Fields& in, const EntityRefs&) -> Result<> {
+            if (const auto it = in.find("texture"); it != in.end()) {
+                decal.texture = names.texture(it->second);
+                if (!decal.texture.valid()) return fail("Decal unknown texture '{}'", it->second);
+            }
+            if (auto r = parseField(in, "color", decal.color); !r) return r;
+            if (auto r = parseField(in, "opacity", decal.opacity); !r) return r;
+            if (auto r = parseField(in, "fade", decal.fade); !r) return r;
+            if (decal.opacity < 0 || decal.opacity > 1 || decal.fade < 0) return fail("invalid Decal opacity or fade");
+            if (auto r = signedField(in, "order", decal.sortOrder); !r) return r;
+            return parseField(in, "visible", decal.visible);
+        });
+}
+
 }  // namespace
 
 void addMeshRendererSerializer(scene::ComponentSerializers& serializers, const ResourceNames& names) {
     addBatches(serializers, names);
+    addSkinAndDecal(serializers, names);
     // Saving cannot fail, so an unnamed handle is written as an empty name,
     // which loading then refuses with the entity's context.
     serializers.add<MeshRenderer>(
