@@ -20,6 +20,7 @@ public:
     phi::Result<> open(const Path& root, bool create, std::string scene, Renderer& renderer, Names& names, Clips& clips);
     /// Startup phase, before scene deserialization. Resolve variants last.
     phi::Result<> loadVariants();
+    void useReferencePalette() { catalog_.set("project.palette", "studio"); }
     phi::Result<> import(const Path& source, std::string id, bool replace);
     phi::Result<> move(std::string_view id, const Path& relative);
     phi::Result<> publish();

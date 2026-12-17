@@ -590,6 +590,17 @@ private:
         auto& project = project_.emplace();
         if (auto result = project.open(config.getString("studio.project"), create, config.getString("studio.scene"),
                                        renderer(), palette_.names, clips_); !result) return result;
+        const auto legacy = config.getString("studio.migrate");
+        if (!legacy.empty()) {
+            if (!create) return fail("migration requires a new project");
+            project.useReferencePalette();
+        }
+        if (project.catalog().getString("project.palette") == "studio") {
+            // Build the known resources but never merge demo entities into
+            // the authored level. A migration always writes a separate file.
+            scene::Scene reference("reference resources");
+            sandbox::buildStudio(reference, renderer(), palette_.names);
+        }
         asset_ = config.getString("studio.asset", "Lamp");
         const auto source = config.getString("studio.import");
         const auto replacement = config.getString("studio.reimport");
@@ -614,7 +625,23 @@ private:
 
         auto& world = scene().world();
         sceneFile_ = project.scenePath().string();
-        if (create) {
+        if (!legacy.empty()) {
+            auto text = fs::readTextFile(legacy);
+            if (!text) return std::unexpected(text.error());
+            if (!restoreScene(*text, legacy)) return fail("invalid legacy scene");
+            const auto lens = scene().find(sandbox::LensEditor::kName);
+            if (!world.has<render::PostProcessVolume>(lens) || sandbox::role(scene(), "game").valid()) {
+                return fail("expected a legacy reference studio");
+            }
+            const auto game = scene().createEntity("Game camera");
+            const auto camera = world.get<render::Camera>(camera_);
+            world.emplace<render::Camera>(game, camera).primary = false;
+            world.get<scene::Transform>(game) = world.get<scene::Transform>(camera_);
+            sandbox::identifyMissing(world);
+            world.get<sandbox::Identity>(camera_).role = "navigation";
+            world.get<sandbox::Identity>(game).role = "game";
+            world.get<sandbox::Identity>(lens).role = "lens";
+        } else if (create) {
             camera_ = scene().createEntity("View");
             world.emplace<render::Camera>(camera_);
             world.get<scene::Transform>(camera_).position = {0, 1.5f, 5};
@@ -685,15 +712,16 @@ private:
             mesh->material = *local;
             changed = true;
         }
+        if (changed && !saveScene()) return fail("cannot save project changes");
         if (const auto move = config.getString("studio.move"); !move.empty()) {
             if (auto result = project.move(asset_, move); !result) return result;
         }
-        if (changed && !saveScene()) return fail("cannot save project changes");
         log::info("project", "opened {} with {} animated models", project.sceneName(),
                   world.view<animation::AnimationPlayer>().count());
         world.view<const render::MeshRenderer>().each([&](ecs::Entity entity, const render::MeshRenderer& mesh) {
             if (const auto* material = project.material(mesh.material)) {
-                log::info("project", "{} {} roughness {}", world.get<scene::Name>(entity).value,
+                const auto* label = world.tryGet<scene::Name>(entity);
+                log::info("project", "{} {} roughness {}", label ? label->value : "(unnamed)",
                           palette_.names.nameOf(mesh.material), material->roughness);
             }
         });
@@ -721,7 +749,12 @@ private:
         if (studio_) lens_.finish(scene().world());
         if (project_) sandbox::identifyMissing(scene().world());
         const std::string text = sceneText();
-        if (project_) {
+        // A new scene must exist before a manifest can select it. For an
+        // existing one, publish newly referenced immutable materials first.
+        std::error_code fileError;
+        const bool newScene = project_ && !std::filesystem::exists(sceneFile_, fileError);
+        if (fileError) return false;
+        if (project_ && !newScene) {
             if (auto checked = sandbox::validateScene(serializers_, text, true); !checked) {
                 log::error("project", "{}", checked.error().message);
                 return false;
@@ -734,6 +767,12 @@ private:
         if (const auto written = sandbox::saveSceneFile(sceneFile_, serializers_, text, studio_); !written) {
             log::error("sandbox", "{}", written.error().message);
             return false;
+        }
+        if (newScene) {
+            if (auto result = project_->publish(); !result) {
+                log::error("project", "{}", result.error().message);
+                return false;
+            }
         }
         if (studio_) {
             lens_.markSaved(scene().world());
