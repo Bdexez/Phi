@@ -56,6 +56,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <format>
@@ -196,6 +197,21 @@ protected:
         return {};
     }
 
+    bool onCloseRequested() override {
+        if (!studio_) return true;
+        if (editScene_) {
+            stopRequested_ = true;
+            return false;
+        }
+        if (gizmo_.active()) return false;
+        if (!outliner_.edits().dirty() && !lens_.dirty(scene().world())) return true;
+        const auto now = std::chrono::steady_clock::now();
+        if (now < confirmUntil_) return true;
+        confirmUntil_ = now + std::chrono::seconds(4);
+        log::warn("studio", "unsaved changes: F5 to save or close again within four seconds to discard");
+        return false;
+    }
+
     void onUpdate(const FrameTime& time) override {
         hud_.update(engine(), time, scene().world().entityCount(), actions(), window());
         if (studio_) {
@@ -206,6 +222,11 @@ protected:
             if (editScene_) {
                 updatePlay(time);
                 return;
+            }
+            if (std::chrono::steady_clock::now() < confirmUntil_) {
+                if (auto* debug = engine().services().tryGet<render::DebugDraw>()) {
+                    debug->screenText({12, 42}, "Unsaved edits - F5 save or Esc again to discard", 15, Vec4(1, 0.6f, 0, 1));
+                }
             }
             if (gizmo_.active()) {
                 manipulate();
@@ -238,7 +259,7 @@ protected:
         }
 
         if (const platform::InputActions* controls = actions(); controls != nullptr) {
-            if (controls->pressed("quit")) {
+            if (controls->pressed("quit") && onCloseRequested()) {
                 engine().requestExit();
             }
             if (controls->pressed("screenshot") && engine().services().has<render::IRenderer>()) {
@@ -717,6 +738,7 @@ private:
         if (studio_) {
             lens_.markSaved(scene().world());
             outliner_.markSaved();
+            confirmUntil_ = {};
         }
         log::info("sandbox", "scene saved to {} ({} entities)", sceneFile_, scene().world().entityCount());
         return true;
@@ -1149,6 +1171,7 @@ private:
     bool cycleOk_ = false;
     Vec3 pausedAt_{0};
     std::string editSnapshot_;
+    std::chrono::steady_clock::time_point confirmUntil_{};
     bool studio_ = false;
     bool comparing_ = false;
     bool checkOk_ = false;

@@ -60,6 +60,8 @@ protected:
     virtual Result<> onStart() { return {}; }
     virtual void onUpdate(const FrameTime& /*time*/) {}
     virtual void onFixedUpdate(const FrameTime& /*time*/) {}
+    /// Return false to keep the application alive, e.g. while confirming unsaved edits.
+    virtual bool onCloseRequested() { return true; }
     /// Called after the last frame, while every module is still alive.
     virtual void onStop() {}
 

@@ -417,7 +417,9 @@ int Application::run(int argc, char** argv) {
     }
 
     state_->closeSubscription = engine.events().subscribe<platform::WindowCloseRequested>(
-        [&engine](const platform::WindowCloseRequested&) { engine.requestExit(); });
+        [this, &engine](const platform::WindowCloseRequested&) {
+            if (onCloseRequested()) engine.requestExit();
+        });
 
     // --- Run -------------------------------------------------------------------------
     int exitCode = kExitSuccess;

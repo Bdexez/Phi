@@ -8,6 +8,7 @@
 #include <phi/core/Json.hpp>
 #include <phi/core/Log.hpp>
 #include <phi/physics/Physics.hpp>
+#include <phi/platform/Events.hpp>
 
 #include <gtest/gtest.h>
 
@@ -29,6 +30,8 @@ public:
     bool hadActions = false;
     bool jumpBound = false;
     int updates = 0;
+    bool confirmClose = false;
+    int requests = 0;
 
     int run(std::vector<std::string> arguments) {
         arguments.insert(arguments.begin(), "probe");
@@ -58,7 +61,11 @@ protected:
         }
         return {};
     }
-    void onUpdate(const FrameTime&) override { ++updates; }
+    bool onCloseRequested() override { return !confirmClose || ++requests == 2; }
+    void onUpdate(const FrameTime&) override {
+        ++updates;
+        if (confirmClose) engine().events().publish(platform::WindowCloseRequested{window()});
+    }
     void onStop() override {
         trace.push_back("stop");
     }
@@ -74,6 +81,14 @@ TEST(Application, RunsTheLifecycleForTheRequestedFrames) {
     // The window module provides input, so actions from [input] exist.
     EXPECT_TRUE(app.hadActions);
     EXPECT_TRUE(app.jumpBound);
+}
+
+TEST(Application, CanDeferAWindowCloseUntilConfirmation) {
+    ProbeApp app;
+    app.confirmClose = true;
+    EXPECT_EQ(app.run({"--frames", "5", "--set", "jobs.threads=2"}), 0);
+    EXPECT_EQ(app.updates, 2);
+    EXPECT_EQ(app.requests, 2);
 }
 
 TEST(Application, CommandLineOverridesFileOverridesDefaults) {
