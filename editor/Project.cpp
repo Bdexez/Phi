@@ -55,7 +55,11 @@ Result<> Project::open(const Path& root, bool create, std::string scene, Rendere
     clips_ = &clips;
     std::error_code ec;
     if (create) {
-        if (disk::exists(root, ec) && !disk::is_empty(root, ec)) return fail("new project needs an empty directory");
+        const bool present = disk::exists(root, ec);
+        if (ec) return fail("cannot inspect project root: {}", ec.message());
+        if (present && (!disk::is_directory(root, ec) || !disk::is_empty(root, ec))) {
+            return fail("new project needs an empty directory");
+        }
         disk::create_directories(root / "Scenes", ec);
         if (!ec) disk::create_directories(root / "Assets", ec);
         if (ec) return fail("cannot create project: {}", ec.message());
@@ -144,7 +148,9 @@ Result<> Project::move(std::string_view id, const Path& relative) {
 }
 
 Result<> Project::import(const Path& source, std::string id, bool replace) {
-    if ((replace && !variants_.empty()) || !identifier(id) || models_.contains(id) != replace) return fail("invalid or conflicting model ID '{}'", id);
+    if ((replace && !variants_.empty()) || !identifier(id) || models_.contains(id) != replace) {
+        return fail("invalid or conflicting model ID '{}'", id);
+    }
     const auto ext = source.extension().string();
     if (ext != ".glb" && ext != ".gltf") return fail("expected an embedded .gltf or .glb");
     const auto relative = Path("Assets") / (id + "-" + stamp() + ext);
@@ -184,9 +190,22 @@ Result<> Project::prepare(const std::string& id, const Path& path, bool replace)
                    src.nodes[i].children == old.nodes[i].children;
         }
         for (usize i = 0; same && i < src.meshes.size(); ++i) {
-            same = src.meshes[i].primitives.size() == old.meshes[i].primitives.size();
+            const auto& a = src.meshes[i];
+            const auto& b = old.meshes[i];
+            same = a.name == b.name && a.primitives.size() == b.primitives.size();
+            for (usize part = 0; same && part < a.primitives.size(); ++part) {
+                same = a.primitives[part].material == b.primitives[part].material;
+            }
         }
-        for (usize i = 0; same && i < src.materials.size(); ++i) same = src.materials[i].name == old.materials[i].name;
+        // Texture IDs are based on the order in which the source maps are
+        // uploaded. A layout change would silently retarget local overrides.
+        for (usize i = 0; same && i < src.materials.size(); ++i) {
+            const auto& a = src.materials[i];
+            const auto& b = old.materials[i];
+            same = a.name == b.name && a.baseColorImage == b.baseColorImage && a.normalImage == b.normalImage &&
+                   a.metallicRoughnessImage == b.metallicRoughnessImage && a.occlusionImage == b.occlusionImage &&
+                   a.emissiveImage == b.emissiveImage;
+        }
         if (!same) return fail("{} has an incompatible hierarchy, skin or material layout", id);
     }
     Model candidate;
