@@ -310,12 +310,15 @@ private:
         const auto text = sceneText();
         auto& play = scenes.create("Studio play");
         const auto loaded = serializers_.load(play.world(), text);
-        const auto camera = play.find("Camera");
+        const auto camera = sandbox::cameraFor(play, true);
         if (!loaded || !play.world().has<scene::Transform, render::Camera>(camera)) {
             log::error("studio", "cannot start simulation: {}", loaded ? "missing camera" : loaded.error().message);
             scenes.destroy(play);
             return false;
         }
+        play.world().view<render::Camera>().each([&](ecs::Entity entity, render::Camera& lens) {
+            lens.primary = entity == camera;
+        });
         editScene_ = scenes.active();
         scenes.setActive(&play);
         comparing_ = false;
@@ -545,7 +548,7 @@ private:
             // Validated above: only a bug could get here.
             log::error("sandbox", "reloading {} failed: {}", origin, loaded.error().message);
         }
-        camera_ = scene().find("Camera");
+        camera_ = sandbox::cameraFor(scene(), false);
         if (studio_) {
             lens_.bind(scene());
             panel_.resetInput();

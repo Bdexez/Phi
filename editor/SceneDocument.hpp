@@ -7,7 +7,7 @@
 namespace sandbox {
 
 /// Decode into a disposable world before replacing either the live world
-/// or its last good file. The sandbox needs exactly one camera named Camera.
+/// or its last good file. Legacy scenes can still use the Camera label.
 phi::Result<> validateScene(const phi::scene::ComponentSerializers& serializers, std::string_view text, bool studio);
 
 /// Create an exclusive sibling, close and read it back, then replace the

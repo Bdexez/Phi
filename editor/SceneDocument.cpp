@@ -16,13 +16,15 @@ Result<> validateScene(const scene::ComponentSerializers& serializers, std::stri
     if (const auto loaded = serializers.load(scratch.world(), text); !loaded) {
         return std::unexpected(loaded.error());
     }
-    const auto cameras = scratch.findAll("Camera");
-    if (cameras.size() != 1 ||
-        !scratch.world().has<scene::Transform, scene::WorldTransform, render::Camera>(cameras.front())) {
-        return fail("expected one complete Camera");
+    if (auto result = validateIdentities(scratch.world()); !result) return result;
+    for (bool play : {false, true}) {
+        const auto camera = cameraFor(scratch, play);
+        if (!scratch.world().has<scene::Transform, scene::WorldTransform, render::Camera>(camera)) {
+            return fail("expected a complete {} camera", play ? "game" : "navigation");
+        }
     }
     if (studio && !LensEditor{}.bind(scratch)) {
-        return fail("expected one Studio lens volume");
+        return fail("missing or ambiguous lens volume");
     }
     return {};
 }

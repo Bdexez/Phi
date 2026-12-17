@@ -229,3 +229,30 @@ TEST(SceneDocument, CannotOverwriteAFileFromANewerEditor) {
     ASSERT_TRUE(unchanged);
     EXPECT_EQ(*unchanged, future);
 }
+
+TEST(SceneDocument, ExplicitRolesResolveDuplicateLabelsAndRejectDuplicateIds) {
+    animation::ClipNames clips;
+    const auto registry = sandbox::studioSerializers(clips, nullptr);
+    scene::Scene edit("edit");
+    auto& w = edit.world();
+    const auto navigation = edit.createEntity("Eye");
+    const auto game = edit.createEntity("Eye");
+    const auto lens = edit.createEntity("Fog");
+    w.emplace<render::Camera>(navigation);
+    w.emplace<render::Camera>(game).primary = false;
+    w.emplace<render::PostProcessVolume>(lens);
+    w.emplace<render::PostProcessVolume>(edit.createEntity("Fog"));
+    sandbox::identifyMissing(w);
+    w.get<sandbox::Identity>(navigation).role = "navigation";
+    w.get<sandbox::Identity>(game).role = "game";
+    w.get<sandbox::Identity>(lens).role = "lens";
+    ASSERT_TRUE(sandbox::validateScene(registry, registry.save(w), true));
+    scene::Scene copy("copy");
+    copy.createEntity("unrelated");
+    ASSERT_TRUE(registry.load(copy.world(), registry.save(w)));
+    EXPECT_EQ(copy.world().get<sandbox::Identity>(sandbox::cameraFor(copy, true)).id,
+              w.get<sandbox::Identity>(game).id);
+    EXPECT_NE(sandbox::cameraFor(copy, true), sandbox::cameraFor(copy, false));
+    w.get<sandbox::Identity>(game).id = w.get<sandbox::Identity>(lens).id;
+    EXPECT_FALSE(sandbox::validateScene(registry, registry.save(w), true));
+}

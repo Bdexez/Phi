@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Roles.hpp"
+
 #include <phi/render/Components.hpp>
 #include <phi/scene/Scene.hpp>
 
@@ -42,6 +44,11 @@ public:
     // Bind only on scene replacement. Never silently retarget by name after a deletion.
     bool bind(const phi::scene::Scene& scene) {
         *this = {};
+        target_ = role(scene, "lens");
+        if (target_.valid()) {
+            saved_ = read(scene.world());
+            return saved_.has_value();
+        }
         const auto matches = scene.findAll(kName);
         if (matches.size() != 1) {
             return false;

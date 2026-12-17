@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Spin.hpp"
+#include "Roles.hpp"
 
 #include <phi/animation/Animation.hpp>
 #include <phi/audio/Components.hpp>
@@ -16,6 +17,7 @@ inline phi::scene::ComponentSerializers studioSerializers(phi::animation::ClipNa
     using namespace phi;
     auto registry = scene::ComponentSerializers::withSceneComponents();
     registry.requireKnownComponents();
+    addIdentities(registry);
     render::addComponentSerializers(registry);
     physics::addComponentSerializers(registry);
     audio::addComponentSerializers(registry);
