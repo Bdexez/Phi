@@ -6,6 +6,7 @@
 #include <phi/scene/Components.hpp>
 
 #include <algorithm>
+#include <limits>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -427,13 +428,18 @@ void MeshFeature::drawResidents(const render::RenderFrameContext& context, bool 
             }
             objects_.clear();
             cache.bounds.clear();
+            Vec3 lower(std::numeric_limits<float>::max());
+            Vec3 upper(-std::numeric_limits<float>::max());
             for (const auto& local : b.instances) {
                 const auto model = world * local;
                 auto bounds = render::transformSphere(sphere, model);
                 bounds.radius += std::abs(m.windStrength) * 2.5f;
+                lower = glm::min(lower, bounds.center - Vec3(bounds.radius));
+                upper = glm::max(upper, bounds.center + Vec3(bounds.radius));
                 cache.bounds.push_back(bounds);
                 objects_.push_back({model, cache.base, cache.pbr, cache.emissive, cache.alpha});
             }
+            cache.enclosing = {(lower + upper) * 0.5f, glm::length(upper - lower) * 0.5f};
             context.device.writeBuffer(gpu.buffer, rhi::asBytes(std::span<const ObjectData>(objects_)),
                                        offset * sizeof(ObjectData));
         }
@@ -449,7 +455,8 @@ void MeshFeature::drawResidents(const render::RenderFrameContext& context, bool 
     for (usize i = 0; i < batches.size(); ++i) {
         const auto& b = batches[i];
         const auto& cache = state.batches[i];
-        if (!b.resident || !b.visible || (shadow && !b.castShadows) || cache.transforms.empty()) {
+        if (!b.resident || !b.visible || (shadow && !b.castShadows) || cache.transforms.empty() ||
+            !frustum.intersects(cache.enclosing)) {
             continue;
         }
         const auto& mat = renderer_->materialOrDefault(b.material);
@@ -461,21 +468,26 @@ void MeshFeature::drawResidents(const render::RenderFrameContext& context, bool 
         const auto target = shadow ? (masked ? shadowMaskedPipeline_ : (both ? shadowDoubleSidedPipeline_ : shadowPipeline_))
                                    : (both ? opaqueDoubleSidedPipeline_ : opaquePipeline_);
         const auto* distant = b.lodDistance > 0 ? renderer_->mesh(b.distantMesh) : nullptr;
-        for (int level = 0; level <= int(distant && !distant->skinned); ++level) {
+        // Classify once per view. Re-testing the entire batch for the second
+        // LOD costs six extra plane tests for every fully visible sphere.
+        const bool useLod = distant && !distant->skinned;
+        const Vec3 eye = renderer_->eye();
+        const float cutoff2 = b.lodDistance * b.lodDistance;
+        const usize firstVisible = visible_.size();
+        farVisible_.clear();
+        for (usize j = 0; j < cache.bounds.size(); ++j) {
+            const auto& sphere = cache.bounds[j];
+            if (frustum.intersects(sphere)) {
+                const Vec3 delta = sphere.center - eye;
+                auto& indices = useLod && glm::dot(delta, delta) > cutoff2 ? farVisible_ : visible_;
+                indices.push_back(static_cast<u32>(cache.offset + j));
+            }
+        }
+        for (int level = 0; level <= int(!farVisible_.empty()); ++level) {
             const auto* mesh = level ? distant : renderer_->mesh(b.mesh);
-            const usize begin = visible_.size();
-            for (usize j = 0; j < cache.bounds.size(); ++j) {
-                const auto& sphere = cache.bounds[j];
-                if (!frustum.intersects(sphere)) {
-                    continue;
-                }
-                if (distant && !distant->skinned) {
-                    const auto delta = sphere.center - renderer_->eye();
-                    if ((glm::dot(delta, delta) > b.lodDistance * b.lodDistance) != (level != 0)) {
-                        continue;
-                    }
-                }
-                visible_.push_back(static_cast<u32>(cache.offset + j));
+            const usize begin = level ? visible_.size() : firstVisible;
+            if (level) {
+                visible_.insert(visible_.end(), farVisible_.begin(), farVisible_.end());
             }
             if (visible_.size() == begin) {
                 continue;

@@ -136,6 +136,7 @@ private:
         std::vector<render::BoundingSphere> bounds;
         render::MeshHandle mesh{};
         render::MeshHandle distant{};
+        render::BoundingSphere enclosing{};
         Vec4 base{}, pbr{}, emissive{}, alpha{};
         usize offset = 0;
     };
@@ -147,6 +148,7 @@ private:
     std::vector<ObjectBuffer> residentBuffers_;
     std::vector<ResidentSlot> residents_;
     std::vector<u32> visible_;
+    std::vector<u32> farVisible_;
     void drawResidents(const render::RenderFrameContext& context, bool shadow);
     const ForwardRenderer* renderer_;
     JobSystem* jobs_ = nullptr;
