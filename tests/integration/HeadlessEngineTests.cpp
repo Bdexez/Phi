@@ -3158,6 +3158,75 @@ TEST(VulkanHeadless, DepthOfFieldBlursOutOfFocusSurface) {
     EXPECT_EQ(test.device().validationErrorCount(), 0u);
 }
 
+TEST(VulkanHeadless, ResidentVisibilityTracksEditsAcrossBothSlots) {
+    Config config;
+    config.set("rhi.validation", "true");
+    config.set("renderer.hdr", "false");
+    config.set("renderer.shadows", "false");
+    config.set("jobs.threads", "2");
+    TestEngine test({"window_null", "rhi_vulkan", "renderer_forward"}, config);
+    if (!test.ready()) {
+        GTEST_SKIP() << test.loadError << test.initError;
+    }
+    test.populate(0);
+    const auto entity = test.scene().createEntity("resident");
+    auto& batch = test.world().emplace<render::InstancedMesh>(entity);
+    batch.mesh = test.renderer().createMesh(assets::makeCube(0.6f));
+    batch.resident = true;
+    batch.instances.assign(64, Mat4(1));
+    test.engine->tick();
+    const auto cold = test.device().lastFrameStats();
+    for (u32 i = 0; i < test.device().framesInFlight(); ++i) {
+        test.engine->tick();
+    }
+    const auto warm = test.device().lastFrameStats();
+    EXPECT_EQ(warm.instances, 64u);
+    EXPECT_EQ(warm.descriptorAllocations, 0u);
+    EXPECT_GT(cold.uploadedBytes, warm.uploadedBytes + 63 * sizeof(Mat4));
+    batch.instances[0][3].x = 100;
+    for (u32 i = 0; i < test.device().framesInFlight(); ++i) {
+        test.engine->tick();
+        EXPECT_EQ(test.device().lastFrameStats().instances, 63u);
+    }
+    test.world().get<scene::Transform>(entity).position.x = 100;
+    test.engine->tick();
+    EXPECT_EQ(test.device().lastFrameStats().instances, 0u);
+    EXPECT_EQ(test.device().validationErrorCount(), 0u);
+}
+
+TEST(VulkanHeadless, TemporalAndCachedShadowsSurviveOddResize) {
+    Config config;
+    config.set("jobs.threads", "2");
+    config.set("renderer.antialiasing", "taa");
+    config.set("renderer.ssao", "true");
+    config.set("renderer.depth_prepass", "true");
+    config.set("renderer.cache_far_shadows", "true");
+    config.set("renderer.shadow_map_size", "128");
+    config.set("renderer.contact_shadows", "true");
+    config.set("renderer.volumetric", "true");
+    config.set("rhi.validation", "true");
+    TestEngine test({"window_null", "rhi_vulkan", "renderer_forward"}, config);
+    if (!test.ready()) {
+        GTEST_SKIP() << test.loadError << test.initError;
+    }
+    test.populate(3);
+    auto& window = test.engine->services().get<platform::IWindowSystem>();
+    for (const Extent2D size : {Extent2D{201, 111}, Extent2D{257, 157}}) {
+        ASSERT_TRUE(window.resizeOffscreen(size));
+        for (int i = 0; i < 6; ++i) {
+            test.engine->tick();
+        }
+        EXPECT_EQ(test.device().lastFrameStats().descriptorAllocations, 0u);
+        const auto timings = test.device().lastGpuTimings();
+        if (!timings.empty()) {
+            for (const char* pass : {"taa", "cas", "opaque depth", "gtao+contact+shafts"}) {
+                EXPECT_NE(std::ranges::find(timings, pass, &rhi::GpuTiming::name), timings.end()) << pass;
+            }
+        }
+    }
+    EXPECT_EQ(test.device().validationErrorCount(), 0u);
+}
+
 TEST(VulkanHeadless, InstancedMeshDrawsBatchInSingleDrawCall) {
     Config config;
     config.set("rhi.validation", "true");
