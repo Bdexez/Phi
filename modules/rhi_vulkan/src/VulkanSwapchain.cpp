@@ -283,10 +283,12 @@ rhi::TextureHandle Device::acquireSwapchainTexture(rhi::SwapchainHandle handle) 
     // At most one retry: an out-of-date result right after a rebuild means
     // the window is still being resized; try again next frame.
     for (int attempt = 0; attempt < 2; ++attempt) {
+        const auto start = Clock::now();
         const VkResult result =
             vkAcquireNextImageKHR(device_, swapchain->handle, UINT64_MAX,
                                   swapchain->imageAvailable[frameSlot()], VK_NULL_HANDLE,
                                   &swapchain->imageIndex);
+        recording_.acquireMs += elapsedMs(start);
         if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR) {
             if (result == VK_SUBOPTIMAL_KHR) {
                 swapchain->outOfDate = true;  // still usable; rebuild next frame

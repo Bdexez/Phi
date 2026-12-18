@@ -10,6 +10,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -286,6 +287,11 @@ private:
     CommandList commandList_;
     std::deque<DeferredRelease> deferred_;
     std::vector<rhi::SwapchainHandle> acquired_;
+    using Clock = std::chrono::steady_clock;
+    static f64 elapsedMs(Clock::time_point start) {
+        return std::chrono::duration<f64, std::milli>(Clock::now() - start).count();
+    }
+    rhi::FrameStats recording_;
     rhi::FrameStats lastStats_;
     std::vector<rhi::GpuTiming> lastGpuTimings_;
     f64 timestampPeriod_ = 0.0;  ///< Nanoseconds per tick; 0 without timestamps.

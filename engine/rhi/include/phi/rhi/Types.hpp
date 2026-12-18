@@ -312,6 +312,11 @@ struct FrameStats {
     u32 pipelineBinds = 0;
     u32 bindGroupBinds = 0;
     u32 bufferBinds = 0;  ///< Vertex and index buffers.
+    u64 uploadedBytes = 0;  ///< Buffer writes while recording.
+    u32 descriptorAllocations = 0;
+    f64 fenceMs = 0;    ///< CPU blocked reusing a frame slot.
+    f64 acquireMs = 0;  ///< Time inside image acquisition.
+    f64 presentMs = 0;  ///< Time inside queue present.
 };
 
 }  // namespace phi::rhi

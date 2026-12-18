@@ -788,6 +788,19 @@ int Application::run(int argc, char** argv) {
             if (stats.shown(ui::StatsOverlay::Group::Tasks)) {
                 frame.tasks = timed.taskStats();
             }
+            if (state_->engine->config().getBool("stat.log", false)) {
+                const auto& d = frame.draws;
+                log::info("stat", "unit frame={} ms={:.4f} game={:.4f} render={:.4f} fence={:.4f} "
+                          "acquire={:.4f} present={:.4f} gpu={:.4f} draws={} triangles={} bytes={} sets={}",
+                          time.frame, frame.frameMs, frame.gameMs, frame.renderMs, d.fenceMs,
+                          d.acquireMs, d.presentMs, frame.gpuMs, d.drawCalls, d.triangles,
+                          d.uploadedBytes, d.descriptorAllocations);
+                for (const auto& t : frame.gpu) {
+                    if (t.depth == 1) {
+                        log::info("stat", "gpu {} {:.4f}", t.name, t.milliseconds);
+                    }
+                }
+            }
             stats.add(frame);
             const Extent2D extent = drawer->renderExtent();
             stats.draw(*debug, static_cast<f32>(extent.width), static_cast<f32>(extent.height));

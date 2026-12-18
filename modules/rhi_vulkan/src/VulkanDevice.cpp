@@ -751,6 +751,9 @@ void Device::writeBuffer(rhi::BufferHandle handle, std::span<const std::byte> da
         return;
     }
 
+    if (inFrame_) {
+        recording_.uploadedBytes += data.size();
+    }
     if (buffer->mapped != nullptr) {
         std::memcpy(static_cast<std::byte*>(buffer->mapped) + offset, data.data(), data.size());
         PHI_VK_CHECK(vmaFlushAllocation(allocator_, buffer->allocation, offset, data.size()));
@@ -1177,6 +1180,9 @@ VkDescriptorPool Device::createDescriptorPool() {
 
 std::pair<VkDescriptorSet, VkDescriptorPool> Device::allocateDescriptorSet(
     VkDescriptorSetLayout layout) {
+    if (inFrame_) {
+        ++recording_.descriptorAllocations;
+    }
     VkDescriptorSetAllocateInfo allocateInfo{};
     allocateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
     allocateInfo.descriptorSetCount = 1;
@@ -1439,7 +1445,10 @@ rhi::ICommandList& Device::beginFrame() {
 
     // This slot was last used by frame N - kFramesInFlight: once its fence is
     // signaled, everything up to that frame has left the GPU.
+    recording_ = {};
+    const auto start = Clock::now();
     PHI_VK_CHECK(vkWaitForFences(device_, 1, &frame.fence, VK_TRUE, UINT64_MAX));
+    recording_.fenceMs = elapsedMs(start);
     PHI_VK_CHECK(vkResetFences(device_, 1, &frame.fence));
     if (frameNumber_ >= kFramesInFlight) {
         flushDeferred(frameNumber_ - kFramesInFlight);
@@ -1491,6 +1500,10 @@ void Device::endFrame() {
     }
 
     lastStats_ = commandList_.stats();
+    lastStats_.fenceMs = recording_.fenceMs;
+    lastStats_.acquireMs = recording_.acquireMs;
+    lastStats_.uploadedBytes = recording_.uploadedBytes;
+    lastStats_.descriptorAllocations = recording_.descriptorAllocations;
     // Groups left open would never get their end; then the whole frame.
     while (frame.openSpans.size() > 1) {
         frame.openSpans.pop_back();
@@ -1521,7 +1534,9 @@ void Device::endFrame() {
         presentInfo.swapchainCount = 1;
         presentInfo.pSwapchains = &swapchain->handle;
         presentInfo.pImageIndices = &swapchain->imageIndex;
+        const auto start = Clock::now();
         const VkResult result = vkQueuePresentKHR(queue_, &presentInfo);
+        lastStats_.presentMs += elapsedMs(start);
         if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
             swapchain->outOfDate = true;  // rebuilt on the next acquire
         } else if (result != VK_SUCCESS) {
