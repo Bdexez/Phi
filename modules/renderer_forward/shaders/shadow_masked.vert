@@ -27,22 +27,11 @@ layout(location = 1) flat out float outBaseAlpha;
 layout(location = 2) flat out float outAlphaCutoff;
 
 #include "visible.glsl"
+#include "wind.glsl"
 
 void main() {
     ObjectData object = objects[objectIndex()];
-    vec4 worldPosition = object.model * vec4(inPosition, 1.0);
-    float wind = object.alphaParams.y;
-    if (object.alphaParams.z < 0.5 && wind > 0.001) {
-        float t = frame.timeAndExtent.x;
-        float flex = clamp(max(inPosition.y, 0.0), 0.0, 2.2) * 0.55;
-        flex *= flex;
-        vec3 basePos = object.model[3].xyz;
-        float phase = basePos.x * 0.37 + basePos.z * 0.29;
-        float swayX = sin(t * 1.45 + phase) * 0.78;
-        float swayZ = cos(t * 1.18 + phase * 1.3) * 0.72;
-        worldPosition.x += swayX * wind * flex;
-        worldPosition.z += swayZ * wind * flex;
-    }
+    vec4 worldPosition = phiWindPosition(object, inPosition);
     outUv = inUv;
     outBaseAlpha = object.baseColor.a;
     outAlphaCutoff = object.alphaParams.x;

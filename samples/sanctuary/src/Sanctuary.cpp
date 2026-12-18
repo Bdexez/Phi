@@ -13,12 +13,12 @@
 //     stepping stones, creeping ivy curtains & gnarled tree roots
 //   - Custom WaterFeature (animated multi-octave stream & rain-puddle ripples,
 //     Schlick Fresnel, GGX sun glints, sky/canopy reflection, Beer-Lambert bed
-//     absorption, CSM shadows, shoreline foam, height fog + SSR reflections)
+//     absorption, CSM shadows, shoreline foam, height fog and screen-space refraction)
 //   - Custom SanctuarySkyFeature (Rayleigh/Mie atmosphere + sunlit golden clouds)
 //   - CSM raymarched golden light shafts through canopy
-//   - Foliage Subsurface Scattering (backlit translucency) + JobSystem wind sway
+//   - Foliage Subsurface Scattering (backlit translucency) + GPU wind sway
 //   - GPU compute golden dust motes + soft drifting stream mist particles
-//   - ACES Filmic tone mapping, SSAO, SSR, Bloom, subtle 35mm DoF & Vignette
+//   - ACES Filmic tone mapping, GTAO, TAA, CAS, Bloom and Vignette
 
 #include "Meshes.hpp"
 #include "Noise.hpp"

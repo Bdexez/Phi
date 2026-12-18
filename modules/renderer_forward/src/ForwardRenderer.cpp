@@ -1142,6 +1142,7 @@ void ForwardRenderer::simulateGpuParticles(rhi::ICommandList& commands, ecs::Wor
 
             if (!dispatchedAny) {
                 commands.beginDebugGroup("gpu_particles_sim");
+                commands.computeBarrier(); // previous vertex reads before this simulation writes
                 commands.bindPipeline(gpuParticleComputePipeline_);
                 dispatchedAny = true;
             }
