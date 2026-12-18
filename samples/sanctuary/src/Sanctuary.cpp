@@ -864,6 +864,17 @@ private:
                                                  vegRng.range(-0.08f, 0.08f), vegRng.range(-0.08f, 0.08f), Vec3(sc));
             fernInst[static_cast<usize>(i) & 1].push_back(m);
         }
+        // Match the footprint of the bottom tier in makeSanctuaryDais, plus
+        // clearance for swaying blades. Filter after spawning to preserve the
+        // deterministic random sequence of the other vegetation layers.
+        const auto insideDais = [&](const Mat4& transform) {
+            const Vec3 delta = Vec3(transform[3]) - sanctuaryPos_;
+            return std::abs(glm::dot(Vec3(sancRot[0]), delta)) < 3.85f &&
+                   std::abs(glm::dot(Vec3(sancRot[2]), delta)) < 3.35f;
+        };
+        for (auto& ferns : fernInst) {
+            std::erase_if(ferns, insideDais);
+        }
         addStaticBatch(world, "FernsA", fernMeshes[0], fernMat, std::move(fernInst[0]), /*castShadows=*/false);
         addStaticBatch(world, "FernsB", fernMeshes[1], fernMat, std::move(fernInst[1]), /*castShadows=*/false);
 
@@ -890,6 +901,7 @@ private:
             reedInst.push_back(makeInstanceTransform(Vec3(x, y - 0.05f, z), vegRng.range(0.0f, 2.0f * kPi), 0.0f, 0.0f,
                                                      Vec3(sc, sc * vegRng.range(0.85f, 1.25f), sc)));
         }
+        std::erase_if(reedInst, insideDais);
         addStaticBatch(world, "StreamReeds", reedMesh, reedMat, std::move(reedInst), /*castShadows=*/false);
 
         // Lush meadow grass tufts grouped in 12m spatial chunks for fast frustum culling!
@@ -931,6 +943,7 @@ private:
         u32 chunkIdx = 0;
         for (auto& [key, mats] : grassChunks) {
             (void)key;
+            std::erase_if(mats, insideDais);
             addStaticBatch(world, std::format("GrassChunk_{}", chunkIdx), grassMeshes[chunkIdx & 1], grassMat,
                            std::move(mats), /*castShadows=*/false);
             ++chunkIdx;
@@ -968,6 +981,9 @@ private:
                 }
             }
         }
+        std::erase_if(clover, insideDais);
+        std::erase_if(caps, insideDais);
+        std::erase_if(twigs, insideDais);
         const auto forestMat = [&](Vec3 tint, f32 roughness) {
             render::MaterialDesc m;
             m.baseColor = Vec4(tint,1);
