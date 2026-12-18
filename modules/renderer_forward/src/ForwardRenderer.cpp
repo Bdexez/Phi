@@ -58,6 +58,8 @@ Result<> ForwardRenderer::initialize() {
     initialized_ = true;
 
     // --- Shadow map -------------------------------------------------------------------
+    screenEffects_ = (config.getBool("renderer.volumetric", false) ? 1.0f : 0.0f) +
+                     (config.getBool("renderer.contact_shadows", false) ? 2.0f : 0.0f);
     cacheFar_ = config.getBool("renderer.cache_far_shadows", false);
     shadowsEnabled_ = config.getBool("renderer.shadows", true);
     shadowMapSize_ =
@@ -882,7 +884,7 @@ void ForwardRenderer::updateFrameUniforms(const ecs::World* activeWorld, const r
         }
     }
     uniforms.shadowParams = Vec4(shadowsThisFrame_ ? 1.0f : 0.0f, 1.0f / static_cast<f32>(shadowMapSize_ * 4),
-                                 1.0f / static_cast<f32>(shadowMapSize_ * 2), 0.0f);
+                                 1.0f / static_cast<f32>(shadowMapSize_ * 2), screenEffects_);
     uniforms.timeAndExtent =
         Vec4(static_cast<f32>(time.elapsed), static_cast<f32>(time.delta),
              static_cast<f32>(extent.width), static_cast<f32>(extent.height));

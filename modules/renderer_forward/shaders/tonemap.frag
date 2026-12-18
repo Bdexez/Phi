@@ -98,8 +98,9 @@ void main() {
         scene += ssr.rgb * (ssr.a * tonemap.postExtra.z);
     }
     if (tonemap.postExtra.x > 1e-4) {
-        float ao = mix(1.0, texture(ssaoMap, uv).r, tonemap.postExtra.x);
-        scene *= ao;
+        vec3 effects = texture(ssaoMap, uv).rgb;
+        scene *= mix(1.0, effects.r, tonemap.postExtra.x) * effects.g;
+        scene += effects.b * vec3(1.0,0.66,0.30);
     }
     float effectiveExposure =
         tonemap.settings.x * (tonemap.postExtra.y > 0.5 ? autoExposure.state.x : 1.0);

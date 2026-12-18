@@ -8,22 +8,17 @@ layout(push_constant) uniform BlurConstants {
     vec4 texelSize;  // xy: 1 / ssaoExtent
 } blur;
 
-layout(location = 0) out float outAo;
+layout(location = 0) out vec4 outAo;
 
 void main() {
     vec2 uv = gl_FragCoord.xy * blur.texelSize.xy;
     float centerDepth = texture(depthTexture, uv).r;
-    if (centerDepth >= 0.99999) {
-        outAo = 1.0;
-        return;
-    }
-
-    float sum = 0.0;
+    vec4 sum = vec4(0);
     float weightSum = 0.0;
     for (int y = -2; y <= 2; ++y) {
         for (int x = -2; x <= 2; ++x) {
             vec2 sampleUv = clamp(uv + vec2(x, y) * blur.texelSize.xy, vec2(0.0), vec2(1.0));
-            float sampleAo = texture(ssaoRaw, sampleUv).r;
+            vec4 sampleAo = texture(ssaoRaw, sampleUv);
             float sampleDepth = texture(depthTexture, sampleUv).r;
             float spatial = exp(-float(x * x + y * y) * 0.18);
             float depthDiff = abs(sampleDepth - centerDepth);
@@ -33,5 +28,5 @@ void main() {
             weightSum += w;
         }
     }
-    outAo = weightSum > 1e-5 ? (sum / weightSum) : texture(ssaoRaw, uv).r;
+    outAo = weightSum > 1e-5 ? (sum / weightSum) : texture(ssaoRaw, uv);
 }

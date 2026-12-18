@@ -9,21 +9,23 @@
 #ifndef PHI_SHADOWS_GLSL
 #define PHI_SHADOWS_GLSL
 
-// Filtered comparison in one cell of the atlas (3x3 taps, each bilinearly
-// filtered by the sampler): 1 lit, 0 in full shadow.
-float phiAtlasShadow(int cell, vec2 uv, float reference) {
+// Rotate the Vogel disk independently per pixel. Clamp each bilinear
+// footprint to its atlas cell, including the outer cascade transition.
+float phiAtlasShadow(int cell, vec2 uv, float reference, float radius) {
     vec2 texel = frame.shadowParams.yz;
     vec2 size = vec2(0.25, 0.5);
     vec2 corner = vec2(cell % 4, cell / 4) * size;
-    // Keep the filter taps inside the cell.
-    vec2 atlas = clamp(corner + uv * size, corner + texel * 1.5, corner + size - texel * 1.5);
+    float angle = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    vec2 dir = vec2(cos(angle), sin(angle));
+    mat2 rotate = mat2(-0.737369, 0.67549, -0.67549, -0.737369);
     float sum = 0.0;
-    for (int y = -1; y <= 1; ++y) {
-        for (int x = -1; x <= 1; ++x) {
-            sum += texture(phiShadowMap, vec3(atlas + vec2(x, y) * texel, reference));
-        }
+    for (int i = 0; i < 8; ++i) {
+        vec2 tap = corner + uv * size + dir * (radius * sqrt((float(i)+0.5)/8.0)) * texel;
+        tap = clamp(tap, corner + 0.5*texel, corner + size - 0.5*texel);
+        sum += textureLod(phiShadowMap, vec3(tap, reference), 0.0);
+        dir = rotate * dir;
     }
-    return sum / 9.0;
+    return sum * 0.125;
 }
 
 // Shadow from one cascade: 1 where the sun reaches `position`, 0 in full
@@ -37,7 +39,8 @@ float phiCascadeShadow(int cascade, vec3 position, vec3 normal) {
     if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))) || ndc.z > 1.0) {
         return 1.0;
     }
-    return phiAtlasShadow(cascade, uv, ndc.z - bias.x);
+    float radius = 1.15 + 1.3 * smoothstep(1.0, 40.0, distance(position, frame.cameraPosition.xyz));
+    return phiAtlasShadow(cascade, uv, ndc.z - bias.x, radius);
 }
 
 // Shadow of spot light `spot` at `position`: 1 lit (or no shadow for this
@@ -59,7 +62,7 @@ float phiSpotShadow(int spot, vec3 position, vec3 normal) {
     if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0))) || ndc.z > 1.0) {
         return 1.0;
     }
-    return phiAtlasShadow(PHI_SHADOW_CASCADES + index, uv, ndc.z - params.y);
+    return phiAtlasShadow(PHI_SHADOW_CASCADES + index, uv, ndc.z - params.y, 1.45);
 }
 
 // 1 where the sun reaches `position`, 0 in full shadow. The nearest cascade

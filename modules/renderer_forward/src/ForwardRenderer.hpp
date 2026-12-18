@@ -175,6 +175,7 @@ private:
     rhi::Format shadowFormat_ = rhi::Format::D32Float;
     u32 shadowMapSize_ = 1024;  ///< Per cascade; the atlas is 2 x 2 cascades.
     f32 shadowDistance_ = 100.0f;
+    f32 screenEffects_ = 0;
     bool cacheFar_ = false;
     bool retainFar_ = false;
     u32 shadowTick_ = 0;

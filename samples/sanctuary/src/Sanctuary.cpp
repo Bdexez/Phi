@@ -15,7 +15,7 @@
 //     Schlick Fresnel, GGX sun glints, sky/canopy reflection, Beer-Lambert bed
 //     absorption, CSM shadows, shoreline foam, height fog + SSR reflections)
 //   - Custom SanctuarySkyFeature (Rayleigh/Mie atmosphere + sunlit golden clouds)
-//   - Custom SunbeamFeature (soft volumetric golden light shafts through canopy)
+//   - CSM raymarched golden light shafts through canopy
 //   - Foliage Subsurface Scattering (backlit translucency) + JobSystem wind sway
 //   - GPU compute golden dust motes + soft drifting stream mist particles
 //   - ACES Filmic tone mapping, SSAO, SSR, Bloom, subtle 35mm DoF & Vignette
@@ -89,6 +89,8 @@ protected:
         config.setDefault("renderer.anisotropy", "16");
         config.setDefault("renderer.bloom", "true");
         config.setDefault("renderer.bloom_intensity", "0.042");
+        config.setDefault("renderer.volumetric", "true");
+        config.setDefault("renderer.contact_shadows", "true");
         config.setDefault("renderer.ssao", "true");
         config.setDefault("renderer.ssao_intensity", "0.62");
         config.setDefault("renderer.ssao_radius", "0.65");
@@ -305,7 +307,11 @@ protected:
             world.get<render::SkyLight>(skyLightEntity_) = rig.skyLight;
         }
         if (world.alive(fogEntity_)) {
-            world.get<render::ExponentialHeightFog>(fogEntity_) = rig.fog;
+            auto& fog = world.get<render::ExponentialHeightFog>(fogEntity_);
+            fog = rig.fog;
+            if (!sunbeams_) {
+                fog.directionalInscatteringIntensity = 0;
+            }
         }
         if (skyFeature_ != nullptr) {
             skyFeature_->constants = rig.sky;
@@ -330,7 +336,7 @@ private:
         render::IRenderer& r = renderer();
         const AtmosphereRig initialRig = goldenHourAtmosphere(sunElevation_, 0.0f);
 
-        // --- Custom Render Features: Sky, Animated Water, Volumetric Sunbeams ---
+        // --- Custom Render Features: Sky and animated water ---
         {
             auto sky = std::make_unique<SanctuarySkyFeature>();
             sky->constants = initialRig.sky;
@@ -346,14 +352,6 @@ private:
                 return ok;
             }
         }
-        {
-            auto beams = std::make_unique<SunbeamFeature>(buildSunbeamMesh(initialRig.toSun, sanctuaryPos_));
-            sunbeamFeature_ = beams.get();
-            if (const auto ok = r.addFeature(std::move(beams)); !ok) {
-                return ok;
-            }
-        }
-
         // --- Bake PBR Texture Sets in Parallel ---------------------------------
         const auto makePbrMat = [&](const PbrTextureSet& tex, f32 normalStr, f32 specular) {
             render::MaterialDesc m;
@@ -1039,8 +1037,8 @@ private:
         if (in->keyPressed(platform::Key::G)) walking_ = !walking_;
         if (in->keyPressed(platform::Key::H)) showHud_ = !showHud_;
         if (in->keyPressed(platform::Key::F1)) showHelp_ = !showHelp_;
-        if (in->keyPressed(platform::Key::B) && sunbeamFeature_ != nullptr) {
-            sunbeamFeature_->enabled = !sunbeamFeature_->enabled;
+        if (in->keyPressed(platform::Key::B)) {
+            sunbeams_ = !sunbeams_;
         }
         if (in->keyPressed(platform::Key::V)) {
             windMode_ = (windMode_ + 1) % 3;
@@ -1138,7 +1136,7 @@ private:
     Vec3 sanctuaryPos_{0.0f};
     SanctuarySkyFeature* skyFeature_ = nullptr;
     WaterFeature* waterFeature_ = nullptr;
-    SunbeamFeature* sunbeamFeature_ = nullptr;
+    bool sunbeams_ = true;
 
     ecs::Entity cameraEntity_;
     ecs::Entity sunEntity_;

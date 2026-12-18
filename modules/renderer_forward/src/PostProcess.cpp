@@ -148,13 +148,13 @@ Result<> PostProcess::create(rhi::IDevice& device, assets::AssetManager& assets,
 
     desc.fragmentShader = *ssao;
     desc.bindGroupLayouts = {frameLayout, sourceLayout_};
-    desc.colorFormats = {rhi::Format::R8Unorm};
+    desc.colorFormats = {rhi::Format::RGBA8Unorm};
     desc.debugName = "ssao";
     ssaoPipeline_ = device.createGraphicsPipeline(desc);
 
     desc.fragmentShader = *ssaoBlur;
     desc.bindGroupLayouts = {ssaoBlurLayout_};
-    desc.colorFormats = {rhi::Format::R8Unorm};
+    desc.colorFormats = {rhi::Format::RGBA8Unorm};
     desc.debugName = "ssao.blur";
     ssaoBlurPipeline_ = device.createGraphicsPipeline(desc);
 
@@ -313,11 +313,11 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
     }
 
     if (wantSsao && depthTarget.valid()) {
-        ssaoExtent_ = {std::max(extent.width / 2, 1u), std::max(extent.height / 2, 1u)};
+        ssaoExtent_ = {(extent.width + 1) / 2, (extent.height + 1) / 2};
         rhi::TextureDesc aoDesc;
         aoDesc.width = ssaoExtent_.width;
         aoDesc.height = ssaoExtent_.height;
-        aoDesc.format = rhi::Format::R8Unorm;
+        aoDesc.format = rhi::Format::RGBA8Unorm;
         aoDesc.usage = rhi::TextureUsage::ColorAttachment | rhi::TextureUsage::Sampled;
         aoDesc.debugName = "ssao blurred";
         ssaoBlurred_ = device.createTexture(aoDesc);
@@ -333,7 +333,7 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
     }
 
     if (wantSsr && depthTarget.valid()) {
-        ssrExtent_ = {std::max(extent.width / 2, 1u), std::max(extent.height / 2, 1u)};
+        ssrExtent_ = {(extent.width + 1) / 2, (extent.height + 1) / 2};
         rhi::TextureDesc ssrDesc;
         ssrDesc.width = ssrExtent_.width;
         ssrDesc.height = ssrExtent_.height;
@@ -360,7 +360,7 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
     }
 
     if (wantDof && depthTarget.valid()) {
-        dofExtent_ = {std::max(extent.width / 2, 1u), std::max(extent.height / 2, 1u)};
+        dofExtent_ = {(extent.width + 1) / 2, (extent.height + 1) / 2};
         rhi::TextureDesc dofDesc;
         dofDesc.width = dofExtent_.width;
         dofDesc.height = dofExtent_.height;
@@ -584,7 +584,7 @@ void PostProcess::prepare(rhi::IDevice& device, u64 frame, rhi::ICommandList& co
     }
 
     if (active.ssaoIntensity > 0.0f && ssaoBlurred_.valid()) {
-        commands.beginDebugGroup("ssao");
+        commands.beginDebugGroup("gtao+contact+shafts");
         ssaoFrame_ = frameBindGroup;
         ssaoRadius_ = std::clamp(active.ssaoRadius, 0.05f, 5.0f);
         if (ssaoPool_) {
