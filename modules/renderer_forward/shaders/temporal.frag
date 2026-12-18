@@ -16,7 +16,10 @@ void main() {
     vec2 uv = gl_FragCoord.xy / vec2(size);
     vec2 sampleUv = uv + taa.params.xy;
     float depth = texture(depthImage,sampleUv).r;
-    vec3 current = toYCoCg(texture(currentImage,sampleUv).rgb);
+    // Keep the jittered subpixel measurement. A fully bilinear undo of
+    // jitter every frame irreversibly blurs stone joints and narrow leaves.
+    vec3 native = texelFetch(currentImage,ivec2(gl_FragCoord.xy),0).rgb;
+    vec3 current = toYCoCg(mix(native,texture(currentImage,sampleUv).rgb,0.25));
     vec4 prev = taa.reprojection * vec4(uv*2.0-1.0,depth,1);
     vec3 ndc = prev.xyz / max(prev.w,1e-6);
     vec2 oldUv = ndc.xy*0.5+0.5;

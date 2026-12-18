@@ -43,7 +43,7 @@ AtmosphereRig goldenHourAtmosphere(f32 elevationDeg, f32 elapsedSeconds) {
         .zenithColor = zenith,
         .horizonColor = horizon,
         .groundColor = Vec3(0.038f, 0.055f, 0.028f),
-        .intensity = 0.34f,
+        .intensity = 0.52f,
         .reflectionIntensity = 0.82f,
     };
 

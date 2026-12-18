@@ -76,6 +76,7 @@ class SanctuaryApp final : public app::Application {
 protected:
     void onConfigure(Config& config) override {
         config.setDefault("window.title", "Phi Engine - Mossy Sanctuary (Golden Hour)");
+        config.setDefault("jobs.threads", "2");
         config.setDefault("window.width", "1600");
         config.setDefault("window.height", "900");
         config.setDefault("renderer.hdr", "true");
@@ -107,7 +108,7 @@ protected:
         const Config& cfg = engine().config();
         sunElevation_ = static_cast<f32>(std::clamp(cfg.getFloat("sanctuary.sun_elevation", 17.5), 10.0, 35.0));
         foliageDensity_ = static_cast<f32>(std::clamp(cfg.getFloat("sanctuary.foliage_density", 1.0), 0.1, 1.5));
-        activePreset_ = static_cast<int>(std::clamp<i64>(cfg.getInt("sanctuary.preset", 1), 1, 4)) - 1;
+        activePreset_ = static_cast<int>(std::clamp<i64>(cfg.getInt("sanctuary.preset", 1), 1, 6)) - 1;
         orbiting_ = cfg.getBool("sanctuary.orbit", true);
         showHud_ = cfg.getBool("sanctuary.hud", true);
 
@@ -180,11 +181,11 @@ protected:
         ppv.settings.toneMapper = render::ToneMapper::Aces;
         ppv.settings.exposure = 0.94f;
         ppv.settings.bloomIntensity = 0.042f;
-        ppv.settings.vignette = 0.30f;
+        ppv.settings.vignette = 0.23f;
         ppv.settings.chromaticAberration = 0.0004f;
-        ppv.settings.saturation = 1.14f;
-        ppv.settings.contrast = 1.15f;
-        ppv.settings.temperature = 0.09f;
+        ppv.settings.saturation = 1.06f;
+        ppv.settings.contrast = 1.09f;
+        ppv.settings.temperature = 0.04f;
         ppv.settings.tint = -0.02f;
         ppv.settings.ssaoIntensity = 0.64f;
         ppv.settings.ssaoRadius = 0.68f;
@@ -259,6 +260,10 @@ protected:
             // 4: Misty Clearing Overview (35mm):
             {"4 - Misty Clearing Overview (35mm)", Vec3(-9.2f, 6.2f, 15.8f), sanctuaryPos_ + Vec3(-0.3f, 1.1f, 1.2f),
              40.0f, 22.0f, 20.0f, 0.0f},
+            {"5 - Ferns", Vec3(-4.6f, 2.85f, 11.6f), Vec3(-5.4f, 0.65f, 7.2f),
+             23.0f, 4.9f, 4.0f, 0.0f},
+            {"6 - Waterline", Vec3(-0.6f, 1.45f, 9.2f), Vec3(-0.8f, 0.0f, 4.7f),
+             22.0f, 4.6f, 4.0f, 0.0f},
         }};
 
         cameraEntity_ = scene().createEntity("Camera");
@@ -1088,6 +1093,8 @@ private:
         if (in->keyPressed(platform::Key::Num2)) applyPreset(1);
         if (in->keyPressed(platform::Key::Num3)) applyPreset(2);
         if (in->keyPressed(platform::Key::Num4)) applyPreset(3);
+        if (in->keyPressed(platform::Key::Num5)) applyPreset(4);
+        if (in->keyPressed(platform::Key::Num6)) applyPreset(5);
         if (in->keyPressed(platform::Key::C)) orbiting_ = !orbiting_;
         if (in->keyPressed(platform::Key::G)) walking_ = !walking_;
         if (in->keyPressed(platform::Key::H)) showHud_ = !showHud_;
@@ -1175,7 +1182,7 @@ private:
         if (showHelp_) {
             debug->screenRect(Vec2(12.0f, 36.0f), Vec2(465.0f, 224.0f), Vec4(0.02f, 0.03f, 0.04f, 0.78f));
             write(Vec2(22.0f, 46.0f),
-                  "1 / 2 / 3 / 4    Camera presets (35mm & 50mm)\n"
+                  "1-4 / 5 / 6      Views / ferns / waterline\n"
                   "W A S D + RMB    Free look & fly (Z Q S D on AZERTY)\n"
                   "Shift / G        Faster / toggle walk on ground\n"
                   "C                Toggle gentle cinematic drift\n"
@@ -1199,7 +1206,7 @@ private:
     ecs::Entity fogEntity_;
     ecs::Entity postEntity_;
 
-    std::array<CameraPreset, 4> presets_{};
+    std::array<CameraPreset, 6> presets_{};
     int activePreset_ = 0;
     Vec3 camPos_{0.0f};
     f32 yaw_ = 0.0f;
