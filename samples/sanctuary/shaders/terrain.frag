@@ -202,7 +202,7 @@ void main() {
     float perceptualRoughness = mix(clamp(roughness, 0.05, 0.96),0.055,pond);
 
     // Reconstruct tangent-space normal and transform to world space.
-    normXY *= terrain.tiling.z * mix(1.0, 0.62, wetness * smoothstep(0.55, 0.95, wetness));
+    normXY *= 0.80 * terrain.tiling.z * mix(1.0, 0.62, wetness * smoothstep(0.55, 0.95, wetness));
     float normZ = sqrt(max(1.0 - dot(normXY, normXY), 0.04));
     vec3 tangent = inWorldTangent.xyz - geometric * dot(geometric, inWorldTangent.xyz);
     vec3 normal = geometric;
@@ -214,9 +214,14 @@ void main() {
 
     float ao = clamp(microAo * mix(0.65, 1.0, macro.a), 0.25, 1.0);
     float alpha = perceptualRoughness * perceptualRoughness;
-    float roughA2 = alpha * alpha;
+    // Limit highlights from subpixel normal variations on damp gravel.
+    // Flat puddles keep their sharp sky reflection.
+    vec3 gx = dFdx(normal), gy = dFdy(normal);
+    float variance = min(0.045, 0.18 * (dot(gx,gx) + dot(gy,gy)));
+    float roughA2 = min(1.0, alpha * alpha + variance);
+    perceptualRoughness = sqrt(sqrt(roughA2));
     // Wet surfaces have slightly elevated dielectric Fresnel reflectance.
-    float specLevel = mix(0.50, 0.72, wetness);
+    float specLevel = mix(0.50, 0.56, wetness);
     vec3 f0 = vec3(0.08 * specLevel);
 
     // SkyLight IBL + directional sun + 4-cascade CSM shadows.
