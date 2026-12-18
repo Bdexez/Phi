@@ -27,10 +27,6 @@ public:
         return static_cast<u32>(mesh_.vertices.size() - 1);
     }
     void tri(u32 a, u32 b, u32 c) { mesh_.indices.insert(mesh_.indices.end(), {a, b, c}); }
-    void twoSided(u32 a, u32 b, u32 c) {
-        tri(a, b, c);
-        tri(a, c, b);
-    }
     [[nodiscard]] MeshData& mesh() { return mesh_; }
 
     /// Recomputes smooth-weighted normals per vertex from triangle geometry, then tangents.
@@ -74,12 +70,18 @@ void frameAround(const Vec3& axis, Vec3& right, Vec3& forward) {
 /// Adds a subdivided, beveled, organically weathered stone block (no razor-sharp CG edges!).
 void addWeatheredBox(Builder& b, const Mat4& xform, const Vec3& halfExt, u32 seed, f32 erosion = 0.032f,
                      f32 uvScale = 0.78f) {
-    constexpr int kSub = 3;  // 4x4 grid per face -> beveled silhouette & organic chips
+    constexpr int kSub = 4;
+    const f32 bevel = std::min(0.038f, 0.22f * std::min({halfExt.x, halfExt.y, halfExt.z}));
+    const auto ring = [bevel](int i, f32 half) {
+        const f32 inset = 1.0f - bevel / std::max(half, 1e-5f);
+        return std::array<f32,5>{-1, -inset, 0, inset, 1}[static_cast<usize>(i)];
+    };
+    const Vec3 core = halfExt - Vec3(bevel);
     const auto erode = [&](const Vec3& local) {
         // Soften corners toward a beveled stone profile.
         const Vec3 normPos = local / glm::max(halfExt, Vec3(1e-4f));
-        const f32 corner = std::max(0.0f, glm::length(normPos) - 1.0f);
-        Vec3 p = local - glm::sign(local) * (corner * 0.06f * std::min({halfExt.x, halfExt.y, halfExt.z}));
+        const Vec3 nearest = glm::clamp(local, -core, core);
+        Vec3 p = nearest + glm::normalize(local-nearest)*bevel;
         const f32 n1 = fbm(p.x * 2.1f + p.y * 1.3f, p.z * 2.1f - p.y * 0.9f, 3, seed) - 0.5f;
         const f32 n2 = fbm(p.y * 3.7f, p.x * 3.1f + p.z * 2.9f, 2, seed + 41u) - 0.5f;
         const Vec3 dir = glm::length(normPos) > 1e-4f ? glm::normalize(normPos) : kUp;
@@ -105,13 +107,13 @@ void addWeatheredBox(Builder& b, const Mat4& xform, const Vec3& halfExt, u32 see
         const f32 hv = glm::length(f.v * halfExt);
         const f32 hn = glm::length(f.n * halfExt);
         for (int iy = 0; iy <= kSub; ++iy) {
-            const f32 tv = static_cast<f32>(iy) / static_cast<f32>(kSub) * 2.0f - 1.0f;
+            const f32 tv = ring(iy, hv);
             for (int ix = 0; ix <= kSub; ++ix) {
-                const f32 tu = static_cast<f32>(ix) / static_cast<f32>(kSub) * 2.0f - 1.0f;
+                const f32 tu = ring(ix, hu);
                 const Vec3 local = f.n * hn + f.u * (tu * hu) + f.v * (tv * hv);
                 const Vec3 pLocal = erode(local);
                 const Vec3 worldPos = Vec3(xform * Vec4(pLocal, 1.0f));
-                const Vec3 worldNorm = glm::normalize(rot * f.n);
+                const Vec3 worldNorm = glm::normalize(rot * (local - glm::clamp(local,-core,core)));
                 b.vertex(worldPos, worldNorm, Vec2((tu + 1.0f) * hu * uvScale, (tv + 1.0f) * hv * uvScale));
             }
         }
@@ -233,10 +235,10 @@ void addBlade(Builder& b, const Vec3& base, const Vec3& side, const Vec3& lean, 
     }
     const u32 tip = b.vertex(pt(1.0f), kUp, Vec2(0.5f, 0.0f));
     for (u32 s = 0; s + 1 < segs; ++s) {
-        b.twoSided(left[s], right[s], right[s + 1]);
-        b.twoSided(left[s], right[s + 1], left[s + 1]);
+        b.tri(left[s], right[s], right[s + 1]);
+        b.tri(left[s], right[s + 1], left[s + 1]);
     }
-    b.twoSided(left.back(), right.back(), tip);
+    b.tri(left.back(), right.back(), tip);
 }
 
 }  // namespace
@@ -574,6 +576,14 @@ MeshData makeRootTendril(u32 seed, f32 length, f32 baseRadius) {
         p += Vec3(std::cos(heading) * step, arch * 0.28f, std::sin(heading) * step);
     }
     addTube(b, path, radii, 7, 1.0f, 1.4f);
+    for (usize i : {3u, 5u, 8u}) {
+        const Vec3 d = glm::normalize(path[i+1]-path[i]);
+        const Vec3 lateral = Vec3(-d.z,0,d.x) * (i==5 ? -1.0f : 1.0f);
+        const Vec3 mid = path[i] + (d + lateral) * (length*0.095f);
+        const std::array<Vec3,3> fork{path[i],mid,mid + (d*0.7f+lateral)*length*0.12f-kUp*baseRadius};
+        const std::array<f32,3> widths{radii[i]*0.55f, radii[i]*0.31f, radii[i]*0.05f};
+        addTube(b, fork, widths, 5, 1, 1);
+    }
     return b.finish();
 }
 
@@ -767,11 +777,41 @@ MeshData makeFernRosette(u32 seed) {
             right.push_back(b.vertex(c + side * halfW, n, Vec2(1.0f, v)));
         }
         for (int s = 0; s < kSegs; ++s) {
-            b.twoSided(left[static_cast<usize>(s)], right[static_cast<usize>(s)], right[static_cast<usize>(s + 1)]);
-            b.twoSided(left[static_cast<usize>(s)], right[static_cast<usize>(s + 1)], left[static_cast<usize>(s + 1)]);
+            b.tri(left[static_cast<usize>(s)], right[static_cast<usize>(s)], right[static_cast<usize>(s + 1)]);
+            b.tri(left[static_cast<usize>(s)], right[static_cast<usize>(s + 1)], left[static_cast<usize>(s + 1)]);
         }
     }
     return b.finish();
+}
+
+MeshData makeClover() {
+    Builder b;
+    for (int leaf=0; leaf<3; ++leaf) {
+        const f32 a = static_cast<f32>(leaf) * 2.0f*kPi/3.0f;
+        const Vec3 axis(std::cos(a),0,std::sin(a));
+        const Vec3 side(-axis.z,0,axis.x);
+        const auto center = b.vertex(kUp*0.067f+axis*0.046f,kUp,Vec2(0.5f));
+        for (u32 j=0; j<10; ++j) {
+            const f32 t = static_cast<f32>(j)*kPi*0.2f;
+            const f32 u = std::sin(t);
+            const f32 v = std::cos(t);
+            const auto idx = b.vertex(axis*(0.046f+v*0.045f)+side*u*0.035f+kUp*(0.067f+v*0.018f+u*u*0.012f),
+                                      kUp-axis*0.3f-side*u*0.5f, Vec2(u,v)*0.5f+0.5f);
+            b.tri(center,idx,center+1+(j+1)%10);
+        }
+    }
+    return b.finish();
+}
+
+MeshData makeMushroom(bool cap) {
+    Builder b;
+    const std::array<Vec3,4> path = cap
+        ? std::array<Vec3,4>{kUp*0.095f,kUp*0.102f,kUp*0.139f,kUp*0.148f}
+        : std::array<Vec3,4>{-kUp*0.02f,kUp*0.03f,kUp*0.08f,kUp*0.11f};
+    const std::array<f32,4> widths = cap ? std::array<f32,4>{0.022f,0.077f,0.052f,0.001f}
+                                         : std::array<f32,4>{0.028f,0.024f,0.016f,0.019f};
+    addTube(b,path,widths,cap ? 10 : 5,1,1);
+    return b.finishRecomputeNormals();
 }
 
 MeshData makeGrassTuft(u32 seed) {
@@ -783,7 +823,7 @@ MeshData makeGrassTuft(u32 seed) {
         const Vec3 out(std::cos(ang), 0.0f, std::sin(ang));
         const Vec3 side(-out.z, 0.0f, out.x);
         const Vec3 base = out * rng.range(0.02f, 0.18f);
-        addBlade(b, base, side, out, rng.range(0.28f, 0.58f), rng.range(0.032f, 0.055f), rng.range(0.25f, 0.65f), 4);
+        addBlade(b, base, side, out, rng.range(0.16f, 0.60f), rng.range(0.032f, 0.055f), rng.range(0.25f, 0.65f), 4);
     }
     return b.finish();
 }
@@ -816,8 +856,8 @@ MeshData makeIvyDrape(u32 seed, f32 width, f32 height) {
         right.push_back(b.vertex(Vec3(width * 0.5f + swayX, y, zOut), n, Vec2(1.0f, t)));
     }
     for (int s = 0; s < kSegs; ++s) {
-        b.twoSided(left[static_cast<usize>(s)], right[static_cast<usize>(s)], right[static_cast<usize>(s + 1)]);
-        b.twoSided(left[static_cast<usize>(s)], right[static_cast<usize>(s + 1)], left[static_cast<usize>(s + 1)]);
+        b.tri(left[static_cast<usize>(s)], right[static_cast<usize>(s)], right[static_cast<usize>(s + 1)]);
+        b.tri(left[static_cast<usize>(s)], right[static_cast<usize>(s + 1)], left[static_cast<usize>(s + 1)]);
     }
     return b.finish();
 }

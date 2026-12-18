@@ -84,6 +84,8 @@ struct SunbeamMeshData {
 [[nodiscard]] MeshData makeFernRosette(u32 seed);
 
 /// Lush meadow / clearing grass tuft.
+[[nodiscard]] MeshData makeClover();
+[[nodiscard]] MeshData makeMushroom(bool cap);
 [[nodiscard]] MeshData makeGrassTuft(u32 seed);
 
 /// Tall riverside reed clump.

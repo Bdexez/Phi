@@ -736,7 +736,11 @@ private:
             } else {
                 kind = pineA;
             }
-            trees[kind].instances.push_back(m);
+            // The overview used to sit inside a dense canopy. Keep the RNG
+            // stream identical across presets while clearing the lens.
+            if (glm::length(Vec2(wx+9.2f, wz-15.8f)) > 6.5f) {
+                trees[kind].instances.push_back(m);
+            }
         }
 
         for (usize i = 0; i < trees.size(); ++i) {
@@ -873,7 +877,7 @@ private:
                     break;
                 }
             }
-            if (nearStep) {
+            if (nearStep || glm::length(Vec2(x+0.6f,z-9.2f)) < 2.25f) {
                 continue;
             }
             const f32 y = clearing_.height(x, z);
@@ -894,7 +898,7 @@ private:
             }
         };
         std::unordered_map<ChunkKey, std::vector<Mat4>, ChunkHash> grassChunks;
-        const int grassTarget = static_cast<int>(5200.0f * foliageDensity_);
+        const int grassTarget = static_cast<int>(7100.0f * foliageDensity_);
         for (int i = 0; i < grassTarget * 2; ++i) {
             const f32 ang = vegRng.range(0.0f, 2.0f * kPi);
             const f32 dist = std::sqrt(vegRng.unit()) * 27.0f;
@@ -926,6 +930,54 @@ private:
                            std::move(mats), /*castShadows=*/false);
             ++chunkIdx;
         }
+
+        // Cluster low plants around moist banks and in the shade of the ruins.
+        Random floorRng(8923u);
+        std::vector<Mat4> clover, caps, twigs;
+        for (int i=0; i<static_cast<int>(420*foliageDensity_); ++i) {
+            const Vec2 c(floorRng.range(-10,10),floorRng.range(-10,11));
+            if (glm::distance(c,Vec2(sanctuaryPos_.x,sanctuaryPos_.z)) < 3.2f) {
+                continue;
+            }
+            const auto ground = clearing_.sample(c.x,c.y);
+            if (ground.underwater || ground.streamDist < 0.2f) {
+                continue;
+            }
+            const Vec3 base(c.x,ground.height,c.y);
+            const f32 angle = floorRng.range(0,2*kPi);
+            if (i%9==0) {
+                twigs.push_back(makeInstanceTransform(base,angle,0,0,Vec3(floorRng.range(0.5f,1.3f))));
+            }
+            for (int j=0; j<6; ++j) {
+                const Vec2 p = c + Vec2(floorRng.range(-0.4f,0.4f),floorRng.range(-0.4f,0.4f));
+                const Vec3 pos = clearing_.onGround(p.x,p.y);
+                if (pos.y <= clearing_.waterLevel()) {
+                    continue;
+                }
+                const auto transform = makeInstanceTransform(pos,angle+static_cast<f32>(j),0,
+                                  floorRng.range(-0.24f,0.24f),Vec3(floorRng.range(0.6f,1.45f)));
+                if (i%7==0 && j<3) {
+                    caps.push_back(transform);
+                } else {
+                    clover.push_back(transform);
+                }
+            }
+        }
+        const auto forestMat = [&](Vec3 tint, f32 roughness) {
+            render::MaterialDesc m;
+            m.baseColor = Vec4(tint,1);
+            m.roughness = roughness;
+            m.doubleSided = true;
+            return r.createMaterial(m);
+        };
+        addStaticBatch(world,"Clover",r.createMesh(makeClover()),forestMat({0.12f,0.34f,0.038f},0.58f),
+                       std::move(clover),false);
+        addStaticBatch(world,"Chanterelle caps",r.createMesh(makeMushroom(true)),forestMat({0.55f,0.16f,0.034f},0.47f),
+                       caps,false);
+        addStaticBatch(world,"Chanterelle stems",r.createMesh(makeMushroom(false)),forestMat({0.62f,0.45f,0.28f},0.78f),
+                       std::move(caps),false);
+        addStaticBatch(world,"Fallen branches",r.createMesh(makeRootTendril(56,1.2f,0.045f)),oakBarkMat,
+                       std::move(twigs),false);
 
         // Fallen rain-slicked autumn/forest leaves scattered across wet steps, banks & puddles!
         std::vector<Mat4> fallenLeaves;
