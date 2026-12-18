@@ -43,6 +43,10 @@ struct InstancedMesh {
     std::vector<Mat4> instances;
     bool visible = true;
     bool castShadows = true;
+    /// Cache unskinned opaque/cutout instances. Edits are detected on slot reuse.
+    bool resident = false;
+    MeshHandle distantMesh{};
+    f32 lodDistance = 0.0f;
 };
 
 /// UE5-style projected box decal (UDecalComponent). Projects `texture` (or

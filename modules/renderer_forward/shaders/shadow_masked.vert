@@ -26,8 +26,10 @@ layout(location = 0) out vec2 outUv;
 layout(location = 1) flat out float outBaseAlpha;
 layout(location = 2) flat out float outAlphaCutoff;
 
+#include "visible.glsl"
+
 void main() {
-    ObjectData object = objects[gl_InstanceIndex];
+    ObjectData object = objects[objectIndex()];
     vec4 worldPosition = object.model * vec4(inPosition, 1.0);
     float wind = object.alphaParams.y;
     if (object.alphaParams.z < 0.5 && wind > 0.001) {

@@ -1402,6 +1402,7 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
                 });
         }
 
+        eye_ = camera.position;
         sun_ = findSun(activeWorld);
         updateShadowView(camera);
         updateFrameUniforms(activeWorld, camera, activeLens, extent_, time);

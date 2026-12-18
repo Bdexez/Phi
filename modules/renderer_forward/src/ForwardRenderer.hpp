@@ -101,6 +101,8 @@ public:
     [[nodiscard]] Extent2D renderExtent() const override { return extent_; }
     void requestScreenshot(const std::filesystem::path& path) override { screenshotPath_ = path; }
 
+    [[nodiscard]] Vec3 eye() const { return eye_; }
+
     // --- Used by the built-in mesh feature ----------------------------------------
     [[nodiscard]] const GpuMesh* mesh(render::MeshHandle handle) const {
         return meshes_.get(handle);
@@ -110,6 +112,7 @@ public:
     [[nodiscard]] rhi::BindGroupLayoutHandle materialLayout() const { return materialLayout_; }
 
 private:
+    Vec3 eye_{0.0f};
     [[nodiscard]] Extent2D targetExtent() const;
     void ensureDepthTarget(Extent2D extent);
     void ensureCaptureTarget(Extent2D extent);

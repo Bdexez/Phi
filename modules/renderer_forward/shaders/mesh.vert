@@ -29,9 +29,11 @@ layout(location = 5) flat out vec4 outEmissiveAo;
 layout(location = 6) out vec4 outWorldTangent;  // w: bitangent sign
 layout(location = 7) flat out vec2 outAlphaSubsurface;
 
+#include "visible.glsl"
+
 void main() {
     // gl_InstanceIndex includes the draw's first instance.
-    ObjectData object = objects[gl_InstanceIndex];
+    ObjectData object = objects[objectIndex()];
 
     vec4 worldPosition = object.model * vec4(inPosition, 1.0);
     // GPU foliage wind sway (static meshes: alphaParams.z == 0, alphaParams.y == windStrength).

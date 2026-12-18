@@ -9,6 +9,7 @@
 #include <array>
 #include <bit>
 #include <cstddef>
+#include <cstring>
 
 namespace phi::forward {
 
@@ -112,6 +113,8 @@ Result<> MeshFeature::onAttach(const render::RenderSetupContext& context) {
          {1, rhi::BindingType::StorageBuffer, rhi::ShaderStage::Vertex}},
         "forward.objects layout",
     });
+    residents_.resize(device.framesInFlight());
+    residentBuffers_.assign(device.framesInFlight(), ObjectBuffer{});
     objectBuffers_.assign(device.framesInFlight(), ObjectBuffer{});
     shadowObjectBuffers_.assign(device.framesInFlight(), ObjectBuffer{});
     desc.bindGroupLayouts = {context.frameLayout, renderer_->materialLayout(), objectLayout_};
@@ -248,13 +251,15 @@ Result<> MeshFeature::onAttach(const render::RenderSetupContext& context) {
 }
 
 void MeshFeature::onDetach(rhi::IDevice& device) {
-    for (const auto* buffers : {&objectBuffers_, &shadowObjectBuffers_}) {
+    for (const auto* buffers : {&objectBuffers_, &shadowObjectBuffers_, &residentBuffers_}) {
         for (const ObjectBuffer& slot : *buffers) {
             device.destroyBindGroup(slot.bindGroup);
             device.destroyBuffer(slot.buffer);
             device.destroyBuffer(slot.boneBuffer);
         }
     }
+    residents_.clear();
+    residentBuffers_.clear();
     objectBuffers_.clear();
     shadowObjectBuffers_.clear();
     device.destroyBindGroupLayout(objectLayout_);
@@ -334,6 +339,151 @@ void MeshFeature::ensureObjectCapacity(rhi::IDevice& device, ObjectBuffer& slot,
     slot.bindGroup = device.createBindGroup(groupDesc);
 }
 
+// Binding 1 holds compact visibility indices instead of a skeleton for these
+// draws. Each slot owns its data until the corresponding GPU fence signals.
+void MeshFeature::drawResidents(const render::RenderFrameContext& context, bool shadow) {
+    const auto* storage = context.world->storage<render::InstancedMesh>();
+    if (!storage || !storage->size()) {
+        return;
+    }
+    const auto batches = storage->values();
+    const auto* parents = context.world->storage<scene::WorldTransform>();
+    auto& state = residents_[context.device.frameSlot()];
+    auto& gpu = residentBuffers_[context.device.frameSlot()];
+    if (state.frame != context.time.frame) {
+        state.frame = context.time.frame;
+        state.cursor = 0;
+        state.batches.resize(batches.size());
+        usize count = 0;
+        for (const auto& b : batches) {
+            if (b.resident) {
+                count += b.instances.size();
+            }
+        }
+        if (!count) {
+            return;
+        }
+        const bool resized = gpu.capacity < count;
+        // Room for all shadow views and both colour passes (window + screenshot).
+        constexpr usize views = render::FrameUniforms::kShadowCascades + render::FrameUniforms::kShadowedSpots + 2;
+        ensureObjectCapacity(context.device, gpu, count, (views * count + 15) / 16);
+        usize first = 0;
+        for (usize i = 0; i < batches.size(); ++i) {
+            const auto& b = batches[i];
+            auto& cache = state.batches[i];
+            const auto* mesh = b.resident ? renderer_->mesh(b.mesh) : nullptr;
+            if (!mesh || mesh->skinned || b.instances.empty()) {
+                cache.transforms.clear();
+                continue;
+            }
+            const auto& m = renderer_->materialOrDefault(b.material).desc;
+            const auto* parent = parents ? parents->tryGet(storage->entities()[i]) : nullptr;
+            const Mat4 world = parent ? parent->matrix : Mat4(1);
+            const auto offset = first;
+            first += b.instances.size();
+            if (!resized && cache.offset == offset && cache.mesh == b.mesh && cache.distant == b.distantMesh &&
+                cache.parent == world && cache.base == m.baseColor && cache.alpha == alphaParamsOf(m) &&
+                cache.pbr == pbrParamsOf(m) && cache.emissive == emissiveAoOf(m) &&
+                cache.transforms.size() == b.instances.size() &&
+                std::memcmp(cache.transforms.data(), b.instances.data(), b.instances.size() * sizeof(Mat4)) == 0) {
+                continue;
+            }
+            cache.parent = world;
+            cache.mesh = b.mesh;
+            cache.distant = b.distantMesh;
+            cache.transforms = b.instances;
+            cache.offset = offset;
+            cache.base = m.baseColor;
+            cache.pbr = pbrParamsOf(m);
+            cache.emissive = emissiveAoOf(m);
+            cache.alpha = alphaParamsOf(m);
+            auto sphere = mesh->bounds;
+            if (const auto* far = renderer_->mesh(b.distantMesh)) {
+                sphere.radius = std::max(sphere.radius, glm::distance(far->bounds.center, sphere.center) + far->bounds.radius);
+            }
+            objects_.clear();
+            cache.bounds.clear();
+            for (const auto& local : b.instances) {
+                const auto model = world * local;
+                auto bounds = render::transformSphere(sphere, model);
+                bounds.radius += std::abs(m.windStrength) * 2.5f;
+                cache.bounds.push_back(bounds);
+                objects_.push_back({model, cache.base, cache.pbr, cache.emissive, cache.alpha});
+            }
+            context.device.writeBuffer(gpu.buffer, rhi::asBytes(std::span<const ObjectData>(objects_)),
+                                       offset * sizeof(ObjectData));
+        }
+    }
+    if (!gpu.buffer.valid()) {
+        return;
+    }
+    const render::Frustum frustum(context.camera.viewProjection);
+    auto& cmd = context.commands;
+    rhi::PipelineHandle pipeline;
+    rhi::BindGroupHandle material;
+    visible_.clear();
+    for (usize i = 0; i < batches.size(); ++i) {
+        const auto& b = batches[i];
+        const auto& cache = state.batches[i];
+        if (!b.resident || !b.visible || (shadow && !b.castShadows) || cache.transforms.empty()) {
+            continue;
+        }
+        const auto& mat = renderer_->materialOrDefault(b.material);
+        if (mat.desc.alphaMode == render::AlphaMode::Blend) {
+            continue;
+        }
+        const bool masked = mat.desc.alphaMode == render::AlphaMode::Mask;
+        const bool both = mat.desc.doubleSided;
+        const auto target = shadow ? (masked ? shadowMaskedPipeline_ : (both ? shadowDoubleSidedPipeline_ : shadowPipeline_))
+                                   : (both ? opaqueDoubleSidedPipeline_ : opaquePipeline_);
+        const auto* distant = b.lodDistance > 0 ? renderer_->mesh(b.distantMesh) : nullptr;
+        for (int level = 0; level <= int(distant && !distant->skinned); ++level) {
+            const auto* mesh = level ? distant : renderer_->mesh(b.mesh);
+            const usize begin = visible_.size();
+            for (usize j = 0; j < cache.bounds.size(); ++j) {
+                const auto& sphere = cache.bounds[j];
+                if (!frustum.intersects(sphere)) {
+                    continue;
+                }
+                if (distant && !distant->skinned) {
+                    const auto delta = sphere.center - renderer_->eye();
+                    if ((glm::dot(delta, delta) > b.lodDistance * b.lodDistance) != (level != 0)) {
+                        continue;
+                    }
+                }
+                visible_.push_back(static_cast<u32>(cache.offset + j));
+            }
+            if (visible_.size() == begin) {
+                continue;
+            }
+            if (pipeline != target) {
+                pipeline = target;
+                cmd.bindPipeline(pipeline);
+                cmd.bindBindGroup(0, context.frameBindGroup);
+                cmd.bindBindGroup(2, gpu.bindGroup);
+                if (shadow) {
+                    const std::array<u32, 4> push{context.shadowCascade, 0, 0, 0};
+                    cmd.pushConstants(0, rhi::asBytes(push));
+                }
+                material = {};
+            }
+            if ((!shadow || masked) && material != mat.bindGroup) {
+                material = mat.bindGroup;
+                cmd.bindBindGroup(1, material);
+            }
+            cmd.bindVertexBuffer(mesh->vertexBuffer);
+            cmd.bindIndexBuffer(mesh->indexBuffer, rhi::IndexType::UInt32);
+            constexpr u32 indirectBit = 1u << 30; // shared with visible.glsl
+            cmd.drawIndexed(mesh->indexCount, static_cast<u32>(visible_.size() - begin), 0, 0,
+                            indirectBit | static_cast<u32>(state.cursor + begin));
+        }
+    }
+    if (!visible_.empty()) {
+        context.device.writeBuffer(gpu.boneBuffer, rhi::asBytes(std::span<const u32>(visible_)), state.cursor * sizeof(u32));
+        state.cursor += visible_.size();
+    }
+}
+
 void MeshFeature::render(const render::RenderFrameContext& context) {
     if (context.world == nullptr) {
         return;
@@ -347,6 +497,7 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
         return;
     }
 
+    drawResidents(context, false);
     opaqueBucketLookup_.clear();
     opaqueBucketOrder_.clear();
     transparent_.clear();
@@ -555,6 +706,9 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
                 continue;
             }
             const GpuMaterial& material = renderer_->materialOrDefault(batch.material);
+            if (batch.resident && !mesh->skinned && material.desc.alphaMode != render::AlphaMode::Blend) {
+                continue;
+            }
             const scene::WorldTransform* parentTransform =
                 transforms != nullptr ? transforms->tryGet(instEntities[i]) : nullptr;
             const bool hasParent = parentTransform != nullptr && parentTransform->matrix != Mat4(1.0f);
@@ -746,6 +900,7 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
     if (context.world == nullptr) {
         return;
     }
+    drawResidents(context, true);
     // Opaque and alpha-masked meshes, gathered once per frame (at the first
     // shadow view) and bucketed by (cull mode, [material], mesh)...
     if (context.firstShadowView) {
@@ -939,6 +1094,9 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
                     }
                     const GpuMaterial& material = renderer_->materialOrDefault(batch.material);
                     if (material.desc.alphaMode == render::AlphaMode::Blend) {
+                        continue;
+                    }
+                    if (batch.resident && !mesh->skinned) {
                         continue;
                     }
                     const scene::WorldTransform* parentTransform =

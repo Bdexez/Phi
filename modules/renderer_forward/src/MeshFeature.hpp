@@ -130,6 +130,24 @@ private:
     void ensureObjectCapacity(rhi::IDevice& device, ObjectBuffer& slot, usize objectCount,
                               usize boneCount);
 
+    struct CachedBatch {
+        Mat4 parent{1.0f};
+        std::vector<Mat4> transforms;
+        std::vector<render::BoundingSphere> bounds;
+        render::MeshHandle mesh{};
+        render::MeshHandle distant{};
+        Vec4 base{}, pbr{}, emissive{}, alpha{};
+        usize offset = 0;
+    };
+    struct ResidentSlot {
+        std::vector<CachedBatch> batches;
+        usize cursor = 0;
+        u64 frame = ~u64{0};
+    };
+    std::vector<ObjectBuffer> residentBuffers_;
+    std::vector<ResidentSlot> residents_;
+    std::vector<u32> visible_;
+    void drawResidents(const render::RenderFrameContext& context, bool shadow);
     const ForwardRenderer* renderer_;
     JobSystem* jobs_ = nullptr;
     rhi::PipelineHandle opaquePipeline_;

@@ -965,6 +965,7 @@ private:
         batch.material = mat;
         batch.instances = std::move(instances);
         batch.castShadows = castShadows;
+        batch.resident = true;
     }
 
     void applyPreset(int index) {

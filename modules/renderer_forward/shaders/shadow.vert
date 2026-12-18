@@ -21,6 +21,8 @@ layout(push_constant) uniform ShadowConstants {
 
 layout(location = 0) in vec3 inPosition;
 
+#include "visible.glsl"
+
 void main() {
-    gl_Position = phiShadowView(shadow.cascade.x) * objects[gl_InstanceIndex].model * vec4(inPosition, 1.0);
+    gl_Position = phiShadowView(shadow.cascade.x) * objects[objectIndex()].model * vec4(inPosition, 1.0);
 }
