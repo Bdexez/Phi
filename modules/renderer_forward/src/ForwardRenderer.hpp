@@ -173,6 +173,15 @@ private:
     rhi::Format shadowFormat_ = rhi::Format::D32Float;
     u32 shadowMapSize_ = 1024;  ///< Per cascade; the atlas is 2 x 2 cascades.
     f32 shadowDistance_ = 100.0f;
+    bool cacheFar_ = false;
+    bool retainFar_ = false;
+    u32 shadowTick_ = 0;
+    const ecs::World* shadowWorld_ = nullptr;
+    Vec3 cachedSun_{0.0f};
+    Vec3 cachedEye_{0.0f};
+    Mat4 cachedView_{1.0f};
+    Mat4 cachedProjection_{1.0f};
+    f32 cachedRange_ = 0;
     bool shadowsEnabled_ = true;
     render::DirectionalLight sun_;    ///< This frame's.
     std::array<render::CameraData, render::FrameUniforms::kShadowCascades> cascades_{};  ///< This frame's.

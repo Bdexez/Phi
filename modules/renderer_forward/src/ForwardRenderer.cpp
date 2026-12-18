@@ -57,6 +57,7 @@ Result<> ForwardRenderer::initialize() {
     initialized_ = true;
 
     // --- Shadow map -------------------------------------------------------------------
+    cacheFar_ = config.getBool("renderer.cache_far_shadows", false);
     shadowsEnabled_ = config.getBool("renderer.shadows", true);
     shadowMapSize_ =
         shadowsEnabled_
@@ -792,6 +793,9 @@ void ForwardRenderer::updateShadowView(const render::CameraData& camera) {
     cascadeSplits_ = render::cascadeSplits(std::max(nearPlane, 0.01f), shadowDistance_,
                                            render::FrameUniforms::kShadowCascades);
     for (usize cascade = 0; cascade < cascades_.size(); ++cascade) {
+        if (retainFar_ && cascade >= 2) {
+            continue;  // Keep the exact matrix used to render the retained tile.
+        }
         cascades_[cascade] = render::fitDirectionalShadow(
             camera, sun_.direction, cascade == 0 ? 0.0f : cascadeSplits_[cascade - 1],
             cascadeSplits_[cascade], shadowMapSize_);
@@ -804,7 +808,7 @@ void ForwardRenderer::renderShadowPass(rhi::ICommandList& commands, ecs::World* 
     // the frame bind group that references it.
     // The group spans the whole pass, so GPU timings include the clear.
     commands.beginDebugGroup("shadows");
-    const rhi::DepthAttachment depth{shadowMap_, rhi::LoadOp::Clear, rhi::StoreOp::Store, 1.0f};
+    const rhi::DepthAttachment depth{shadowMap_, retainFar_ ? rhi::LoadOp::Load : rhi::LoadOp::Clear, rhi::StoreOp::Store, 1.0f};
     commands.beginRendering({{}, &depth});
     bool first = true;
     // Each view draws into its cell of the 4 x 2 atlas: the sun's cascades
@@ -812,6 +816,9 @@ void ForwardRenderer::renderShadowPass(rhi::ICommandList& commands, ecs::World* 
     const auto renderView = [&](u32 view, const render::CameraData& camera) {
         const u32 x = (view % 4u) * shadowMapSize_;
         const u32 y = (view / 4u) * shadowMapSize_;
+        if (retainFar_) {
+            commands.clearDepthRect({static_cast<i32>(x), static_cast<i32>(y), shadowMapSize_, shadowMapSize_}, 1.0f);
+        }
         commands.setViewport({static_cast<f32>(x), static_cast<f32>(y), static_cast<f32>(shadowMapSize_),
                               static_cast<f32>(shadowMapSize_), 0.0f, 1.0f});
         commands.setScissor({static_cast<i32>(x), static_cast<i32>(y), shadowMapSize_, shadowMapSize_});
@@ -833,7 +840,9 @@ void ForwardRenderer::renderShadowPass(rhi::ICommandList& commands, ecs::World* 
     };
     if (shadowsThisFrame_) {
         for (u32 cascade = 0; cascade < cascades_.size(); ++cascade) {
-            renderView(cascade, cascades_[cascade]);
+            if (!retainFar_ || cascade < 2) {
+                renderView(cascade, cascades_[cascade]);
+            }
         }
     }
     for (u32 spot = 0; spot < spotShadowViews_.size(); ++spot) {
@@ -1404,6 +1413,27 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
 
         eye_ = camera.position;
         sun_ = findSun(activeWorld);
+        // Opt in for scenes with slow distant motion. Refresh both far
+        // tiles at least every fourth frame, immediately after a camera cut,
+        // projection/range change, world switch or change of sun direction.
+        retainFar_ = cacheFar_ && shadowsThisFrame_ && shadowsEnabled_ && sun_.castShadows &&
+                     activeWorld == shadowWorld_ && cachedSun_ == sun_.direction &&
+                     camera.projection == cachedProjection_ && cachedRange_ == shadowDistance_ &&
+                     glm::distance(camera.position, cachedEye_) < 0.18f && shadowTick_ < 3;
+        for (int axis = 0; axis < 3 && retainFar_; ++axis) {
+            retainFar_ = glm::distance(Vec3(camera.view[axis]), Vec3(cachedView_[axis])) < 0.006f;
+        }
+        if (!retainFar_) {
+            shadowWorld_ = activeWorld;
+            cachedSun_ = sun_.direction;
+            cachedEye_ = camera.position;
+            cachedView_ = camera.view;
+            cachedProjection_ = camera.projection;
+            cachedRange_ = shadowDistance_;
+            shadowTick_ = 0;
+        } else {
+            ++shadowTick_;
+        }
         updateShadowView(camera);
         updateFrameUniforms(activeWorld, camera, activeLens, extent_, time);
         renderShadowPass(commands, activeWorld, time);

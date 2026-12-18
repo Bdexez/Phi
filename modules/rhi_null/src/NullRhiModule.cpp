@@ -33,6 +33,7 @@ public:
     }
 
     void setViewport(const Viewport&) override {}
+    void clearDepthRect(const Rect&, f32) override {}
     void setScissor(const Rect&) override {}
     void bindPipeline(PipelineHandle) override { ++stats.pipelineBinds; }
     void bindBindGroup(u32, BindGroupHandle) override { ++stats.bindGroupBinds; }

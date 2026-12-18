@@ -81,6 +81,7 @@ protected:
         config.setDefault("renderer.hdr", "true");
         config.setDefault("renderer.tonemap", "aces");
         config.setDefault("renderer.antialiasing", "fxaa");
+        config.setDefault("renderer.cache_far_shadows", "true");
         config.setDefault("renderer.shadows", "true");
         config.setDefault("renderer.shadow_map_size", "2048");
         config.setDefault("renderer.shadow_distance", "75.0");

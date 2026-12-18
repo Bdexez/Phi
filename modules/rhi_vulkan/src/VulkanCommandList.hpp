@@ -28,6 +28,7 @@ public:
     void beginRendering(const rhi::RenderingDesc& desc) override;
     void endRendering() override;
     void setViewport(const rhi::Viewport& viewport) override;
+    void clearDepthRect(const rhi::Rect& rect, f32 depth) override;
     void setScissor(const rhi::Rect& scissor) override;
     void bindPipeline(rhi::PipelineHandle pipeline) override;
     void bindBindGroup(u32 setIndex, rhi::BindGroupHandle group) override;

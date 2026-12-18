@@ -139,6 +139,14 @@ void CommandList::setViewport(const rhi::Viewport& viewport) {
     vkCmdSetViewport(commandBuffer_, 0, 1, &vkViewport);
 }
 
+void CommandList::clearDepthRect(const rhi::Rect& rect, f32 depth) {
+    VkClearAttachment attachment{};
+    attachment.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+    attachment.clearValue.depthStencil.depth = depth;
+    const VkClearRect area{{{rect.x, rect.y}, {rect.width, rect.height}}, 0, 1};
+    vkCmdClearAttachments(commandBuffer_, 1, &attachment, 1, &area);
+}
+
 void CommandList::setScissor(const rhi::Rect& scissor) {
     const VkRect2D rect{{scissor.x, scissor.y}, {scissor.width, scissor.height}};
     vkCmdSetScissor(commandBuffer_, 0, 1, &rect);

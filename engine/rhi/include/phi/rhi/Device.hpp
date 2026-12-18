@@ -23,6 +23,8 @@ public:
     virtual void endRendering() = 0;
 
     virtual void setViewport(const Viewport& viewport) = 0;
+    /// Clear a rectangle inside the active depth attachment (atlas updates).
+    virtual void clearDepthRect(const Rect& rect, f32 depth) = 0;
     virtual void setScissor(const Rect& scissor) = 0;
 
     virtual void bindPipeline(PipelineHandle pipeline) = 0;
