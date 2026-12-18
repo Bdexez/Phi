@@ -3197,6 +3197,8 @@ TEST(VulkanHeadless, ResidentVisibilityTracksEditsAcrossBothSlots) {
 TEST(VulkanHeadless, TemporalAndCachedShadowsSurviveOddResize) {
     Config config;
     config.set("jobs.threads", "2");
+    config.set("renderer.hdr", "true");
+    config.set("renderer.shadows", "true");
     config.set("renderer.antialiasing", "taa");
     config.set("renderer.ssao", "true");
     config.set("renderer.depth_prepass", "true");

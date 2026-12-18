@@ -253,7 +253,7 @@ Result<> ForwardRenderer::initialize() {
             log::warn("renderer", "unknown renderer.antialiasing '{}'; using 'fxaa'", antialiasing);
         }
         settings.temporal = antialiasing == "taa";
-        settings.antialiasing = antialiasing == "fxaa";
+        settings.antialiasing = !settings.temporal && antialiasing != "none";
         settings.defaults.bloomIntensity =
             config.getBool("renderer.bloom", true)
                 ? static_cast<f32>(std::clamp(config.getFloat("renderer.bloom_intensity", 0.04), 0.0, 1.0))
