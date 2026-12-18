@@ -647,6 +647,7 @@ private:
 
         // --- 6. Foreground Framing Trees & Encircling Woodland Amphitheater ----
         struct TreeVariant {
+            render::MeshHandle lowTrunk, lowFoliage;
             render::MeshHandle trunk;
             render::MeshHandle foliage;
             render::MaterialHandle trunkMat;
@@ -654,17 +655,17 @@ private:
             std::vector<Mat4> instances;
         };
         std::vector<TreeVariant> trees;
-        const auto regTree = [&](TreeMesh tm, render::MaterialHandle tMat, render::MaterialHandle fMat) -> usize {
-            trees.push_back({r.createMesh(tm.trunk), r.createMesh(tm.foliage), tMat, fMat, {}});
+        const auto regTree = [&](TreeMesh tm, TreeMesh low, render::MaterialHandle tMat, render::MaterialHandle fMat) -> usize {
+            trees.push_back({r.createMesh(low.trunk), r.createMesh(low.foliage), r.createMesh(tm.trunk), r.createMesh(tm.foliage), tMat, fMat, {}});
             return trees.size() - 1;
         };
-        const usize heroOakL = regTree(makeOakTree(2001u, true), oakBarkMat, oakLeafMat);
-        const usize heroOakR = regTree(makeOakTree(2017u, true), oakBarkMat, goldenLeafMat);
-        const usize oakA = regTree(makeOakTree(2101u, false), oakBarkMat, oakLeafMat);
-        const usize oakB = regTree(makeOakTree(2113u, false), oakBarkMat, goldenLeafMat);
-        const usize birchA = regTree(makeBirchTree(2203u), birchBarkMat, goldenLeafMat);
-        const usize pineA = regTree(makePineTree(2309u), oakBarkMat, pineLeafMat);
-        const usize pineB = regTree(makePineTree(2333u), oakBarkMat, pineLeafMat);
+        const usize heroOakL = regTree(makeOakTree(2001u, true), makeOakTree(2001u, true, true), oakBarkMat, oakLeafMat);
+        const usize heroOakR = regTree(makeOakTree(2017u, true), makeOakTree(2017u, true, true), oakBarkMat, goldenLeafMat);
+        const usize oakA = regTree(makeOakTree(2101u, false), makeOakTree(2101u, false, true), oakBarkMat, oakLeafMat);
+        const usize oakB = regTree(makeOakTree(2113u, false), makeOakTree(2113u, false, true), oakBarkMat, goldenLeafMat);
+        const usize birchA = regTree(makeBirchTree(2203u), makeBirchTree(2203u, true), birchBarkMat, goldenLeafMat);
+        const usize pineA = regTree(makePineTree(2309u), makePineTree(2309u, true), oakBarkMat, pineLeafMat);
+        const usize pineB = regTree(makePineTree(2333u), makePineTree(2333u, true), oakBarkMat, pineLeafMat);
 
         // Deliberate foreground framing oaks: frame upper-left & right edges without blocking
         // the golden sky gap or hanging dark silhouettes directly over the archway!
@@ -742,9 +743,9 @@ private:
                 continue;
             }
             addStaticBatch(world, std::format("TreeTrunks_{}", i), trees[i].trunk, trees[i].trunkMat,
-                           trees[i].instances);
+                           trees[i].instances, true, trees[i].lowTrunk, 22.0f);
             addStaticBatch(world, std::format("TreeCanopies_{}", i), trees[i].foliage, trees[i].foliageMat,
-                           std::move(trees[i].instances));
+                           std::move(trees[i].instances), true, trees[i].lowFoliage, 22.0f);
         }
 
         // --- 7. Mossy & Wet Stream Boulders (Micro-Scale Grounding!) -----------
@@ -797,10 +798,12 @@ private:
             dryBoulders[static_cast<usize>(i) % 3].push_back(m);
         }
         for (usize i = 0; i < 3; ++i) {
+            constexpr std::array<u32, 3> seeds = {4001u, 4019u, 4049u};
+            const auto distant = r.createMesh(makeBoulder(seeds[i], true));
             addStaticBatch(world, std::format("WetStreamBoulders_{}", i), boulderMeshes[i], wetBoulderMat,
-                           std::move(wetBoulders[i]));
+                           std::move(wetBoulders[i]), true, distant, 15.0f);
             addStaticBatch(world, std::format("MossyBoulders_{}", i), boulderMeshes[i], boulderMat,
-                           std::move(dryBoulders[i]));
+                           std::move(dryBoulders[i]), true, distant, 15.0f);
         }
 
         // --- 8. Lush Understory Foliage: Ferns, Grass Chunks, Reeds, Fallen Leaves ---
@@ -957,7 +960,8 @@ private:
     }
 
     void addStaticBatch(ecs::World& world, std::string name, render::MeshHandle mesh, render::MaterialHandle mat,
-                        std::vector<Mat4> instances, bool castShadows = true) {
+                        std::vector<Mat4> instances, bool castShadows = true,
+                        render::MeshHandle distant = {}, f32 distance = 0.0f) {
         if (instances.empty()) {
             return;
         }
@@ -968,6 +972,8 @@ private:
         batch.instances = std::move(instances);
         batch.castShadows = castShadows;
         batch.resident = true;
+        batch.distantMesh = distant;
+        batch.lodDistance = distance;
     }
 
     void applyPreset(int index) {

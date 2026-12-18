@@ -495,7 +495,7 @@ MeshData makeSteppingStone(u32 seed) {
     return b.finishRecomputeNormals();
 }
 
-MeshData makeBoulder(u32 seed) {
+MeshData makeBoulder(u32 seed, bool distant) {
     // Subdivided icosahedron displaced with organic rock planes & flattened base.
     const f32 phi = (1.0f + std::sqrt(5.0f)) * 0.5f;
     std::vector<Vec3> verts = {
@@ -513,7 +513,7 @@ MeshData makeBoulder(u32 seed) {
         4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1,
     };
 
-    for (int sub = 0; sub < 2; ++sub) {
+    for (int sub = 0; sub < (distant ? 1 : 2); ++sub) {
         std::unordered_map<u64, u32> midCache;
         auto mid = [&](u32 a, u32 b) {
             const u64 key = (static_cast<u64>(std::min(a, b)) << 32) | std::max(a, b);
@@ -577,7 +577,7 @@ MeshData makeRootTendril(u32 seed, f32 length, f32 baseRadius) {
     return b.finish();
 }
 
-TreeMesh makeOakTree(u32 seed, bool heroFraming) {
+TreeMesh makeOakTree(u32 seed, bool heroFraming, bool distant) {
     Builder trunk;
     Builder foliage;
     Random rng(seed);
@@ -597,7 +597,7 @@ TreeMesh makeOakTree(u32 seed, bool heroFraming) {
         spine.push_back(Vec3(0.0f, t * trunkH - 0.18f, 0.0f) + lean * (t * t) + bend * t);
         radii.push_back(baseR * (1.0f - t * 0.68f + flare));
     }
-    addTube(trunk, spine, radii, 10, 2.0f, 0.65f);
+    addTube(trunk, spine, radii, distant ? 5 : 10, 2.0f, 0.65f);
 
     // Flared buttress roots gripping the ground.
     const int rootCount = heroFraming ? 6 : 4;
@@ -613,7 +613,7 @@ TreeMesh makeOakTree(u32 seed, bool heroFraming) {
             rp.push_back(dir * (baseR * 0.55f + u * rLen) + Vec3(0.0f, y, 0.0f));
             rr.push_back(baseR * 0.44f * (1.0f - u * 0.82f));
         }
-        addTube(trunk, rp, rr, 6, 1.0f, 1.0f);
+        addTube(trunk, rp, rr, distant ? 3 : 6, 1.0f, 1.0f);
     }
 
     const Vec3 crownCenter = spine.back() + Vec3(0.0f, 1.3f, 0.0f);
@@ -629,7 +629,11 @@ TreeMesh makeOakTree(u32 seed, bool heroFraming) {
             const Vec3 right(std::cos(yaw), 0.0f, std::sin(yaw));
             const Vec3 up = glm::normalize(Vec3(-std::sin(yaw) * std::sin(pitch), std::cos(pitch), std::cos(yaw) * std::sin(pitch)));
             const f32 sz = rng.range(0.88f, 1.38f);
-            addLeafCard(foliage, p, right, up, sz, sz, crownCenter);
+            // Consume the same RNG stream so branch positions match LOD0.
+            if (!distant || c % 2 == 0) {
+                const f32 scale = distant ? 1.12f : 1.0f;
+                addLeafCard(foliage, p, right, up, sz * scale, sz * scale, crownCenter);
+            }
         }
     };
 
@@ -653,7 +657,7 @@ TreeMesh makeOakTree(u32 seed, bool heroFraming) {
             bp.push_back(origin + dir * (u * bLen) + droop);
             br.push_back(bRad * (1.0f - u * 0.78f));
         }
-        addTube(trunk, bp, br, 6, 1.0f, 0.9f);
+        addTube(trunk, bp, br, distant ? 3 : 6, 1.0f, 0.9f);
         addCluster(bp.back(), 1.45f, heroFraming ? 18 : 13);
         addCluster(bp[3], 1.15f, heroFraming ? 10 : 7);
     }
@@ -662,7 +666,7 @@ TreeMesh makeOakTree(u32 seed, bool heroFraming) {
     return {trunk.finish(), foliage.finish()};
 }
 
-TreeMesh makeBirchTree(u32 seed) {
+TreeMesh makeBirchTree(u32 seed, bool distant) {
     Builder trunk;
     Builder foliage;
     Random rng(seed);
@@ -676,7 +680,7 @@ TreeMesh makeBirchTree(u32 seed) {
         spine.push_back(Vec3(0.0f, t * h - 0.15f, 0.0f) + lean * (t * t));
         radii.push_back(r0 * (1.0f - t * 0.78f));
     }
-    addTube(trunk, spine, radii, 8, 1.0f, 0.65f);
+    addTube(trunk, spine, radii, distant ? 4 : 8, 1.0f, 0.65f);
 
     const Vec3 crownCenter = spine.back() - Vec3(0.0f, 1.2f, 0.0f);
     for (int i = 0; i < 6; ++i) {
@@ -687,20 +691,24 @@ TreeMesh makeBirchTree(u32 seed) {
         const f32 len = rng.range(1.6f, 2.8f) * (1.2f - t * 0.4f);
         const std::array<Vec3, 3> bp = {origin, origin + dir * (len * 0.55f), origin + dir * len - Vec3(0.0f, 0.25f, 0.0f)};
         const std::array<f32, 3> br = {r0 * 0.34f, r0 * 0.20f, r0 * 0.07f};
-        addTube(trunk, bp, br, 5, 1.0f, 1.0f);
+        addTube(trunk, bp, br, distant ? 3 : 5, 1.0f, 1.0f);
         for (int c = 0; c < 10; ++c) {
             const Vec3 p = bp[2] + Vec3(rng.range(-0.95f, 0.95f), rng.range(-0.7f, 0.85f), rng.range(-0.95f, 0.95f));
             const f32 yaw = rng.range(0.0f, 2.0f * kPi);
             const Vec3 right(std::cos(yaw), 0.0f, std::sin(yaw));
             const Vec3 up = glm::normalize(Vec3(rng.range(-0.3f, 0.3f), 1.0f, rng.range(-0.3f, 0.3f)));
             const f32 sz = rng.range(0.68f, 1.05f);
-            addLeafCard(foliage, p, right, up, sz, sz, crownCenter);
+            // Consume the same RNG stream so branch positions match LOD0.
+            if (!distant || c % 2 == 0) {
+                const f32 scale = distant ? 1.12f : 1.0f;
+                addLeafCard(foliage, p, right, up, sz * scale, sz * scale, crownCenter);
+            }
         }
     }
     return {trunk.finish(), foliage.finish()};
 }
 
-TreeMesh makePineTree(u32 seed) {
+TreeMesh makePineTree(u32 seed, bool distant) {
     Builder trunk;
     Builder foliage;
     Random rng(seed);
@@ -713,7 +721,7 @@ TreeMesh makePineTree(u32 seed) {
         spine.push_back(Vec3(rng.range(-0.08f, 0.08f) * t, t * h - 0.2f, rng.range(-0.08f, 0.08f) * t));
         radii.push_back(r0 * (1.0f - t * 0.88f));
     }
-    addTube(trunk, spine, radii, 8, 1.5f, 0.55f);
+    addTube(trunk, spine, radii, distant ? 4 : 8, 1.5f, 0.55f);
 
     const Vec3 crownCenter(0.0f, h * 0.65f, 0.0f);
     constexpr int kTiers = 8;
@@ -729,7 +737,9 @@ TreeMesh makePineTree(u32 seed) {
             const Vec3 side(-out.z, 0.0f, out.x);
             const Vec3 p = Vec3(0.0f, y, 0.0f) + out * (radius * 0.55f) - Vec3(0.0f, 0.28f, 0.0f);
             const Vec3 up = glm::normalize(out * 0.85f - Vec3(0.0f, 0.42f, 0.0f));
-            addLeafCard(foliage, p, side, up, radius * 0.48f, radius * 0.62f, crownCenter);
+            if (!distant || (f + tier) % 3 != 0) {
+                addLeafCard(foliage, p, side, up, radius * 0.48f, radius * 0.62f, crownCenter);
+            }
         }
     }
     return {trunk.finish(), foliage.finish()};

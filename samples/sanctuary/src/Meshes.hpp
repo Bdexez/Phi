@@ -66,19 +66,19 @@ struct SunbeamMeshData {
 [[nodiscard]] MeshData makeSteppingStone(u32 seed);
 
 /// Mossy irregular woodland boulder.
-[[nodiscard]] MeshData makeBoulder(u32 seed);
+[[nodiscard]] MeshData makeBoulder(u32 seed, bool distant = false);
 
 /// Gnarled exposed tree root snaking over ground or stone steps.
 [[nodiscard]] MeshData makeRootTendril(u32 seed, f32 length, f32 baseRadius);
 
 /// Branching mossy oak/beech tree (`heroFraming` builds dramatic sweeping lower boughs).
-[[nodiscard]] TreeMesh makeOakTree(u32 seed, bool heroFraming = false);
+[[nodiscard]] TreeMesh makeOakTree(u32 seed, bool heroFraming = false, bool distant = false);
 
 /// Slender white-barked woodland birch.
-[[nodiscard]] TreeMesh makeBirchTree(u32 seed);
+[[nodiscard]] TreeMesh makeBirchTree(u32 seed, bool distant = false);
 
 /// Tall dark woodland conifer / pine for background forest depth.
-[[nodiscard]] TreeMesh makePineTree(u32 seed);
+[[nodiscard]] TreeMesh makePineTree(u32 seed, bool distant = false);
 
 /// Arching woodland fern rosette (9-11 curved fronds).
 [[nodiscard]] MeshData makeFernRosette(u32 seed);
