@@ -22,6 +22,8 @@ phi_add_module(renderer_forward
 phi_compile_shaders(phi_renderer_forward_shaders
     OUTPUT_DIR ${PHI_ASSET_OUTPUT_DIR}/engine/shaders
     SOURCES
+        shaders/depth.vert
+        shaders/depth.frag
         shaders/mesh.vert
         shaders/mesh.frag
         shaders/skinned_mesh.vert

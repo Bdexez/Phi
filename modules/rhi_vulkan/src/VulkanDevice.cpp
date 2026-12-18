@@ -1308,6 +1308,9 @@ rhi::PipelineHandle Device::createGraphicsPipeline(const rhi::GraphicsPipelineDe
     VkPipelineColorBlendAttachmentState blendAttachment{};
     blendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                                      VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    if (!desc.colorWrite) {
+        blendAttachment.colorWriteMask = 0;
+    }
     switch (desc.blend) {
         case rhi::BlendMode::Opaque: break;
         case rhi::BlendMode::AlphaBlend:

@@ -101,6 +101,7 @@ public:
     [[nodiscard]] Extent2D renderExtent() const override { return extent_; }
     void requestScreenshot(const std::filesystem::path& path) override { screenshotPath_ = path; }
 
+    [[nodiscard]] bool prepass() const { return prepass_; }
     [[nodiscard]] Vec3 eye() const { return eye_; }
 
     // --- Used by the built-in mesh feature ----------------------------------------
@@ -112,6 +113,7 @@ public:
     [[nodiscard]] rhi::BindGroupLayoutHandle materialLayout() const { return materialLayout_; }
 
 private:
+    bool prepass_ = false;
     Vec3 eye_{0.0f};
     [[nodiscard]] Extent2D targetExtent() const;
     void ensureDepthTarget(Extent2D extent);

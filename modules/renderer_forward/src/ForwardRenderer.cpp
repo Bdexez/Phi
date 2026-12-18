@@ -35,6 +35,7 @@ ForwardRenderer::~ForwardRenderer() {
 
 Result<> ForwardRenderer::initialize() {
     const Config& config = engine_.config();
+    prepass_ = config.getBool("renderer.depth_prepass", false);
     fallbackExtent_ = {
         static_cast<u32>(std::clamp<i64>(config.getInt("renderer.width", 1280), 1, 16384)),
         static_cast<u32>(std::clamp<i64>(config.getInt("renderer.height", 720), 1, 16384)),

@@ -150,6 +150,7 @@ private:
     void drawResidents(const render::RenderFrameContext& context, bool shadow);
     const ForwardRenderer* renderer_;
     JobSystem* jobs_ = nullptr;
+    rhi::PipelineHandle depthPipeline_;
     rhi::PipelineHandle opaquePipeline_;
     rhi::PipelineHandle opaqueDoubleSidedPipeline_;
     rhi::PipelineHandle transparentPipeline_;

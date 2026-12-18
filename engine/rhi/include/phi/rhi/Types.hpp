@@ -224,6 +224,7 @@ struct GraphicsPipelineDesc {
     bool depthWrite = true;
     CompareOp depthCompare = CompareOp::Less;
     BlendMode blend = BlendMode::Opaque;
+    bool colorWrite = true;
 
     std::string debugName;
 };

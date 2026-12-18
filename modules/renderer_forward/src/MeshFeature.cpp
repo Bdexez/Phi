@@ -54,6 +54,11 @@ constexpr usize kCullGrain = 2048;
 Result<> MeshFeature::onAttach(const render::RenderSetupContext& context) {
     jobs_ = context.services.tryGet<JobSystem>();
     auto& assets = context.services.get<assets::AssetManager>();
+    const auto zVertex = assets.load<assets::ShaderBinary>("engine:/shaders/depth.vert.spv");
+    const auto zFragment = assets.load<assets::ShaderBinary>("engine:/shaders/depth.frag.spv");
+    if (!zVertex || !zFragment) {
+        return std::unexpected(!zVertex ? zVertex.error() : zFragment.error());
+    }
     const auto vertexBinary = assets.load<assets::ShaderBinary>("engine:/shaders/mesh.vert.spv");
     if (!vertexBinary) {
         return std::unexpected(vertexBinary.error());
@@ -122,9 +127,22 @@ Result<> MeshFeature::onAttach(const render::RenderSetupContext& context) {
     desc.depthFormat = context.depthFormat;
     desc.cullMode = rhi::CullMode::Back;
     desc.frontFace = rhi::FrontFace::CounterClockwise;
+    if (renderer_->prepass()) {
+        auto z = desc;
+        z.colorWrite = false;
+        z.vertexLayout.attributes.resize(1);
+        z.vertexShader = device.createShader({rhi::ShaderStage::Vertex, (*zVertex)->words, "main", "depth.vert"});
+        z.fragmentShader = device.createShader({rhi::ShaderStage::Fragment, (*zFragment)->words, "main", "depth.frag"});
+        z.debugName = "opaque depth";
+        depthPipeline_ = device.createGraphicsPipeline(z);
+        device.destroyShader(z.vertexShader);
+        device.destroyShader(z.fragmentShader);
+        desc.depthCompare = rhi::CompareOp::LessOrEqual;
+    }
     desc.debugName = "forward.meshes";
     opaquePipeline_ = device.createGraphicsPipeline(desc);
 
+    desc.depthCompare = rhi::CompareOp::Less;
     desc.cullMode = rhi::CullMode::None;
     desc.debugName = "forward.meshes.double_sided";
     opaqueDoubleSidedPipeline_ = device.createGraphicsPipeline(desc);
@@ -263,6 +281,8 @@ void MeshFeature::onDetach(rhi::IDevice& device) {
     objectBuffers_.clear();
     shadowObjectBuffers_.clear();
     device.destroyBindGroupLayout(objectLayout_);
+    device.destroyPipeline(depthPipeline_);
+    depthPipeline_ = {};
     device.destroyPipeline(opaquePipeline_);
     device.destroyPipeline(opaqueDoubleSidedPipeline_);
     device.destroyPipeline(transparentPipeline_);
@@ -497,7 +517,6 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
         return;
     }
 
-    drawResidents(context, false);
     opaqueBucketLookup_.clear();
     opaqueBucketOrder_.clear();
     transparent_.clear();
@@ -752,6 +771,7 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
     }
 
     if (opaqueCount == 0 && transparent_.empty()) {
+        drawResidents(context, false);
         return;
     }
 
@@ -823,6 +843,25 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
 
     // Draw opaque and alpha-masked buckets (each bucket is one instanced draw)...
     rhi::ICommandList& commands = context.commands;
+    // Reuse the exact sorted colour list and object buffer. Do not write
+    // depth for cutouts, double-sided meshes, wind or animated geometry.
+    if (depthPipeline_.valid()) {
+        commands.beginDebugGroup("opaque depth");
+        commands.bindPipeline(depthPipeline_);
+        commands.bindBindGroup(0, context.frameBindGroup);
+        commands.bindBindGroup(2, slot.bindGroup);
+        for (u32 index : opaqueBucketOrder_) {
+            const auto& b = opaqueBuckets_[index];
+            if (b.skinned || b.doubleSided || b.alphaParams.x >= 0 || b.alphaParams.y > 0) {
+                continue;
+            }
+            commands.bindVertexBuffer(b.mesh->vertexBuffer);
+            commands.bindIndexBuffer(b.mesh->indexBuffer, rhi::IndexType::UInt32);
+            commands.drawIndexed(b.mesh->indexCount, static_cast<u32>(b.models.size()), 0, 0, b.instanceOffset);
+        }
+        commands.endDebugGroup();
+    }
+    drawResidents(context, false);
     commands.beginDebugGroup("forward.meshes");
     if (!opaqueBucketOrder_.empty()) {
         rhi::PipelineHandle boundPipeline;
