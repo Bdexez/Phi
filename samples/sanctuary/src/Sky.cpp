@@ -1,0 +1,438 @@
+#include "Sky.hpp"
+
+#include "Noise.hpp"
+
+#include <phi/assets/AssetManager.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <span>
+
+namespace sanctuary {
+
+using namespace phi;
+
+AtmosphereRig goldenHourAtmosphere(f32 elevationDeg, f32 elapsedSeconds) {
+    AtmosphereRig rig;
+    const f32 elevRad = glm::radians(std::clamp(elevationDeg, 8.0f, 45.0f));
+    // Azimuth from back-left (west-northwest behind the clearing gap), giving dramatic
+    // 3/4 rim-lighting on the mossy archway, backlit foliage SSS, and dancing stream glints!
+    const f32 azimuthRad = glm::radians(-142.0f);
+    const f32 cosE = std::cos(elevRad);
+    rig.toSun = glm::normalize(Vec3(std::cos(azimuthRad) * cosE, std::sin(elevRad), std::sin(azimuthRad) * cosE));
+
+    // Rich warm golden-hour color temperature (~3800K) with deep sculptural contrast!
+    const f32 warmth = 1.0f - smoothstep(10.0f, 30.0f, elevationDeg);
+    const Vec3 sunColor = glm::mix(Vec3(1.0f, 0.88f, 0.70f), Vec3(1.0f, 0.50f, 0.20f), warmth);
+    const f32 sunIntensity = glm::mix(5.6f, 4.9f, warmth * 0.35f);
+
+    rig.sun = render::DirectionalLight{
+        .direction = -rig.toSun,
+        .color = sunColor,
+        .intensity = sunIntensity,
+        .ambient = Vec3(0.035f, 0.052f, 0.075f),
+        .castShadows = true,
+    };
+
+    // Deep twilight-cobalt zenith + glowing apricot horizon IBL so shadows stay
+    // lush, cool, and grounded while wet stones & water catch vibrant sky reflections!
+    const Vec3 horizon = glm::mix(Vec3(0.58f, 0.64f, 0.74f), Vec3(0.95f, 0.52f, 0.24f), warmth);
+    const Vec3 zenith = glm::mix(Vec3(0.10f, 0.24f, 0.55f), Vec3(0.11f, 0.19f, 0.42f), warmth);
+    rig.skyLight = render::SkyLight{
+        .zenithColor = zenith,
+        .horizonColor = horizon,
+        .groundColor = Vec3(0.038f, 0.055f, 0.028f),
+        .intensity = 0.34f,
+        .reflectionIntensity = 0.82f,
+    };
+
+    // Crisp foreground & sanctuary contrast, dreamy golden-hour mist in the woodland depth.
+    rig.fog = render::ExponentialHeightFog{
+        .inscatteringColor = glm::mix(horizon * 0.55f, Vec3(0.32f, 0.34f, 0.40f), 0.42f),
+        .density = 0.0085f,
+        .heightFalloff = 0.32f,
+        .fogHeight = 0.45f,
+        .startDistance = 11.5f,
+        .maxOpacity = 0.72f,
+        .directionalInscatteringColor = Vec3(1.0f, 0.66f, 0.28f),
+        .directionalInscatteringExponent = 5.5f,
+        .directionalInscatteringIntensity = 0.90f,
+    };
+
+    rig.sky.sunDirection = Vec4(rig.toSun, 0.52f);  // cloud coverage
+    rig.sky.sunRadiance = Vec4(glm::mix(Vec3(1.0f, 0.96f, 0.88f), Vec3(1.0f, 0.78f, 0.52f), warmth) * 14.5f,
+                               elapsedSeconds);
+    rig.sky.warmGlow = Vec4(Vec3(0.85f, 0.42f, 0.18f) * (0.45f + 0.55f * warmth), 1.0f);
+    return rig;
+}
+
+Result<> SanctuarySkyFeature::onAttach(const render::RenderSetupContext& context) {
+    auto& assets = context.services.get<assets::AssetManager>();
+    const auto vertBin = assets.load<assets::ShaderBinary>("app:/shaders/sky.vert.spv");
+    if (!vertBin) {
+        return std::unexpected(vertBin.error());
+    }
+    const auto fragBin = assets.load<assets::ShaderBinary>("app:/shaders/sky.frag.spv");
+    if (!fragBin) {
+        return std::unexpected(fragBin.error());
+    }
+    rhi::IDevice& device = context.device;
+    const rhi::ShaderHandle vs = device.createShader({rhi::ShaderStage::Vertex, (*vertBin)->words, "main", "sky.vert"});
+    const rhi::ShaderHandle fs = device.createShader({rhi::ShaderStage::Fragment, (*fragBin)->words, "main", "sky.frag"});
+
+    rhi::GraphicsPipelineDesc desc;
+    desc.vertexShader = vs;
+    desc.fragmentShader = fs;
+    desc.bindGroupLayouts = {context.frameLayout};
+    desc.pushConstantSize = sizeof(SkyConstants);
+    desc.pushConstantStages = rhi::ShaderStage::Fragment;
+    desc.colorFormats = {context.colorFormat};
+    desc.depthFormat = context.depthFormat;
+    desc.cullMode = rhi::CullMode::None;
+    // Early-Z sky: runs at order 40 after opaque meshes & terrain (sky.vert z = 0.999999),
+    // skipping ~75-85% of sky fragment shading behind foreground geometry!
+    desc.depthTest = true;
+    desc.depthWrite = false;
+    desc.debugName = "sanctuary.sky";
+    pipeline_ = device.createGraphicsPipeline(desc);
+    device.destroyShader(vs);
+    device.destroyShader(fs);
+    return {};
+}
+
+void SanctuarySkyFeature::onDetach(rhi::IDevice& device) {
+    device.destroyPipeline(pipeline_);
+    pipeline_ = {};
+}
+
+void SanctuarySkyFeature::render(const render::RenderFrameContext& context) {
+    rhi::ICommandList& cmd = context.commands;
+    cmd.beginDebugGroup("sanctuary.sky");
+    cmd.bindPipeline(pipeline_);
+    cmd.bindBindGroup(0, context.frameBindGroup);
+    cmd.pushConstants(0, rhi::asBytes(constants));
+    cmd.draw(3);
+    cmd.endDebugGroup();
+}
+
+Result<> TerrainFeature::onAttach(const render::RenderSetupContext& context) {
+    auto& assets = context.services.get<assets::AssetManager>();
+    const auto vertBin = assets.load<assets::ShaderBinary>("app:/shaders/terrain.vert.spv");
+    if (!vertBin) {
+        return std::unexpected(vertBin.error());
+    }
+    const auto fragBin = assets.load<assets::ShaderBinary>("app:/shaders/terrain.frag.spv");
+    if (!fragBin) {
+        return std::unexpected(fragBin.error());
+    }
+    rhi::IDevice& device = context.device;
+    const rhi::ShaderHandle vs =
+        device.createShader({rhi::ShaderStage::Vertex, (*vertBin)->words, "main", "terrain.vert"});
+    const rhi::ShaderHandle fs =
+        device.createShader({rhi::ShaderStage::Fragment, (*fragBin)->words, "main", "terrain.frag"});
+
+    rhi::BindGroupLayoutDesc layoutDesc;
+    layoutDesc.debugName = "sanctuary.terrain textures";
+    layoutDesc.entries.reserve(10);
+    for (u32 i = 0; i < 10; ++i) {
+        layoutDesc.entries.push_back({i, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment});
+    }
+    textureLayout_ = device.createBindGroupLayout(layoutDesc);
+
+    rhi::SamplerDesc clampDesc;
+    clampDesc.addressMode = rhi::AddressMode::ClampToEdge;
+    clampDesc.maxAnisotropy = 16.0f;
+    clampDesc.debugName = "sanctuary.terrain clamp sampler";
+    clampSampler_ = device.createSampler(clampDesc);
+
+    rhi::SamplerDesc tileDesc;
+    tileDesc.addressMode = rhi::AddressMode::Repeat;
+    tileDesc.maxAnisotropy = 16.0f;
+    tileDesc.debugName = "sanctuary.terrain tile sampler";
+    tileSampler_ = device.createSampler(tileDesc);
+
+    const auto uploadTex = [&](const assets::ImageData& img, rhi::Format fmt, const char* name) {
+        rhi::TextureDesc td;
+        td.width = img.width;
+        td.height = img.height;
+        td.format = fmt;
+        td.usage = rhi::TextureUsage::Sampled;
+        td.mipLevels = 0;  // full GPU-generated mipmap chain
+        td.debugName = name;
+        const rhi::TextureHandle h = device.createTexture(td);
+        device.writeTexture(h, rhi::asBytes(img.pixels));
+        return h;
+    };
+
+    textures_[0] = uploadTex(data_.splatMaps.splat, rhi::Format::RGBA8Unorm, "terrain.splat");
+    textures_[1] = uploadTex(data_.splatMaps.macro, rhi::Format::RGBA8Srgb, "terrain.macro");
+    for (usize i = 0; i < 4; ++i) {
+        textures_[2 + i] = uploadTex(data_.layers[i].albedo, rhi::Format::RGBA8Srgb, "terrain.layer.albedo");
+        textures_[6 + i] = uploadTex(data_.layers[i].detail, rhi::Format::RGBA8Unorm, "terrain.layer.detail");
+    }
+
+    rhi::BindGroupDesc groupDesc;
+    groupDesc.layout = textureLayout_;
+    groupDesc.entries.reserve(10);
+    for (u32 i = 0; i < 10; ++i) {
+        rhi::BindGroupEntry entry;
+        entry.binding = i;
+        entry.texture = textures_[i];
+        entry.sampler = (i < 2) ? clampSampler_ : tileSampler_;
+        groupDesc.entries.push_back(entry);
+    }
+    groupDesc.debugName = "sanctuary.terrain bind group";
+    textureGroup_ = device.createBindGroup(groupDesc);
+
+    rhi::GraphicsPipelineDesc desc;
+    desc.vertexShader = vs;
+    desc.fragmentShader = fs;
+    desc.vertexLayout.stride = sizeof(assets::Vertex);
+    desc.vertexLayout.attributes = {
+        {0, rhi::VertexFormat::Float3, offsetof(assets::Vertex, position)},
+        {1, rhi::VertexFormat::Float3, offsetof(assets::Vertex, normal)},
+        {2, rhi::VertexFormat::Float2, offsetof(assets::Vertex, uv)},
+        {3, rhi::VertexFormat::Float4, offsetof(assets::Vertex, tangent)},
+    };
+    desc.bindGroupLayouts = {context.frameLayout, textureLayout_};
+    desc.pushConstantSize = sizeof(TerrainConstants);
+    desc.pushConstantStages = rhi::ShaderStage::Fragment;
+    desc.colorFormats = {context.colorFormat};
+    desc.depthFormat = context.depthFormat;
+    desc.cullMode = rhi::CullMode::Back;
+    desc.frontFace = rhi::FrontFace::CounterClockwise;
+    desc.depthTest = true;
+    desc.depthWrite = true;
+    desc.blend = rhi::BlendMode::Opaque;
+    desc.debugName = "sanctuary.terrain";
+    pipeline_ = device.createGraphicsPipeline(desc);
+    device.destroyShader(vs);
+    device.destroyShader(fs);
+
+    if (!data_.mesh.vertices.empty() && !data_.mesh.indices.empty()) {
+        rhi::BufferDesc vbDesc;
+        vbDesc.size = data_.mesh.vertices.size() * sizeof(assets::Vertex);
+        vbDesc.usage = rhi::BufferUsage::Vertex;
+        vbDesc.memory = rhi::MemoryUsage::GpuOnly;
+        vbDesc.debugName = "sanctuary.terrain vb";
+        vertexBuffer_ = device.createBuffer(vbDesc);
+        device.writeBuffer(vertexBuffer_, rhi::asBytes(std::span<const assets::Vertex>(data_.mesh.vertices)));
+
+        rhi::BufferDesc ibDesc;
+        ibDesc.size = data_.mesh.indices.size() * sizeof(u32);
+        ibDesc.usage = rhi::BufferUsage::Index;
+        ibDesc.memory = rhi::MemoryUsage::GpuOnly;
+        ibDesc.debugName = "sanctuary.terrain ib";
+        indexBuffer_ = device.createBuffer(ibDesc);
+        device.writeBuffer(indexBuffer_, rhi::asBytes(std::span<const u32>(data_.mesh.indices)));
+        indexCount_ = static_cast<u32>(data_.mesh.indices.size());
+    }
+    return {};
+}
+
+void TerrainFeature::onDetach(rhi::IDevice& device) {
+    device.destroyBuffer(vertexBuffer_);
+    device.destroyBuffer(indexBuffer_);
+    device.destroyPipeline(pipeline_);
+    device.destroyBindGroup(textureGroup_);
+    for (rhi::TextureHandle& tex : textures_) {
+        device.destroyTexture(tex);
+        tex = {};
+    }
+    device.destroySampler(clampSampler_);
+    device.destroySampler(tileSampler_);
+    device.destroyBindGroupLayout(textureLayout_);
+    vertexBuffer_ = {};
+    indexBuffer_ = {};
+    pipeline_ = {};
+    textureGroup_ = {};
+    clampSampler_ = {};
+    tileSampler_ = {};
+    textureLayout_ = {};
+    indexCount_ = 0;
+}
+
+void TerrainFeature::render(const render::RenderFrameContext& context) {
+    if (indexCount_ == 0 || !pipeline_.valid()) {
+        return;
+    }
+    rhi::ICommandList& cmd = context.commands;
+    cmd.beginDebugGroup("sanctuary.terrain");
+    cmd.bindPipeline(pipeline_);
+    cmd.bindBindGroup(0, context.frameBindGroup);
+    cmd.bindBindGroup(1, textureGroup_);
+    cmd.pushConstants(0, rhi::asBytes(constants));
+    cmd.bindVertexBuffer(vertexBuffer_);
+    cmd.bindIndexBuffer(indexBuffer_, rhi::IndexType::UInt32);
+    cmd.drawIndexed(indexCount_);
+    cmd.endDebugGroup();
+}
+
+Result<> WaterFeature::onAttach(const render::RenderSetupContext& context) {
+    auto& assets = context.services.get<assets::AssetManager>();
+    const auto vertBin = assets.load<assets::ShaderBinary>("app:/shaders/water.vert.spv");
+    if (!vertBin) {
+        return std::unexpected(vertBin.error());
+    }
+    const auto fragBin = assets.load<assets::ShaderBinary>("app:/shaders/water.frag.spv");
+    if (!fragBin) {
+        return std::unexpected(fragBin.error());
+    }
+    rhi::IDevice& device = context.device;
+    const rhi::ShaderHandle vs = device.createShader({rhi::ShaderStage::Vertex, (*vertBin)->words, "main", "water.vert"});
+    const rhi::ShaderHandle fs = device.createShader({rhi::ShaderStage::Fragment, (*fragBin)->words, "main", "water.frag"});
+
+    rhi::GraphicsPipelineDesc desc;
+    desc.vertexShader = vs;
+    desc.fragmentShader = fs;
+    desc.vertexLayout.stride = sizeof(WaterVertex);
+    desc.vertexLayout.attributes = {
+        {0, rhi::VertexFormat::Float3, offsetof(WaterVertex, position)},
+        {1, rhi::VertexFormat::Float2, offsetof(WaterVertex, flowDir)},
+        {2, rhi::VertexFormat::Float3, offsetof(WaterVertex, params)},
+    };
+    desc.bindGroupLayouts = {context.frameLayout};
+    desc.pushConstantSize = sizeof(WaterConstants);
+    desc.pushConstantStages = rhi::ShaderStage::Fragment;
+    desc.colorFormats = {context.colorFormat};
+    desc.depthFormat = context.depthFormat;
+    desc.cullMode = rhi::CullMode::None;
+    desc.depthTest = true;
+    desc.depthWrite = true;
+    desc.blend = rhi::BlendMode::Opaque;
+    desc.debugName = "sanctuary.water";
+    pipeline_ = device.createGraphicsPipeline(desc);
+    device.destroyShader(vs);
+    device.destroyShader(fs);
+
+    if (!mesh_.vertices.empty() && !mesh_.indices.empty()) {
+        rhi::BufferDesc vbDesc;
+        vbDesc.size = mesh_.vertices.size() * sizeof(WaterVertex);
+        vbDesc.usage = rhi::BufferUsage::Vertex;
+        vbDesc.memory = rhi::MemoryUsage::GpuOnly;
+        vbDesc.debugName = "sanctuary.water vb";
+        vertexBuffer_ = device.createBuffer(vbDesc);
+        device.writeBuffer(vertexBuffer_, rhi::asBytes(std::span<const WaterVertex>(mesh_.vertices)));
+
+        rhi::BufferDesc ibDesc;
+        ibDesc.size = mesh_.indices.size() * sizeof(u32);
+        ibDesc.usage = rhi::BufferUsage::Index;
+        ibDesc.memory = rhi::MemoryUsage::GpuOnly;
+        ibDesc.debugName = "sanctuary.water ib";
+        indexBuffer_ = device.createBuffer(ibDesc);
+        device.writeBuffer(indexBuffer_, rhi::asBytes(std::span<const u32>(mesh_.indices)));
+        indexCount_ = static_cast<u32>(mesh_.indices.size());
+    }
+    return {};
+}
+
+void WaterFeature::onDetach(rhi::IDevice& device) {
+    device.destroyBuffer(vertexBuffer_);
+    device.destroyBuffer(indexBuffer_);
+    device.destroyPipeline(pipeline_);
+    vertexBuffer_ = {};
+    indexBuffer_ = {};
+    pipeline_ = {};
+    indexCount_ = 0;
+}
+
+void WaterFeature::render(const render::RenderFrameContext& context) {
+    if (indexCount_ == 0 || !pipeline_.valid()) {
+        return;
+    }
+    rhi::ICommandList& cmd = context.commands;
+    cmd.beginDebugGroup("sanctuary.water");
+    cmd.bindPipeline(pipeline_);
+    cmd.bindBindGroup(0, context.frameBindGroup);
+    cmd.pushConstants(0, rhi::asBytes(constants));
+    cmd.bindVertexBuffer(vertexBuffer_);
+    cmd.bindIndexBuffer(indexBuffer_, rhi::IndexType::UInt32);
+    cmd.drawIndexed(indexCount_);
+    cmd.endDebugGroup();
+}
+
+Result<> SunbeamFeature::onAttach(const render::RenderSetupContext& context) {
+    auto& assets = context.services.get<assets::AssetManager>();
+    const auto vertBin = assets.load<assets::ShaderBinary>("app:/shaders/sunbeam.vert.spv");
+    if (!vertBin) {
+        return std::unexpected(vertBin.error());
+    }
+    const auto fragBin = assets.load<assets::ShaderBinary>("app:/shaders/sunbeam.frag.spv");
+    if (!fragBin) {
+        return std::unexpected(fragBin.error());
+    }
+    rhi::IDevice& device = context.device;
+    const rhi::ShaderHandle vs = device.createShader({rhi::ShaderStage::Vertex, (*vertBin)->words, "main", "sunbeam.vert"});
+    const rhi::ShaderHandle fs = device.createShader({rhi::ShaderStage::Fragment, (*fragBin)->words, "main", "sunbeam.frag"});
+
+    rhi::GraphicsPipelineDesc desc;
+    desc.vertexShader = vs;
+    desc.fragmentShader = fs;
+    desc.vertexLayout.stride = sizeof(SunbeamVertex);
+    desc.vertexLayout.attributes = {
+        {0, rhi::VertexFormat::Float3, offsetof(SunbeamVertex, position)},
+        {1, rhi::VertexFormat::Float3, offsetof(SunbeamVertex, normal)},
+        {2, rhi::VertexFormat::Float2, offsetof(SunbeamVertex, uv)},
+    };
+    desc.bindGroupLayouts = {context.frameLayout};
+    desc.pushConstantSize = sizeof(SunbeamConstants);
+    desc.pushConstantStages = rhi::ShaderStage::Fragment;
+    desc.colorFormats = {context.colorFormat};
+    desc.depthFormat = context.depthFormat;
+    desc.cullMode = rhi::CullMode::None;
+    desc.depthTest = true;
+    desc.depthWrite = false;
+    desc.blend = rhi::BlendMode::Additive;
+    desc.debugName = "sanctuary.sunbeams";
+    pipeline_ = device.createGraphicsPipeline(desc);
+    device.destroyShader(vs);
+    device.destroyShader(fs);
+
+    if (!mesh_.vertices.empty() && !mesh_.indices.empty()) {
+        rhi::BufferDesc vbDesc;
+        vbDesc.size = mesh_.vertices.size() * sizeof(SunbeamVertex);
+        vbDesc.usage = rhi::BufferUsage::Vertex;
+        vbDesc.memory = rhi::MemoryUsage::GpuOnly;
+        vbDesc.debugName = "sanctuary.sunbeams vb";
+        vertexBuffer_ = device.createBuffer(vbDesc);
+        device.writeBuffer(vertexBuffer_, rhi::asBytes(std::span<const SunbeamVertex>(mesh_.vertices)));
+
+        rhi::BufferDesc ibDesc;
+        ibDesc.size = mesh_.indices.size() * sizeof(u32);
+        ibDesc.usage = rhi::BufferUsage::Index;
+        ibDesc.memory = rhi::MemoryUsage::GpuOnly;
+        ibDesc.debugName = "sanctuary.sunbeams ib";
+        indexBuffer_ = device.createBuffer(ibDesc);
+        device.writeBuffer(indexBuffer_, rhi::asBytes(std::span<const u32>(mesh_.indices)));
+        indexCount_ = static_cast<u32>(mesh_.indices.size());
+    }
+    return {};
+}
+
+void SunbeamFeature::onDetach(rhi::IDevice& device) {
+    device.destroyBuffer(vertexBuffer_);
+    device.destroyBuffer(indexBuffer_);
+    device.destroyPipeline(pipeline_);
+    vertexBuffer_ = {};
+    indexBuffer_ = {};
+    pipeline_ = {};
+    indexCount_ = 0;
+}
+
+void SunbeamFeature::render(const render::RenderFrameContext& context) {
+    if (!enabled || indexCount_ == 0 || !pipeline_.valid()) {
+        return;
+    }
+    rhi::ICommandList& cmd = context.commands;
+    cmd.beginDebugGroup("sanctuary.sunbeams");
+    cmd.bindPipeline(pipeline_);
+    cmd.bindBindGroup(0, context.frameBindGroup);
+    cmd.pushConstants(0, rhi::asBytes(constants));
+    cmd.bindVertexBuffer(vertexBuffer_);
+    cmd.bindIndexBuffer(indexBuffer_, rhi::IndexType::UInt32);
+    cmd.drawIndexed(indexCount_);
+    cmd.endDebugGroup();
+}
+
+}  // namespace sanctuary
