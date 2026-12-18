@@ -44,7 +44,7 @@ engine/
 ├── editor/     In-game level editor: picking, transform gizmo, Outliner, Details panel, undo
 └── app/        Configuration, initialization, and application loop
 modules/        Implementations of engine interfaces
-samples/        3D sandbox, level editor, benchmark and sample shaders
+samples/        3D sandbox, nature scene, level editor, benchmark and sample shaders
 tests/          Unit and integration tests
 cmake/          Helpers for building libraries, modules, and shaders
 ```
@@ -165,6 +165,34 @@ To run the simulation alone, load only the virtual window module:
 ```sh
 ./build/bin/sandbox --modules window_null --frames 120
 ```
+
+### The nature scene
+
+`nature` builds a whole valley in code, with no asset file, to show what the renderer can draw: a heightfield terrain painted from its slope, height and water, about 30,000 grass tufts, flowers and reeds swaying in gusts of wind, pines, oaks and birches with alpha-masked leaf cards, bushes, rocks, a lake, a campfire with flames, embers and smoke, and fireflies. A day and night cycle moves the sun and the moon and drives the sky (scattering, stars), the sky light and the height fog (morning mist).
+
+```sh
+./build/bin/nature                            # a guided tour at the golden hour
+./build/bin/nature --set nature.hour=22.5     # night: stars, campfire, fireflies
+./build/bin/nature --set nature.grass_density=0.5 --set nature.grass_distance=50   # lighter
+```
+
+Plants are GPU-instanced (`InstancedMesh`) and grouped in 16 m chunks: only the grass near the camera is drawn, and the wind shears each instance's transform on the job system every frame.
+
+| Control | Action |
+| --- | --- |
+| `W` `A` `S` `D` (by position: `Z` `Q` `S` `D` on AZERTY), `Space` / `E`, `Ctrl` / `Q` | Move; any of them leaves the tour. |
+| Hold the right mouse button | Look around. |
+| `Left Shift` | Move faster. |
+| `C` | Take the guided tour again (a Catmull-Rom spline around the lake). |
+| `G` | Walk on the ground, or fly. |
+| `T` | Time-lapse: an hour every four seconds. |
+| `Page Up` / `Page Down` | Later / earlier. |
+| `1` `2` `3` `4` | Dawn, noon, sunset, night. |
+| `V` | Wind: calm, breeze, gale. |
+| `H` / `F1` | Hide the HUD / list the controls. |
+| `F2` | Screenshot. |
+
+The console's `time 6.5` command sets the hour; the renderer's CVars (`r.ssao 0`, `r.tonemap agx`, `stat`) work as in every application.
 
 ### The benchmark
 
