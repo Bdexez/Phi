@@ -36,6 +36,9 @@ class Console {
 public:
     using ChangeCallback = std::function<void(const CVarValue&)>;
     using CommandCallback = std::function<std::string(std::span<const std::string_view>)>;
+    /// Checks a value before it is assigned; an error refuses it (the CVar
+    /// keeps its value and the error reaches whoever tried to set it).
+    using Validator = std::function<Result<>(const CVarValue&)>;
 
     struct CVarEntry {
         std::string name;
@@ -44,6 +47,7 @@ public:
         CVarValue value;
         CVarFlags flags = CVarFlags::None;
         std::vector<ChangeCallback> listeners;
+        std::vector<Validator> validators;
     };
 
     struct CommandEntry {
@@ -65,6 +69,15 @@ public:
 
     /// Subscribes a listener invoked whenever the CVar's value changes.
     bool onChanged(std::string_view name, ChangeCallback callback);
+
+    /// Adds a check every new value of the CVar must pass (a range, one of
+    /// a set of names), so a typo is refused instead of silently ignored.
+    bool addValidator(std::string_view name, Validator validator);
+
+    /// Removes a CVar or a command, with its listeners. A module calls it in
+    /// onShutdown for what it registered in onInit: the callbacks are its
+    /// code, which must not run (or be destroyed) once it is unloaded.
+    bool remove(std::string_view name);
 
     [[nodiscard]] bool hasCVar(std::string_view name) const;
     [[nodiscard]] bool hasCommand(std::string_view name) const;

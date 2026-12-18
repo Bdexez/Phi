@@ -6,11 +6,16 @@
 #include <phi/core/Math.hpp>
 #include <phi/core/Result.hpp>
 
+#include <filesystem>
 #include <functional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace phi {
+class JobSystem;
+}  // namespace phi
 
 namespace phi::assets {
 
@@ -99,8 +104,9 @@ struct ModelData {
     std::vector<u32> roots;  ///< Nodes of the default scene.
     std::vector<ModelMesh> meshes;
     std::vector<ModelMaterial> materials;
-    /// Decoded images; an image the engine cannot decode (JPEG...) is left
-    /// empty (not valid()) and named in `warnings`.
+    /// Decoded images (PNG or baseline JPEG); one the engine cannot decode
+    /// (a progressive JPEG, a WebP...) is left empty (not valid()) and
+    /// named in `warnings`.
     std::vector<ImageData> images;
     std::vector<ModelSkin> skins;
     std::vector<ModelAnimation> animations;
@@ -118,11 +124,21 @@ using UriReader = std::function<Result<std::vector<u8>>(std::string_view uri)>;
 /// `readUri`. Everything is bounds-checked: a malformed file is an error,
 /// never a crash. Unsupported features (other primitive modes, sparse
 /// accessors, skins, animations) are skipped or reported.
-[[nodiscard]] Result<ModelData> decodeGltf(std::span<const u8> bytes, const UriReader& readUri = {});
+///
+/// With `jobs`, the images are decoded in parallel (it may be called from
+/// one of its jobs).
+[[nodiscard]] Result<ModelData> decodeGltf(std::span<const u8> bytes, const UriReader& readUri = {},
+                                           JobSystem* jobs = nullptr);
 
 /// Reads and decodes a .gltf or .glb file of the virtual file system; the
 /// files it refers to are read next to it ("app:/ships/hull.bin"), never
 /// outside its mount point.
-[[nodiscard]] Result<ModelData> loadGltf(const VirtualFileSystem& vfs, std::string_view virtualPath);
+[[nodiscard]] Result<ModelData> loadGltf(const VirtualFileSystem& vfs, std::string_view virtualPath,
+                                         JobSystem* jobs = nullptr);
+
+/// Reads and decodes a .gltf or .glb file on disk, as a user imports one;
+/// the files it refers to are read next to it, never above it (a URI with
+/// ".." or an absolute path is refused).
+[[nodiscard]] Result<ModelData> loadGltfFile(const std::filesystem::path& file, JobSystem* jobs = nullptr);
 
 }  // namespace phi::assets

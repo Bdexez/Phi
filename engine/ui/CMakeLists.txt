@@ -1,6 +1,8 @@
 phi_add_library(ui
     SOURCES
+        src/ConsoleOverlay.cpp
         src/Inspector.cpp
+        src/StatsOverlay.cpp
         src/Ui.cpp
     PUBLIC_DEPS
         phi::core

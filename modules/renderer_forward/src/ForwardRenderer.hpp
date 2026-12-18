@@ -3,6 +3,7 @@
 #include "Overlay.hpp"
 #include "PostProcess.hpp"
 
+#include <phi/core/Console.hpp>
 #include <phi/core/Engine.hpp>
 #include <phi/core/Handle.hpp>
 #include <phi/platform/Window.hpp>
@@ -13,6 +14,7 @@
 #include <array>
 #include <filesystem>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -61,6 +63,14 @@ struct GpuMaterial {
 ///                               (default 1024; the atlas is twice that)
 ///   renderer.shadow_distance    shadows are drawn up to this distance from
 ///                               the camera (default 100)
+///   renderer.ssao, ssr, dof, auto_exposure, vignette, saturation, contrast,
+///   chromatic_aberration, ssao_intensity, ssao_radius, ssr_intensity,
+///   ssr_max_distance, dof_focus_distance, dof_focus_range, dof_max_blur
+///                               startup values of the matching r.* CVars
+///
+/// Every setting above but hdr, shadow_map_size and anisotropy is also a
+/// console variable (r.exposure, r.tonemap, r.bloom, r.ssao, r.fxaa,
+/// r.shadows...; "help r." lists them), applied from the next frame.
 class ForwardRenderer final : public render::IRenderer {
 public:
     ForwardRenderer(Engine& engine, rhi::IDevice& device);
@@ -123,9 +133,16 @@ private:
     void saveCapture(const std::filesystem::path& path);
     [[nodiscard]] rhi::BindGroupHandle createMaterialBindGroup(const render::MaterialDesc& desc);
     [[nodiscard]] render::RenderSetupContext setupContext();
+    /// r.* console variables (ConsoleVariables.cpp), when a Console service
+    /// exists: registered at the end of initialize(), removed by shutdown().
+    void registerConsoleVariables();
+    void unregisterConsoleVariables();
+    void applyConsoleVariables();
 
     Engine& engine_;
     rhi::IDevice& device_;
+    Console* console_ = nullptr;
+    std::vector<std::string> cvarNames_;
     platform::IWindow* window_ = nullptr;  ///< Null when no window system is loaded.
 
     // Output

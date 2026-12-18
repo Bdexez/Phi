@@ -23,7 +23,10 @@ public:
 private:
     /// Every action and what drives it now, from the [input] bindings: a
     /// rebound key shows as rebound.
-    [[nodiscard]] static std::string helpText(const phi::platform::InputActions* actions, bool studio);
+    /// With `input`, keys are named as the keyboard prints them (Z for the
+    /// forward key on AZERTY).
+    [[nodiscard]] static std::string helpText(const phi::platform::InputActions* actions, bool studio,
+                                              const phi::platform::InputState* input = nullptr);
 
     phi::u32 frames_ = 0;
     phi::f64 seconds_ = 0.0;

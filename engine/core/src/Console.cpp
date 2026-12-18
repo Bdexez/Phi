@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cctype>
 #include <sstream>
 
@@ -129,6 +130,20 @@ bool Console::onChanged(std::string_view name, ChangeCallback callback) {
     return true;
 }
 
+bool Console::addValidator(std::string_view name, Validator validator) {
+    auto it = cvars_.find(std::string(name));
+    if (it == cvars_.end() || !validator) {
+        return false;
+    }
+    it->second.validators.push_back(std::move(validator));
+    return true;
+}
+
+bool Console::remove(std::string_view name) {
+    const std::string key(name);
+    return cvars_.erase(key) > 0 || commands_.erase(key) > 0;
+}
+
 bool Console::hasCVar(std::string_view name) const {
     return cvars_.contains(std::string(name));
 }
@@ -190,6 +205,11 @@ Result<> Console::assignValue(CVarEntry& entry, CVarValue next) {
     }
     if (entry.value == next) {
         return {};
+    }
+    for (const auto& validate : entry.validators) {
+        if (auto accepted = validate(next); !accepted) {
+            return accepted;
+        }
     }
     entry.value = std::move(next);
     for (const auto& cb : entry.listeners) {
@@ -322,7 +342,7 @@ Result<std::string> Console::execute(std::string_view line) {
     } else if (std::holds_alternative<f32>(entry.value)) {
         f32 parsed = 0.0f;
         const auto [ptr, ec] = std::from_chars(arg.data(), arg.data() + arg.size(), parsed);
-        if (ec != std::errc{} || ptr != arg.data() + arg.size()) {
+        if (ec != std::errc{} || ptr != arg.data() + arg.size() || !std::isfinite(parsed)) {
             return fail("expected float value for '{}'", entry.name);
         }
         res = assignValue(entry, parsed);

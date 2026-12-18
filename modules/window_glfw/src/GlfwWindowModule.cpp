@@ -23,6 +23,8 @@
 #include <algorithm>
 #include <array>
 #include <memory>
+#include <string>
+#include <string_view>
 
 namespace phi {
 namespace {
@@ -43,6 +45,38 @@ Key translateKey(int key) {
     return Key::Unknown;
 }
 
+/// The Key named after the one character `name` holds (what the layout
+/// prints on a key), or Unknown.
+Key keyForCharacter(const char* name) {
+    if (name == nullptr || name[0] == '\0' || name[1] != '\0') {
+        return Key::Unknown;  // nothing, or not a single ASCII character
+    }
+    char c = name[0];
+    if (c >= 'a' && c <= 'z') {
+        c = static_cast<char>(c - 'a' + 'A');
+    }
+    // The Key enum names the characters of a US layout by their ASCII codes.
+    const bool named = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                       std::string_view(" ',-./;=[\\]`").find(c) != std::string_view::npos;
+    return named ? static_cast<Key>(static_cast<unsigned char>(c)) : Key::Unknown;
+}
+
+/// What the keyboard layout prints on the key at `key`'s position, in
+/// capitals ("Z" for W on AZERTY); empty for keys printing nothing.
+std::string keyLabel(Key key) {
+    const char* name = glfwGetKeyName(static_cast<int>(key), 0);
+    if (name == nullptr) {
+        return {};
+    }
+    std::string label(name);
+    for (char& c : label) {
+        if (c >= 'a' && c <= 'z') {
+            c = static_cast<char>(c - 'a' + 'A');
+        }
+    }
+    return label;
+}
+
 class GlfwWindow final : public IWindow {
 public:
     GlfwWindow(GLFWwindow* handle, EventBus& events) : handle_(handle), events_(&events) {
@@ -61,10 +95,15 @@ public:
             GlfwWindow& self = from(window);
             self.events_->publish(WindowFocusChanged{&self, focused == GLFW_TRUE});
         });
-        glfwSetCharCallback(handle_, [](GLFWwindow* window, unsigned int codepoint) {
-            from(window).events_->publish(TextInput{static_cast<char32_t>(codepoint)});
+        glfwSetDropCallback(handle_, [](GLFWwindow* window, int count, const char** paths) {
+            GlfwWindow& self = from(window);
+            FilesDropped dropped{&self, {}};
+            for (int i = 0; i < count; ++i) {
+                dropped.paths.emplace_back(paths[i]);
+            }
+            self.events_->publish(dropped);
         });
-        glfwSetKeyCallback(handle_, [](GLFWwindow* window, int key, int, int action, int) {
+        glfwSetKeyCallback(handle_, [](GLFWwindow* window, int key, int scancode, int action, int) {
             const Key translated = translateKey(key);
             if (translated == Key::Unknown) {
                 return;
@@ -72,7 +111,15 @@ public:
             const KeyAction keyAction = action == GLFW_PRESS     ? KeyAction::Press
                                         : action == GLFW_RELEASE ? KeyAction::Release
                                                                  : KeyAction::Repeat;
-            from(window).events_->publish(KeyEvent{translated, keyAction});
+            // GLFW names keys by position; the layout's character is what
+            // shortcuts go by (Ctrl+Z on AZERTY is the key at W).
+            from(window).events_->publish(
+                KeyEvent{translated, keyAction, keyForCharacter(glfwGetKeyName(key, scancode))});
+        });
+        glfwSetCharCallback(handle_, [](GLFWwindow* window, unsigned int codepoint) {
+            EventBus& bus = *from(window).events_;
+            bus.publish(TextInput{static_cast<char32_t>(codepoint)});
+            bus.publish(TextEntered{codepoint});
         });
         glfwSetMouseButtonCallback(handle_, [](GLFWwindow* window, int button, int action, int) {
             if (button < 0 || button >= static_cast<int>(MouseButton::Count)) {
@@ -90,9 +137,11 @@ public:
             int pixelHeight = 0;
             glfwGetWindowSize(window, &windowWidth, &windowHeight);
             glfwGetFramebufferSize(window, &pixelWidth, &pixelHeight);
-            const double scaleX = windowWidth > 0 ? static_cast<double>(pixelWidth) / windowWidth : 1.0;
-            const double scaleY = windowHeight > 0 ? static_cast<double>(pixelHeight) / windowHeight : 1.0;
-            from(window).events_->publish(MouseMoved{x * scaleX, y * scaleY});
+            const Vec2 pixels = toFramebufferPixels(
+                Vec2(static_cast<f32>(x), static_cast<f32>(y)),
+                {static_cast<u32>(std::max(windowWidth, 0)), static_cast<u32>(std::max(windowHeight, 0))},
+                {static_cast<u32>(std::max(pixelWidth, 0)), static_cast<u32>(std::max(pixelHeight, 0))});
+            from(window).events_->publish(MouseMoved{pixels.x, pixels.y});
         });
         glfwSetScrollCallback(handle_, [](GLFWwindow* window, double dx, double dy) {
             from(window).events_->publish(MouseScrolled{dx, dy});
@@ -134,6 +183,10 @@ public:
         if (glfwRawMouseMotionSupported() == GLFW_TRUE) {
             glfwSetInputMode(handle_, GLFW_RAW_MOUSE_MOTION, captured ? GLFW_TRUE : GLFW_FALSE);
         }
+    }
+
+    [[nodiscard]] bool cursorCaptured() const override {
+        return glfwGetInputMode(handle_, GLFW_CURSOR) == GLFW_CURSOR_DISABLED;
     }
 
     void setFullscreen(bool fullscreen) override {
@@ -326,6 +379,7 @@ public:
         engine.services().provide<IWindowSystem>(system_);
 
         input_ = std::make_shared<InputState>(engine.events());
+        input_->setKeyLabeler(keyLabel);
         engine.services().provide<InputState>(input_);
 
         // Reset the per-frame input transitions, then let GLFW publish this

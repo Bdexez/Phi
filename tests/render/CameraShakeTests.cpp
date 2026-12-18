@@ -40,3 +40,26 @@ TEST(CameraShake, TraumaDecaysSmoothlyAndRadialFalloffScalesByDistance) {
     EXPECT_FLOAT_EQ(glm::length(world.get<CameraShake>(nearCam).currentOffset), 0.0f);
     EXPECT_NEAR(world.get<CameraShake>(nearCam).currentRotation.w, 1.0f, 1e-5f);
 }
+
+TEST(CameraShake, ShakesThePointOfViewInTheCameraFrame) {
+    // A camera at (1, 2, 3) turned to look down +X (yaw -90 degrees).
+    const Mat4 eye = glm::translate(Mat4(1.0f), Vec3(1.0f, 2.0f, 3.0f)) *
+                     glm::mat4_cast(glm::angleAxis(glm::radians(-90.0f), Vec3(0.0f, 1.0f, 0.0f)));
+    CameraShake shake;
+    EXPECT_EQ(applyCameraShake(eye, shake), eye);  // at rest: the camera as it is
+
+    // Looking down +X, the camera's right is world +Z.
+    shake.currentOffset = Vec3(0.5f, 0.0f, 0.0f);
+    const Mat4 moved = applyCameraShake(eye, shake);
+    EXPECT_NEAR(moved[3].x, 1.0f, 1e-5f);
+    EXPECT_NEAR(moved[3].y, 2.0f, 1e-5f);
+    EXPECT_NEAR(moved[3].z, 3.5f, 1e-5f);
+
+    // A roll turns the view about its own axis, keeping the position.
+    shake.currentOffset = Vec3(0.0f);
+    shake.currentRotation = glm::angleAxis(0.1f, Vec3(0.0f, 0.0f, 1.0f));
+    const Mat4 rolled = applyCameraShake(eye, shake);
+    EXPECT_NEAR(glm::length(Vec3(rolled[3]) - Vec3(eye[3])), 0.0f, 1e-5f);
+    EXPECT_NEAR(glm::dot(Vec3(rolled[2]), Vec3(eye[2])), 1.0f, 1e-5f);  // still looking the same way
+    EXPECT_LT(glm::dot(Vec3(rolled[1]), Vec3(eye[1])), 0.9999f);        // but tilted
+}

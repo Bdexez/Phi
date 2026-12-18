@@ -3,6 +3,9 @@
 #include <phi/core/Types.hpp>
 #include <phi/platform/KeyCodes.hpp>
 
+#include <string>
+#include <vector>
+
 namespace phi::platform {
 
 class IWindow;
@@ -23,9 +26,26 @@ struct WindowFocusChanged {
     bool focused = false;
 };
 
+/// Files dragged from the desktop and dropped on the window.
+struct FilesDropped {
+    IWindow* window = nullptr;
+    std::vector<std::string> paths;
+};
+
 struct KeyEvent {
-    Key key = Key::Unknown;
+    Key key = Key::Unknown;  ///< The key's position, named after a US layout.
     KeyAction action = KeyAction::Press;
+    /// The key named after the character the keyboard's layout prints on
+    /// it: on a French AZERTY layout, the key at the US W position prints
+    /// Z, so key = W and printed = Z. Unknown when the window cannot tell
+    /// or the character has no Key (then it is taken to be `key`).
+    Key printed = Key::Unknown;
+};
+
+/// A character typed, after the keyboard layout and dead keys did their work
+/// (what a text field shows, unlike KeyEvent, which names physical keys).
+struct TextEntered {
+    u32 codepoint = 0;  ///< Unicode code point.
 };
 
 struct MouseButtonEvent {

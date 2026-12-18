@@ -3,6 +3,7 @@
 #include <phi/platform/EnhancedInput.hpp>
 #include <phi/platform/Events.hpp>
 #include <phi/platform/Input.hpp>
+#include <phi/platform/Window.hpp>
 
 #include <gtest/gtest.h>
 
@@ -35,6 +36,34 @@ TEST(InputState, TracksKeyTransitionsPerFrame) {
     EXPECT_TRUE(input.keyPressed(Key::Space));
     EXPECT_TRUE(input.keyReleased(Key::Space));
     EXPECT_FALSE(input.keyDown(Key::Space));
+}
+
+TEST(InputState, CollectsTypedTextAndKeyRepeatsPerFrame) {
+    EventBus events;
+    InputState input(events);
+
+    input.beginFrame();
+    events.publish(TextEntered{'r'});
+    events.publish(TextEntered{'.'});
+    events.publish(TextEntered{0xe9});     // é: two UTF-8 bytes
+    events.publish(TextEntered{0x20ac});   // €: three
+    events.publish(TextEntered{0x1f600});  // an emoji: four
+    events.publish(TextEntered{'\b'});     // control characters are not text
+    events.publish(TextEntered{0xd800});   // nor lone surrogates
+    EXPECT_EQ(input.typedText(), "r.\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80");
+    input.beginFrame();
+    EXPECT_TRUE(input.typedText().empty());
+
+    // A held key repeats: a text field's Backspace acts on each repeat.
+    events.publish(KeyEvent{Key::Backspace, KeyAction::Press});
+    EXPECT_TRUE(input.keyRepeated(Key::Backspace));
+    input.beginFrame();
+    EXPECT_FALSE(input.keyRepeated(Key::Backspace));
+    EXPECT_FALSE(input.keyPressed(Key::Backspace));
+    events.publish(KeyEvent{Key::Backspace, KeyAction::Repeat});
+    EXPECT_TRUE(input.keyRepeated(Key::Backspace));
+    EXPECT_FALSE(input.keyPressed(Key::Backspace));  // still one press
+    EXPECT_TRUE(input.keyDown(Key::Backspace));
 }
 
 TEST(InputState, TracksMouseButtonTransitionsPerFrame) {
@@ -150,6 +179,33 @@ TEST(InputActions, BindsKeysAndButtonsFromConfiguration) {
     events.publish(MouseButtonEvent{MouseButton::Left, false});
     EXPECT_FALSE(actions.down("fire"));
     EXPECT_TRUE(actions.released("fire"));
+}
+
+TEST(InputActions, BlockedActionsReadAsIdle) {
+    EventBus events;
+    InputState input(events);
+    InputActions actions(input);
+    ASSERT_TRUE(actions.bind("move_forward", "W, LeftStickUp").has_value());
+
+    input.beginFrame();
+    events.publish(KeyEvent{Key::W, KeyAction::Press});
+    ASSERT_TRUE(actions.down("move_forward"));
+
+    // Typing "w" into a console must not walk the player forward.
+    actions.setBlocked(true);
+    EXPECT_TRUE(actions.blocked());
+    EXPECT_FALSE(actions.down("move_forward"));
+    EXPECT_FALSE(actions.pressed("move_forward"));
+    EXPECT_FLOAT_EQ(actions.value("move_forward"), 0.0f);
+    input.beginFrame();
+    events.publish(KeyEvent{Key::W, KeyAction::Release});
+    EXPECT_FALSE(actions.released("move_forward"));
+
+    actions.setBlocked(false);
+    input.beginFrame();
+    events.publish(KeyEvent{Key::W, KeyAction::Press});
+    EXPECT_TRUE(actions.pressed("move_forward"));
+    EXPECT_FLOAT_EQ(actions.value("move_forward"), 1.0f);
 }
 
 TEST(InputActions, RebindingReplacesBindings) {
@@ -315,4 +371,55 @@ TEST(EnhancedInput, Evaluates2DAxesContextPriorityHoldTapAndChordTriggers) {
     enhanced.update(input, 0.016f);
     EXPECT_TRUE(enhanced.triggered("Confirm"));
     EXPECT_FALSE(enhanced.triggered("Jump"));
+}
+
+TEST(InputState, TellsKeyPositionsFromThePrintedLetters) {
+    // A French AZERTY layout: the key at the US W position prints Z, the
+    // one at Z prints W.
+    EventBus events;
+    InputState input(events);
+    input.beginFrame();
+    events.publish(KeyEvent{Key::LeftControl, KeyAction::Press});
+    events.publish(KeyEvent{Key::W, KeyAction::Press, Key::Z});
+    EXPECT_TRUE(input.keyDown(Key::W));           // by position: forward
+    EXPECT_FALSE(input.keyDown(Key::Z));
+    EXPECT_TRUE(input.shortcutPressed(Key::Z));   // by letter: Ctrl+Z
+    EXPECT_TRUE(input.shortcutDown(Key::Z));
+    EXPECT_FALSE(input.shortcutDown(Key::W));
+    EXPECT_TRUE(input.shortcutDown(Key::LeftControl));  // printing nothing: by position
+
+    input.beginFrame();
+    EXPECT_FALSE(input.shortcutPressed(Key::Z));
+    events.publish(KeyEvent{Key::W, KeyAction::Repeat, Key::Z});
+    EXPECT_TRUE(input.shortcutRepeated(Key::Z));
+    // Released (even reported without its letter): no longer held.
+    events.publish(KeyEvent{Key::W, KeyAction::Release});
+    EXPECT_FALSE(input.shortcutDown(Key::Z));
+    EXPECT_FALSE(input.keyDown(Key::W));
+
+    // Losing focus lets go of shortcuts too.
+    events.publish(KeyEvent{Key::Z, KeyAction::Press, Key::W});
+    EXPECT_TRUE(input.shortcutDown(Key::W));
+    events.publish(WindowFocusChanged{nullptr, false});
+    EXPECT_FALSE(input.shortcutDown(Key::W));
+
+    // Labels come from the layout when the window knows it.
+    EXPECT_EQ(input.keyLabel(Key::W), "W");
+    input.setKeyLabeler([](Key key) { return key == Key::W ? std::string("Z") : std::string(); });
+    EXPECT_EQ(input.keyLabel(Key::W), "Z");
+    EXPECT_EQ(input.keyLabel(Key::Space), "Space");  // the labeler had nothing: the key's name
+}
+
+TEST(Window, CursorPositionsBecomeFramebufferPixels) {
+    // A 1280 x 720 window on a display scaled 2x: 2560 x 1440 pixels.
+    const Vec2 scaled = toFramebufferPixels(Vec2(640.0f, 360.0f), {1280, 720}, {2560, 1440});
+    EXPECT_FLOAT_EQ(scaled.x, 1280.0f);
+    EXPECT_FLOAT_EQ(scaled.y, 720.0f);
+    // Fractional scaling (1.25), and unscaled displays.
+    const Vec2 fractional = toFramebufferPixels(Vec2(100.0f, 80.0f), {1024, 768}, {1280, 960});
+    EXPECT_FLOAT_EQ(fractional.x, 125.0f);
+    EXPECT_FLOAT_EQ(fractional.y, 100.0f);
+    EXPECT_EQ(toFramebufferPixels(Vec2(5.0f, 7.0f), {800, 600}, {800, 600}), Vec2(5.0f, 7.0f));
+    // A minimized window (no size) leaves positions as they are.
+    EXPECT_EQ(toFramebufferPixels(Vec2(5.0f, 7.0f), {0, 0}, {0, 0}), Vec2(5.0f, 7.0f));
 }

@@ -7,6 +7,7 @@
 #include <phi/assets/Audio.hpp>
 #include <phi/audio/Mixer.hpp>
 #include <phi/assets/Image.hpp>
+#include <phi/core/Console.hpp>
 #include <phi/core/Engine.hpp>
 #include <phi/core/FileSystem.hpp>
 #include <phi/core/Log.hpp>
@@ -16,6 +17,8 @@
 #include <phi/render/DebugDraw.hpp>
 #include <phi/render/RenderGraph.hpp>
 #include <phi/render/Model.hpp>
+#include <phi/render/ModelLibrary.hpp>
+#include <phi/core/JobSystem.hpp>
 #include <phi/particles/Particles.hpp>
 #include <phi/render/Renderer.hpp>
 #include <phi/render/ResourceNames.hpp>
@@ -37,6 +40,7 @@
 #include <chrono>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -64,6 +68,8 @@ struct TestEngine {
         vfs->mount("engine", fs::executableDirectory() / "assets" / "engine");
         engine->services().provide<VirtualFileSystem>(vfs);
         engine->services().provide<assets::AssetManager>(std::make_shared<assets::AssetManager>(*vfs));
+        console = std::make_shared<Console>();
+        engine->services().provide<Console>(console);
         auto sceneManager = std::make_shared<scene::SceneManager>();
         scenes = sceneManager.get();
         scenes->create("main");
@@ -115,6 +121,7 @@ struct TestEngine {
     }
 
     std::unique_ptr<Engine> engine;
+    std::shared_ptr<Console> console;  ///< Outlives the engine, to check what modules leave in it.
     scene::SceneManager* scenes = nullptr;
     std::string loadError;
     std::string initError;
@@ -655,6 +662,192 @@ TEST(HeadlessEngine, ModelsBecomeEntityTreesSharingGpuResources) {
     EXPECT_EQ(names.material("robot/0"), resources.materials[0]);  // unnamed: its index
     EXPECT_EQ(names.material("robot/default"), resources.defaultMaterial);
     render::releaseModel(test.renderer(), resources);
+}
+
+namespace {
+
+/// Writes a one-triangle glTF named "Tri" with its buffer in "<bin>".
+void writeTriangleModel(const std::filesystem::path& gltf, std::string_view bin) {
+    const f32 positions[] = {0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
+    std::ofstream(gltf.parent_path() / "tri.bin", std::ios::binary)
+        .write(reinterpret_cast<const char*>(positions), sizeof(positions));
+    std::ofstream(gltf) << std::format(R"({{"asset": {{"version": "2.0"}}, "scene": 0, "scenes": [{{"nodes": [0]}}],
+        "nodes": [{{"name": "Tri", "mesh": 0}}], "meshes": [{{"primitives": [{{"attributes": {{"POSITION": 0}}}}]}}],
+        "buffers": [{{"uri": "{}", "byteLength": 36}}], "bufferViews": [{{"buffer": 0, "byteLength": 36}}],
+        "accessors": [{{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                        "min": [0, 0, 0], "max": [1, 1, 0]}}]}})", bin);
+}
+
+}  // namespace
+
+TEST(HeadlessEngine, ModelInstancesImportInTheBackgroundAndComeBackWithTheirScene) {
+    TestEngine test(kNullStack);
+    ASSERT_TRUE(test.ready()) << test.loadError << test.initError;
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() / "phi_model_library_test";
+    std::filesystem::create_directories(folder);
+    writeTriangleModel(folder / "tri.gltf", "tri.bin");
+    writeTriangleModel(folder / "sneaky.gltf", "../tri.bin");
+
+    JobSystem jobs(2);
+    {
+        render::ModelLibrary library(test.renderer(), &jobs);
+        library.setBaseDirectory(folder);
+        ecs::World& world = test.world();
+        const ecs::Entity first = test.scene().createEntity("Crate A");
+        const ecs::Entity second = test.scene().createEntity("Crate B");
+        world.emplace<render::ModelInstance>(first, "tri.gltf");
+        world.emplace<render::ModelInstance>(second, "tri.gltf");
+
+        // Requested on the first update, made once decoded, never blocking.
+        render::updateModelInstances(test.scene(), library);
+        for (int frame = 0; frame < 2000 && !world.has<render::ModelInstanceParts>(first); ++frame) {
+            library.update();
+            render::updateModelInstances(test.scene(), library);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        ASSERT_TRUE(world.has<render::ModelInstanceParts>(first));
+        ASSERT_EQ(world.get<render::ModelInstanceParts>(first).entities.size(), 1u);
+        ASSERT_EQ(world.get<render::ModelInstanceParts>(second).entities.size(), 1u);
+        const ecs::Entity part = world.get<render::ModelInstanceParts>(first).entities[0];
+        EXPECT_EQ(world.get<scene::Name>(part).value, "Tri");
+        EXPECT_TRUE(world.has<scene::Transient>(part));
+        EXPECT_EQ(world.get<scene::Parent>(part).entity, first);
+        // One upload for both instances.
+        EXPECT_EQ(world.get<render::MeshRenderer>(part).mesh,
+                  world.get<render::MeshRenderer>(world.get<render::ModelInstanceParts>(second).entities[0]).mesh);
+
+        // Scene files keep the path, not the parts.
+        scene::ComponentSerializers serializers = scene::ComponentSerializers::withSceneComponents();
+        render::addComponentSerializers(serializers);
+        const std::string text = serializers.save(world);
+        EXPECT_NE(text.find("Model.path = tri.gltf"), std::string::npos) << text;
+        EXPECT_EQ(text.find("Tri"), std::string::npos) << text;
+
+        // Loaded again, the instance gets its parts on the next update.
+        scene::Scene reloaded("reloaded");
+        const auto loaded = serializers.load(reloaded.world(), text);
+        ASSERT_TRUE(loaded.has_value()) << loaded.error().message;
+        render::updateModelInstances(reloaded, library);
+        usize withParts = 0;
+        reloaded.world().view<render::ModelInstanceParts>().each(
+            [&](ecs::Entity, const render::ModelInstanceParts& parts) { withParts += parts.entities.size(); });
+        EXPECT_EQ(withParts, 2u);
+
+        // An override gives one instance its own material; the other keeps the model's.
+        const ecs::Entity secondPart = world.get<render::ModelInstanceParts>(second).entities[0];
+        const render::MaterialHandle shared = world.get<render::MeshRenderer>(secondPart).material;
+        render::MaterialOverride gold;
+        gold.tint = Vec3(1.0f, 0.8f, 0.3f);
+        gold.metallic = 1.0f;
+        world.emplace<render::MaterialOverride>(second, gold);
+        render::updateModelInstances(test.scene(), library);
+        const render::MaterialHandle own = world.get<render::MeshRenderer>(secondPart).material;
+        EXPECT_NE(own, shared);
+        EXPECT_EQ(world.get<render::MeshRenderer>(part).material, shared);
+        EXPECT_EQ(library.instanceMaterialCount(), 1u);
+        // Changed: remade (the old one released); unchanged: left alone.
+        world.get<render::MaterialOverride>(second).roughness = 0.2f;
+        render::updateModelInstances(test.scene(), library);
+        EXPECT_EQ(library.instanceMaterialCount(), 1u);
+        const render::MaterialHandle remade = world.get<render::MeshRenderer>(secondPart).material;
+        render::updateModelInstances(test.scene(), library);
+        EXPECT_EQ(world.get<render::MeshRenderer>(secondPart).material, remade);
+        // Saved with the level.
+        {
+            scene::ComponentSerializers withLook = scene::ComponentSerializers::withSceneComponents();
+            render::addComponentSerializers(withLook);
+            const std::vector<ecs::Entity> chosen{second};
+            const std::string saved = withLook.saveEntities(world, chosen);
+            EXPECT_NE(saved.find("MaterialOverride.tint = 1 0.8 0.3"), std::string::npos) << saved;
+            scene::Scene copy("copy");
+            ASSERT_TRUE(withLook.load(copy.world(), saved).has_value());
+            copy.world().view<render::MaterialOverride>().each([&](ecs::Entity, const render::MaterialOverride& look) {
+                EXPECT_EQ(look, world.get<render::MaterialOverride>(second));
+            });
+        }
+        // Taken away: back to the model's, the instance's released.
+        world.remove<render::MaterialOverride>(second);
+        render::updateModelInstances(test.scene(), library);
+        EXPECT_EQ(world.get<render::MeshRenderer>(secondPart).material, shared);
+        EXPECT_EQ(library.instanceMaterialCount(), 0u);
+        // An overridden instance deleted: its material goes with it.
+        world.emplace<render::MaterialOverride>(second, gold);
+        render::updateModelInstances(test.scene(), library);
+        EXPECT_EQ(library.instanceMaterialCount(), 1u);
+        scene::destroyHierarchy(world, second);
+        render::updateModelInstances(test.scene(), library);
+        EXPECT_EQ(library.instanceMaterialCount(), 0u);
+
+        // Another file replaces the parts; one that cannot load leaves none.
+        world.get<render::ModelInstance>(first).path = "missing.gltf";
+        library.request("missing.gltf");
+        library.finishAll();
+        render::updateModelInstances(test.scene(), library);
+        EXPECT_FALSE(world.alive(part));
+        EXPECT_TRUE(world.get<render::ModelInstanceParts>(first).entities.empty());
+        EXPECT_EQ(library.find("missing.gltf")->state, render::ModelLibrary::State::Failed);
+
+        // A model may only read files in its folder and below.
+        library.request("sneaky.gltf");
+        library.finishAll();
+        const render::ModelLibrary::Entry* sneaky = library.find("sneaky.gltf");
+        ASSERT_NE(sneaky, nullptr);
+        EXPECT_EQ(sneaky->state, render::ModelLibrary::State::Failed);
+        EXPECT_NE(sneaky->error.find("outside"), std::string::npos) << sneaky->error;
+        EXPECT_FALSE(library.loading());
+    }
+    std::filesystem::remove_all(folder);
+}
+
+TEST(HeadlessEngine, ModelLibraryUploadsOneTexturePerFrame) {
+    TestEngine test(kNullStack);
+    ASSERT_TRUE(test.ready()) << test.loadError << test.initError;
+    const std::filesystem::path folder = std::filesystem::temp_directory_path() / "phi_model_upload_test";
+    std::filesystem::create_directories(folder);
+    writeTriangleModel(folder / "tri.gltf", "tri.bin");
+    // The same triangle, with a base color and an emissive image, and the
+    // base color image used again as a normal map (linear: another texture).
+    std::string gltf;
+    {
+        std::ifstream in(folder / "tri.gltf");
+        gltf.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    const assets::ImageData pixel = assets::makeSolidImage(1, 1, {200, 100, 50, 255});
+    for (const char* name : {"a.png", "b.png"}) {
+        const std::vector<u8> png = assets::encodePng(pixel);
+        std::ofstream(folder / name, std::ios::binary).write(reinterpret_cast<const char*>(png.data()),
+                                                             static_cast<std::streamsize>(png.size()));
+    }
+    gltf.replace(gltf.rfind('}'), 1, R"(, "images": [{"uri": "a.png"}, {"uri": "b.png"}],
+        "textures": [{"source": 0}, {"source": 1}],
+        "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}},
+                       "normalTexture": {"index": 0}, "emissiveTexture": {"index": 1}}]})");
+    gltf.replace(gltf.find(R"("attributes")"), 0, R"("material": 0, )");
+    std::ofstream(folder / "textured.gltf") << gltf;
+
+    // Without a JobSystem, request() decodes at once; the upload still
+    // takes one texture per update, then the materials and meshes.
+    render::ModelLibrary library(test.renderer(), nullptr);
+    library.setBaseDirectory(folder);
+    library.request("textured.gltf");
+    EXPECT_TRUE(library.update().empty());
+    EXPECT_TRUE(library.update().empty());
+    EXPECT_TRUE(library.loading());
+    EXPECT_EQ(library.update(), std::vector<std::string>{"textured.gltf"});
+    EXPECT_FALSE(library.loading());
+
+    // Built-in shapes need no file.
+    library.request("shape:cube");
+    library.request("shape:teapot");
+    library.finishAll();
+    ASSERT_EQ(library.find("shape:cube")->state, render::ModelLibrary::State::Ready);
+    EXPECT_EQ(library.find("shape:cube")->resources.meshes.size(), 1u);
+    EXPECT_EQ(library.find("shape:teapot")->state, render::ModelLibrary::State::Failed);
+    const render::ModelLibrary::Entry* entry = library.find("textured.gltf");
+    ASSERT_EQ(entry->state, render::ModelLibrary::State::Ready) << entry->error;
+    ASSERT_EQ(entry->resources.textures.size(), 3u);  // albedo, normal (same image, linear), emissive
+    ASSERT_EQ(entry->resources.materials.size(), 1u);
+    std::filesystem::remove_all(folder);
 }
 
 TEST(HeadlessEngine, ParticlesAreDrawnPerBlendMode) {
@@ -1498,10 +1691,15 @@ TEST(VulkanHeadless, OverlayLinesLandUntouchedOnTheFinalImage) {
     test.renderer().setClearColor(Vec4(0.2f, 0.2f, 0.2f, 1.0f));
     test.populate(3);  // cubes in the middle: the line crosses them too
     auto& debug = test.engine->services().get<render::DebugDraw>();
-    debug.screenLine(Vec2(0.0f, 100.0f), Vec2(320.0f, 100.0f), Vec4(1.0f, 0.0f, 0.0f, 1.0f));
-    debug.screenText(Vec2(4.0f, 4.0f), "FPS", 12.0f, Vec4(0.0f, 1.0f, 0.0f, 1.0f));
     // A filled panel the line crosses: drawn first, under it.
     debug.screenRect(Vec2(140.0f, 90.0f), Vec2(180.0f, 120.0f), Vec4(0.0f, 0.0f, 1.0f, 1.0f));
+    debug.screenLine(Vec2(0.0f, 100.0f), Vec2(320.0f, 100.0f), Vec4(1.0f, 0.0f, 0.0f, 1.0f));
+    debug.screenText(Vec2(4.0f, 4.0f), "FPS", 12.0f, Vec4(0.0f, 1.0f, 0.0f, 1.0f));
+    // Text, then a panel drawn over it (a console over a game's HUD): the
+    // panel hides the text, and text drawn after it shows on top again.
+    debug.screenText(Vec2(200.0f, 150.0f), "HIDDEN", 12.0f, Vec4(0.0f, 1.0f, 0.0f, 1.0f));
+    debug.screenRect(Vec2(195.0f, 145.0f), Vec2(300.0f, 170.0f), Vec4(0.0f, 0.0f, 0.0f, 1.0f));
+    debug.screenLine(Vec2(195.0f, 165.0f), Vec2(300.0f, 165.0f), Vec4(1.0f, 1.0f, 0.0f, 1.0f));
 
     // A later panel must cover older lettering, including its strokes.
     debug.screenText({210, 4}, "HIDDEN", 12, Vec4(1, 0, 0, 1));
@@ -1550,6 +1748,15 @@ TEST(VulkanHeadless, OverlayLinesLandUntouchedOnTheFinalImage) {
     }
     EXPECT_EQ(pixel(250, 22)[1], 255);
     EXPECT_TRUE(debug.overlayBoundaries().empty());
+
+    // Nothing of the covered text shows through the panel drawn after it.
+    for (u32 y = 146; y <= 163; ++y) {
+        for (u32 x = 196; x <= 299; ++x) {
+            ASSERT_LT(pixel(x, y)[1], 8) << x << ", " << y;
+        }
+    }
+    EXPECT_EQ(pixel(250, 165)[0], 255);  // the line drawn after the panel
+    EXPECT_EQ(pixel(250, 165)[1], 255);
     EXPECT_EQ(test.device().validationErrorCount(), 0u);
     test.engine->shutdown();
 }
@@ -3308,4 +3515,99 @@ TEST(VulkanHeadless, GraphPoolReusesResourcesOnlyAfterTheirFrameSlotRetires) {
     EXPECT_EQ(pool.bufferCount(), slots);
     pool.clear(device);
     EXPECT_EQ(device.validationErrorCount(), 0u);
+}
+
+TEST(HeadlessEngine, RendererRegistersConsoleVariablesAndRemovesThemOnShutdown) {
+    Config config;
+    config.set("renderer.hdr", "true");
+    config.set("renderer.ssao", "true");
+    config.set("renderer.tonemap", "agx");
+    TestEngine test({"window_null", "rhi_null", "renderer_forward"}, config);
+    ASSERT_TRUE(test.ready()) << test.loadError << test.initError;
+    const std::shared_ptr<Console> console = test.console;
+
+    // Startup values come from the renderer.* configuration.
+    EXPECT_TRUE(console->getBool("r.ssao"));
+    EXPECT_EQ(console->getString("r.tonemap"), "agx");
+    EXPECT_FLOAT_EQ(console->getFloat("r.exposure"), 1.0f);
+    EXPECT_GE(console->complete("r.").size(), 20u);
+
+    // Values outside what the renderer takes are refused, and say why.
+    const auto badTonemap = console->execute("r.tonemap filmic");
+    ASSERT_FALSE(badTonemap.has_value());
+    EXPECT_NE(badTonemap.error().message.find("aces"), std::string::npos);
+    EXPECT_FALSE(console->execute("r.bloom.intensity 3").has_value());
+    EXPECT_TRUE(console->execute("r.ssr 1").has_value());
+    test.populate(1);
+    test.engine->tick();  // renders with the new settings
+
+    test.engine->shutdown();
+    EXPECT_FALSE(console->hasCVar("r.ssao"));
+    EXPECT_TRUE(console->complete("r.").empty());
+}
+
+TEST(VulkanHeadless, ConsoleVariablesChangeTheImageWhileRunning) {
+    Config config;
+    config.set("rhi.validation", "true");
+    config.set("renderer.hdr", "true");
+    config.set("renderer.bloom", "false");
+    config.set("renderer.antialiasing", "none");
+    config.set("renderer.tonemap", "none");
+    log::setLevel(log::Level::Warn);
+    TestEngine test({"window_null", "rhi_vulkan", "renderer_forward"}, config);
+    log::setLevel(log::Level::Info);
+    if (!test.ready()) {
+        GTEST_SKIP() << "Vulkan is not available here: " << test.loadError << test.initError;
+    }
+    test.populate(0);  // camera at z = 6 looking down -Z
+    const ecs::Entity sun = test.scene().createEntity("sun");
+    test.world().emplace<render::DirectionalLight>(
+        sun, render::DirectionalLight{.direction = Vec3(0.0f, 0.0f, -1.0f),
+                                      .color = Vec3(1.0f),
+                                      .intensity = 1.0f,
+                                      .ambient = Vec3(0.0f),
+                                      .castShadows = false});
+    render::MaterialDesc red;
+    red.baseColor = Vec4(0.8f, 0.1f, 0.05f, 1.0f);
+    red.specular = 0.0f;
+    const ecs::Entity wall = test.scene().createEntity("wall");
+    test.world().get<scene::Transform>(wall).scale = Vec3(20.0f, 20.0f, 1.0f);
+    test.world().emplace<render::MeshRenderer>(wall, test.renderer().createMesh(assets::makeCube()),
+                                               test.renderer().createMaterial(red));
+
+    const auto center = [&]() -> std::array<int, 3> {
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "phi_tests_cvars.png";
+        test.renderer().requestScreenshot(path);
+        test.engine->tick();
+        const auto png = fs::readBinaryFile(path);
+        std::filesystem::remove(path);
+        const auto image = png ? assets::decodePng(*png) : Result<assets::ImageData>{};
+        if (!image) {
+            return {-1, -1, -1};
+        }
+        const u8* pixel = image->pixels.data() + ((image->height / 2) * image->width + image->width / 2) * 4;
+        return {pixel[0], pixel[1], pixel[2]};
+    };
+
+    test.engine->tick();
+    const auto lit = center();
+    ASSERT_GT(lit[0], 60);
+    EXPECT_GT(lit[0], lit[1] + 40);  // red
+
+    // Same scene, same frame setup: only the console changed.
+    ASSERT_TRUE(test.console->execute("r.exposure 0.25").has_value());
+    const auto darker = center();
+    EXPECT_LT(darker[0], lit[0] - 30);
+
+    ASSERT_TRUE(test.console->execute("r.exposure 1").has_value());
+    ASSERT_TRUE(test.console->execute("r.saturation 0").has_value());
+    const auto gray = center();
+    EXPECT_NEAR(gray[0], gray[1], 3);
+    EXPECT_NEAR(gray[1], gray[2], 3);
+
+    // Turning FXAA on at run time makes its target on the next frame.
+    ASSERT_TRUE(test.console->execute("r.fxaa 1").has_value());
+    const auto smoothed = center();
+    EXPECT_NEAR(smoothed[0], gray[0], 3);
+    EXPECT_EQ(test.device().validationErrorCount(), 0u);
 }

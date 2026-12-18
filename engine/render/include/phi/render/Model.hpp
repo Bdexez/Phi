@@ -15,6 +15,8 @@ namespace phi::render {
 struct ModelResources {
     std::vector<std::vector<MeshHandle>> meshes;  ///< Per mesh, per primitive.
     std::vector<MaterialHandle> materials;
+    /// What each of `materials` was made from (textures included).
+    std::vector<MaterialDesc> materialDescs;
     MaterialHandle defaultMaterial;  ///< For primitives without one.
     std::vector<TextureHandle> textures;
     /// Resolved PBR inputs, including texture bindings, for local variants.
@@ -31,6 +33,24 @@ struct ModelResources {
 /// "<prefix>/<material name or index>", "<prefix>/default".
 [[nodiscard]] ModelResources uploadModel(IRenderer& renderer, const assets::ModelData& model,
                                          ResourceNames* names = nullptr, std::string_view prefix = {});
+
+/// A texture uploadModel makes: one of the model's images, in the color
+/// space a material uses it in.
+struct ModelTexture {
+    i32 image = -1;
+    TextureColorSpace space = TextureColorSpace::Srgb;
+    bool operator==(const ModelTexture&) const = default;
+};
+/// The textures uploadModel makes for `model`, in order.
+[[nodiscard]] std::vector<ModelTexture> modelTextures(const assets::ModelData& model);
+[[nodiscard]] TextureHandle createModelTexture(IRenderer& renderer, const assets::ModelData& model,
+                                               const ModelTexture& texture);
+/// uploadModel with its textures made already (createModelTexture for each
+/// of modelTextures(model), in order), so that uploading a large model can
+/// be spread over several frames.
+[[nodiscard]] ModelResources uploadModel(IRenderer& renderer, const assets::ModelData& model,
+                                         std::vector<TextureHandle> textures, ResourceNames* names = nullptr,
+                                         std::string_view prefix = {});
 void releaseModel(IRenderer& renderer, ModelResources& resources);
 
 /// Creates an entity per node of the model's scene under one root entity

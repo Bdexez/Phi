@@ -88,6 +88,9 @@ bool InputActions::has(std::string_view action) const {
 }
 
 bool InputActions::any(std::string_view action, bool (InputActions::*test)(const Binding&) const) const {
+    if (blocked_) {
+        return false;
+    }
     const auto it = actions_.find(action);
     if (it == actions_.end()) {
         return false;
@@ -176,6 +179,9 @@ bool InputActions::wasReleased(const Binding& binding) const {
 
 f32 InputActions::value(std::string_view action) const {
     f32 strongest = 0.0f;
+    if (blocked_) {
+        return strongest;
+    }
     if (const auto it = actions_.find(action); it != actions_.end()) {
         for (const Binding& binding : it->second) {
             strongest = std::max(strongest, strength(binding));

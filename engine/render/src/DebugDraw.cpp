@@ -53,6 +53,8 @@ constexpr Glyph kGlyphs[] = {
         {'Y', "0,6 2,3 4,6|2,3 2,0"},
         {'Z', "0,6 4,6 0,0 4,0"},
         {'.', "2,0 2,1"},
+        {',', "2,1 2,0 1,-1"},
+        {'\'', "2,6 2,4"},
         {',', "2,1 1,-1"},
         {':', "2,1 2,2|2,4 2,5"},
         {';', "2,4 2,5|2,1 1,-1"},
@@ -150,8 +152,12 @@ void DebugDraw::text(const Vec3& origin, std::string_view text, f32 height, cons
 }
 
 void DebugDraw::screenLine(const Vec2& from, const Vec2& to, const Vec4& color) {
+    if (overlayBatches_.empty()) {
+        overlayBatches_.emplace_back();
+    }
     overlay_.push_back({Vec3(from, 0.0f), color});
     overlay_.push_back({Vec3(to, 0.0f), color});
+    overlayBatches_.back().lineVertices += 2;
 }
 
 void DebugDraw::screenRect(const Vec2& min, const Vec2& max, const Vec4& color) {
@@ -159,15 +165,25 @@ void DebugDraw::screenRect(const Vec2& min, const Vec2& max, const Vec4& color) 
     const Vec3 b(max.x, min.y, 0.0f);
     const Vec3 c(max.x, max.y, 0.0f);
     const Vec3 d(min.x, max.y, 0.0f);
+    // On top of the lines drawn so far: a new batch.
+    if (overlayBatches_.empty() || overlayBatches_.back().lineVertices > 0) {
+        overlayBatches_.emplace_back();
+    }
     for (const Vec3& corner : {a, b, c, a, c, d}) {
         overlayTriangles_.push_back({corner, color});
     }
+    overlayBatches_.back().triangleVertices += 6;
 }
 
 void DebugDraw::screenText(const Vec2& position, std::string_view text, f32 height, const Vec4& color) {
+    if (overlayBatches_.empty()) {
+        overlayBatches_.emplace_back();
+    }
+    const usize before = overlay_.size();
     // Pixel rows grow downward: letters stand toward -y.
     writeText(overlay_, Vec3(position.x, position.y + height, 0.0f), text, height, color, Vec3(1.0f, 0.0f, 0.0f),
               Vec3(0.0f, -1.0f, 0.0f));
+    overlayBatches_.back().lineVertices += static_cast<u32>(overlay_.size() - before);
 }
 
 void DebugDraw::writeText(std::vector<Vertex>& out, const Vec3& origin, std::string_view text, f32 height,

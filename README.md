@@ -8,17 +8,17 @@ The project separates engine interfaces from their implementations: windowing, g
 
 ## Features
 
-- **Modular core:** plugin loading, module dependency resolution, a service registry, an event bus, INI configuration, a JSON reader/writer, a C++23 runtime reflection registry (`phi::reflect`), hierarchical `GameplayTag`s, a re-entrant handle-based `TimerManager`, and a runtime `Console` (typed CVars, commands, change listeners, autocomplete).
+- **Modular core:** plugin loading, module dependency resolution, a service registry, an event bus, INI configuration, a JSON reader/writer, a C++23 runtime reflection registry (`phi::reflect`), hierarchical `GameplayTag`s, a re-entrant handle-based `TimerManager` ticked in game time by every application, and a runtime `Console` (typed, validated CVars, commands, change listeners, autocomplete) with an in-game overlay and live `r.*` rendering CVars.
 - **Simulation loop:** ordered execution phases, fixed timestep updates, and a multithreaded job system.
 - **ECS and scenes:** entities with generational handles, typed views, per-world Subsystems (`emplaceSubsystem<T>`), hierarchical transforms, SAH `DynamicBvh`, `Prefab` assets with field overrides, spatial additive `LevelStreamingVolume` / `LevelStreamer`, Centripetal Catmull-Rom 3D `Spline`s with arc-length LUT & `SplineFollower`, versioned `SaveGameManager` (atomic writes + FNV-1a checksums), and a UE5-style Gameplay Ability System (`AttributeSet`, `GameplayEffect`, `GameplayAbility`, `AbilitySystemComponent`).
-- **3D rendering (UE5-inspired Forward+ PBR):** Cook-Torrance GGX PBR materials (metallic/roughness, normal, occlusion, emissive, alpha-mask cutout + alpha-tested shadows, double-sided), `SkyLight` IBL + `ExponentialHeightFog`, physical Rayleigh/Mie `atmosphere.glsl`, Forward+ 3D froxel clustered light culling compute grid (up to 1024 dynamic point lights + 8 spot lights with 4 shadowed + 4-cascade CSM sun shadows), GPU skeletal skinning (`SkinnedMesh`) with animated shadows, GPU-instanced `InstancedMesh` foliage/prop batching, depth-projected `Decal` volumes, GPU compute particles (`GpuParticleEmitter`, Niagara foundation), screen-size mesh `LodGroup`s, `RenderGraph` (RDG with dead-pass culling & resource aliasing), trauma-based `CameraShake`, and HDR post-processing (`PostProcessVolume` spatial blending, half-res SSAO + bilateral blur, half-res Screen-Space Reflections `ssr.frag`, Cinematic Depth of Field `dof.frag`, compute luminance histogram auto-exposure, bloom, ACES/AgX/Reinhard tone mapping, color grading, vignette, chromatic aberration, and FXAA).
+- **3D rendering (UE5-inspired Forward+ PBR):** Cook-Torrance GGX PBR materials (metallic/roughness, normal, occlusion, emissive, alpha-mask cutout + alpha-tested shadows, double-sided), `SkyLight` IBL + `ExponentialHeightFog`, physical Rayleigh/Mie `atmosphere.glsl`, Forward+ 3D froxel clustered light culling compute grid (up to 1024 dynamic point lights + 8 spot lights with 4 shadowed + 4-cascade CSM sun shadows), GPU skeletal skinning (`SkinnedMesh`) with animated shadows, GPU-instanced `InstancedMesh` foliage/prop batching, depth-projected `Decal` volumes, GPU compute particles (`GpuParticleEmitter`, Niagara foundation), screen-size mesh `LodGroup`s, `RenderGraph` (RDG with dead-pass culling & resource aliasing), trauma-based `CameraShake` (applied to the rendered view, never to the camera entity), and HDR post-processing (`PostProcessVolume` spatial blending, half-res SSAO + bilateral blur, half-res Screen-Space Reflections `ssr.frag`, Cinematic Depth of Field `dof.frag`, compute luminance histogram auto-exposure, bloom, ACES/AgX/Reinhard tone mapping, color grading, vignette, chromatic aberration, and FXAA).
 - **Vulkan 1.3 backend:** dynamic rendering, synchronization2, compute pipelines, storage textures, indirect draw/dispatch, buffer readback, Vulkan Memory Allocator, mipmap generation, anisotropic filtering, and PNG screenshots.
 - **Physics:** rigid bodies with gravity, sphere, oriented box, and `CapsuleCollider`s, `CollisionFilter` channels, `DistanceConstraint`s (rods/ropes/springs), tumbling dynamic boxes, triggers, 3D BVH broadphase & `SpatialIndex`, `raycast`, `sphereCast` sweeps, `overlapSphere`, a collide-and-slide character controller with stair step-up, and a `SpringArm` third-person camera boom with collision probe and lag interpolation.
 - **Audio:** a software mixer with any number of voices, resampling, pitch, looping, 3D panning/attenuation, weighted non-repeating `SoundCue`s, and spatial `AudioVolume` dampening zones.
 - **Particles:** emitters with rates and bursts, cones, gravity, drag, and colors and sizes over life, drawn as soft additive or blended sprites.
 - **Animation & Input:** glTF keyframe animations (linear, step, cubic spline), smooth crossfade pose blending, `AnimNotify` events, `AnimationStateMachine`, glTF skeletal skins, analytical Two-Bone & Aim IK solvers (`solveTwoBoneIk`, `solveAimIk`), multi-track `LevelSequence` / `SequencePlayer` cinematic timelines, and UE5-style `EnhancedInput` (prioritized contexts, modifiers, triggers).
 - **AI:** `NavGrid` 8-way A* pathfinding with terrain costs and LOS path smoothing, `NavAgent` steering, typed `Blackboard`, reactive `BehaviorTree` (`Selector`, `Sequence`, `Parallel`, `Inverter`, `Cooldown`, `Condition`, `Action`), `PerceptionComponent` (Sight cone hysteresis, Hearing noise events, memory decay), and Environment Query System (`EqsQuery` Donut/Grid generators & weighted tactical tests).
-- **Assets:** a virtual file system, asset caching, glTF 2.0 (`.gltf`, `.glb`), OBJ, PNG, TGA, WAV, and SPIR-V loaders, procedural cubes/planes/spheres/textures/tones, and `Heightfield` terrain (Landscape foundation with FBM generation, smooth-normal mesh building, and raycasting).
+- **Assets:** a virtual file system, asset caching, glTF 2.0 (`.gltf`, `.glb`), OBJ, PNG, baseline JPEG, TGA, WAV, and SPIR-V loaders, procedural cubes/planes/spheres/textures/tones, and `Heightfield` terrain (Landscape foundation with FBM generation, smooth-normal mesh building, and raycasting).
 - **Tools:** debug lines, shapes and text in the world or on screen, immediate-mode UI with reflection-driven Property Inspector, per-task CPU and per-pass GPU timings, Chrome/Perfetto traces of whole runs, hot reloading of changed files, and robustness tests fuzzing every loader.
 - **Headless execution:** offscreen Vulkan rendering or a `null` graphics backend for tests without a GPU.
 
@@ -38,12 +38,13 @@ engine/
 ├── animation/  Keyframe animation, crossfading, notifies, and state machines
 ├── particles/  Particle emitters and simulation
 ├── render/     Rendering interfaces, RenderGraph, PBR/post/LOD/skinning components
-├── ui/         Immediate-mode UI and reflection-driven Property Inspector
+├── ui/         Immediate-mode UI, reflection-driven Property Inspector, console and stats overlays
 ├── physics/    Rigid bodies, sphere/box/capsule colliders, constraints, and BVH spatial queries
 ├── ai/         A* NavGrid pathfinding, NavAgent, Blackboard, and BehaviorTree
+├── editor/     In-game level editor: picking, transform gizmo, Outliner, Details panel, undo
 └── app/        Configuration, initialization, and application loop
 modules/        Implementations of engine interfaces
-samples/        3D sandbox and sample shaders
+samples/        3D sandbox, nature scene, level editor, benchmark and sample shaders
 tests/          Unit and integration tests
 cmake/          Helpers for building libraries, modules, and shaders
 ```
@@ -129,11 +130,13 @@ The demo features a textured ground plane, a sphere, animated cubes, and two moo
 | `F5` / `F9` | Save the scene to `sandbox_scene.ini` / load it back. |
 | `F6` | Toggle a flashlight (a spot light carried by the camera, casting shadows). |
 | `F7` | Reload shaders. The sandbox also does it by itself once they are rebuilt (`cmake --build build`), and reloads `models/lamp.gltf` when the file changes. |
-| `F8` | Throw a bouncing ball (rigid-body physics); impacts are heard where they happen, as loud as they are hard. |
+| `B` | Throw a bouncing ball (rigid-body physics); impacts are heard where they happen, as loud as they are hard. |
+| `F8` | Open or close the level editor (the game pauses): click to select, drag the gizmo's handles to move (`W`) or rotate (`E`) on a grid, edit components in the Details panel, pick objects in the Outliner, fly with the right mouse button and `W A S D Q E`, `F` to frame the selection, `Ctrl+Z` / `Ctrl+Y` to undo / redo, `Ctrl+S` to save the scene. |
 | `F10` / `Delete` | Duplicate the selected object, with everything attached to it / delete it. |
 | `C` | Throw a tumbling crate (a dynamic box). |
 | `G` | Walk instead of flying: the camera gets a body that falls, walks on what it stands on (collide and slide), rides the moving platform, and jumps with `Space`; `G` again to fly. |
 | `F12` | Toggle the stats panel: frame rate, GPU time, entity and voice counts. |
+| `` ` `` / `²` (the key left of `1`) | Open the console: type a CVar or a command (`r.ssao 1`, `r.tonemap agx`, `slomo 0.25`, `camera.shake 0.8`, `help r.`), `Tab` to complete, `Up`/`Down` for history, `Escape` to close. The game ignores the keyboard while it is open. |
 | `F11` | Toggle fullscreen (or start with `window.fullscreen = true`). |
 | `Escape` | Quit. |
 
@@ -170,6 +173,34 @@ To run the simulation alone, load only the virtual window module:
 ```sh
 ./build/bin/sandbox --modules window_null --frames 120
 ```
+
+### The nature scene
+
+`nature` builds a whole valley in code, with no asset file, to show what the renderer can draw: a heightfield terrain painted from its slope, height and water, about 30,000 grass tufts, flowers and reeds swaying in gusts of wind, pines, oaks and birches with alpha-masked leaf cards, bushes, rocks, a lake, a campfire with flames, embers and smoke, and fireflies. A day and night cycle moves the sun and the moon and drives the sky (scattering, stars), the sky light and the height fog (morning mist).
+
+```sh
+./build/bin/nature                            # a guided tour at the golden hour
+./build/bin/nature --set nature.hour=22.5     # night: stars, campfire, fireflies
+./build/bin/nature --set nature.grass_density=0.5 --set nature.grass_distance=50   # lighter
+```
+
+Plants are GPU-instanced (`InstancedMesh`) and grouped in 16 m chunks: only the grass near the camera is drawn, and the wind shears each instance's transform on the job system every frame.
+
+| Control | Action |
+| --- | --- |
+| `W` `A` `S` `D` (by position: `Z` `Q` `S` `D` on AZERTY), `Space` / `E`, `Ctrl` / `Q` | Move; any of them leaves the tour. |
+| Hold the right mouse button | Look around. |
+| `Left Shift` | Move faster. |
+| `C` | Take the guided tour again (a Catmull-Rom spline around the lake). |
+| `G` | Walk on the ground, or fly. |
+| `T` | Time-lapse: an hour every four seconds. |
+| `Page Up` / `Page Down` | Later / earlier. |
+| `1` `2` `3` `4` | Dawn, noon, sunset, night. |
+| `V` | Wind: calm, breeze, gale. |
+| `H` / `F1` | Hide the HUD / list the controls. |
+| `F2` | Screenshot. |
+
+The console's `time 6.5` command sets the hour; the renderer's CVars (`r.ssao 0`, `r.tonemap agx`, `stat`) work as in every application.
 
 ### The benchmark
 
@@ -223,11 +254,56 @@ The scene is rendered in HDR and tone mapped for display: `renderer.exposure` sc
 | `--headless` | Use the virtual window module. |
 | `--frames <n>` | Stop after the given number of frames. |
 | `--screenshot <file>` | Save a PNG screenshot; limits the run to three frames if no frame limit is set. |
+| `--exec "<line>; <line>"` | Run console lines once the application has started (repeatable; also `console.exec` in the INI file), e.g. `--exec "r.ssao 1; slomo 0.5"`. |
 | `--trace <file>` | Record every frame, phase and task, and the job system's work on each worker thread, as a timeline in Chrome trace JSON: open it in [ui.perfetto.dev](https://ui.perfetto.dev) to find what made a frame slow. |
 | `--log-level <level>` | Choose from `trace`, `debug`, `info`, `warn`, `error`, and `off`. |
 | `--log-file <file>` | Also write the log to a file (`log.file`), flushed line by line. |
 | `--strict` | Return exit code `3` if the graphics backend reports validation errors. |
 | `--help` | Show usage information. |
+
+### Console and CVars
+
+Every application has a console (`Application::console()`, also the `phi::Console` service). It holds typed console variables and commands, as in UE5:
+
+- the engine's commands: `quit`, `slomo <scale>`, `pause`, `log.level <level>`, `camera.shake <trauma>`, `editor`, `stat unit` / `stat gpu` / `stat tasks` / `stat none`, and `help [prefix]` / `reset <cvar>`;
+- the renderer's `r.*` CVars, each starting from its `renderer.*` key and applied from the next frame: `r.exposure`, `r.tonemap` (`aces`, `agx`, `reinhard`, `none`), `r.bloom` / `r.bloom.intensity`, `r.ssao` / `r.ssao.intensity` / `r.ssao.radius`, `r.ssr` / `r.ssr.intensity` / `r.ssr.max_distance`, `r.dof` / `r.dof.focus_distance` / `r.dof.focus_range` / `r.dof.max_blur`, `r.auto_exposure`, `r.vignette`, `r.saturation`, `r.contrast`, `r.chromatic_aberration`, `r.fxaa`, `r.shadows`, `r.shadow_distance`. Values outside what the renderer accepts are refused with the accepted range;
+- the game's own, registered in `onStart` with `console().registerFloat("game.speed", 1.0f, "...")` and `onChanged`.
+
+With a window, the key left of `1` (`console.key`, default `GraveAccent`; `console.enabled=false` turns it off) opens the console in game; it shows the log, suggests matching names with their values, and blocks the game's input actions while open. Without one, `--exec` runs the same lines:
+
+```sh
+./build/bin/sandbox --headless --exec "r.ssao 1; r.vignette 0.3" --screenshot /tmp/phi-ssao.png
+```
+
+`stat unit` shows, in the top-right corner, the frame time (with frames per second and the slowest frame of the last two seconds), the CPU time of the game and of rendering, the GPU time, and draw and triangle counts; `stat gpu` adds each render pass's GPU time and `stat tasks` the slowest CPU tasks. Each toggles; `stat none` hides them:
+
+```sh
+./build/bin/sandbox --headless --frames 120 --exec "stat unit; stat gpu" --screenshot /tmp/phi-stats.png
+```
+
+### Level editor
+
+With a window, `F8` (`editor.key`; `editor.enabled=false` turns it off) or the `editor` console command opens the level editor over the running game, which pauses until it closes. Click an object, or pick it in the Outliner, to select it; drag the gizmo's handles to move it along a world axis (`W`) or turn it about one (`E`), snapped to 0.25 m or 15 degrees while Snap is ticked; edit its components in the Details panel (the wheel scrolls it when it is taller than the window), or add a material, a light, a Rotator or a Collectible with its `+` buttons. Hold the right mouse button to fly (`W A S D`, `Q` / `E` down and up, `Shift` faster, the wheel sets the speed), and press `F` to frame the selection. `Add...` places cubes, spheres, planes and lights; a `.gltf` / `.glb` dropped on the window, or `import <file>` in the console, places a model, loaded in the background so the editor keeps responding. `Ctrl+D` duplicates, `Delete` deletes, and each change is one step for `Ctrl+Z` / `Ctrl+Y`. `Ctrl+S` saves the level; a star on the Save button means unsaved edits, and closing the window then asks to close again. Shortcuts go by the letter printed on the key (`Ctrl+Z` is the Z key on AZERTY too), flying by the key's position (`Z Q S D` on AZERTY); the toolbar shows the keys of the current layout.
+
+### Build a level
+
+`level_editor` opens a level file in the editor; a new file starts as a ground under a sun and a sky:
+
+```bash
+cd build/bin
+./level_editor --level assets/level_editor/my_level.ini
+```
+
+In its console (the key left of `1`), `import models/crate.gltf` places the textured crate that ships with it (relative names are looked for in the level's folder too); `Ctrl+D` copies it, the Details panel tints it (`+ Material`) and makes it spin (`+ Rotator`) or collectible (`+ Collectible`). `Ctrl+S` saves; the next `./level_editor --level ...` opens the level as it was saved. `F8` plays it from a copy, as UE5's Play in Editor does: walk with `W A S D` (by position), look with the right mouse button, pick up the collectibles, then `F8` brings the level back as it was before playing. Any application can open a level with `--level <file>` (`level.file`), and `save [file]` / `open <file>` in the console; `editor.play_snapshot=true` gives it the same play-from-a-copy.
+
+Applications show their own components in the Details panel by reflecting them:
+
+```cpp
+if (editor::Editor* editing = levelEditor()) {
+    editing->components().add<Spin>("Spin").property("speed", &Spin::speed).range(-10.0, 10.0);
+    editing->onSave = [this] { saveLevel(); };
+}
+```
 
 Request Vulkan diagnostics during a headless run:
 
@@ -264,7 +340,7 @@ With GoogleTest installed and `PHI_BUILD_TESTS=ON`:
 ctest --test-dir build --output-on-failure
 ```
 
-Tests cover the core, plugin loading, ECS, assets, scenes, physics, audio, animation, and renderer integration with the `null` and Vulkan backends. Vulkan tests run offscreen and are skipped if no usable Vulkan device is available. Robustness tests feed tens of thousands of deterministic corruptions of valid files to every loader of outside data (PNG, TGA, WAV, OBJ, glTF, JSON, config and scene files, then a few physics steps over what loaded); they must never crash or throw, which the `asan` preset checks down to memory accesses and undefined behavior (any UBSan report, float-to-integer overflows included, fails the run). Leaks fail it too; [`tests/sanitizers/lsan.supp`](tests/sanitizers/lsan.supp) only silences leaks inside system libraries, such as PipeWire's when the OpenAL test opens a desktop's audio device. The `tsan` preset runs the same tests under ThreadSanitizer, for races between the job system's threads, the audio thread and the game; [`tests/sanitizers/tsan.supp`](tests/sanitizers/tsan.supp) likewise silences only OpenAL's and PipeWire's own threads.
+Tests cover the core, plugin loading, ECS, assets, scenes, physics, audio, animation, and renderer integration with the `null` and Vulkan backends. Vulkan tests run offscreen and are skipped if no usable Vulkan device is available. Robustness tests feed tens of thousands of deterministic corruptions of valid files to every loader of outside data (PNG, JPEG, TGA, WAV, OBJ, glTF, JSON, config and scene files, then a few physics steps over what loaded); they must never crash or throw, which the `asan` preset checks down to memory accesses and undefined behavior (any UBSan report, float-to-integer overflows included, fails the run). Leaks fail it too; [`tests/sanitizers/lsan.supp`](tests/sanitizers/lsan.supp) only silences leaks inside system libraries, such as PipeWire's when the OpenAL test opens a desktop's audio device. The `tsan` preset runs the same tests under ThreadSanitizer, for races between the job system's threads, the audio thread and the game; [`tests/sanitizers/tsan.supp`](tests/sanitizers/tsan.supp) likewise silences only OpenAL's and PipeWire's own threads.
 
 If GoogleTest is missing, CMake prints a warning and continues configuration without building the tests.
 

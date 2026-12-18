@@ -106,7 +106,8 @@ Result<> PostProcess::create(rhi::IDevice& device, assets::AssetManager& assets,
         rhi::BindGroupEntry expEntry;
         expEntry.binding = 1;
         expEntry.buffer = exposureBuffer_;
-        adaptGroup.entries = {histEntry, expEntry};
+        adaptGroup.entries.push_back(histEntry);
+        adaptGroup.entries.push_back(expEntry);
         adaptGroup.debugName = "histogram adapt inputs";
         histogramAdaptInputs_ = device.createBindGroup(adaptGroup);
     }
@@ -282,8 +283,9 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
         wantSsr && (!ssrTarget_.valid() || boundDepth_ != depthTarget);
     const bool needDofAllocation =
         wantDof && (!dofTarget_.valid() || boundDepth_ != depthTarget);
+    const bool needFxaaAllocation = settings_.antialiasing && !toneMapped_.valid();
     if (scene_.valid() && sceneExtent_ == extent && !needBloomAllocation &&
-        !needSsaoAllocation && !needSsrAllocation && !needDofAllocation) {
+        !needSsaoAllocation && !needSsrAllocation && !needDofAllocation && !needFxaaAllocation) {
         return scene_;
     }
     releaseTargets(device);
@@ -350,7 +352,8 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
         depthEntry.binding = 1;
         depthEntry.texture = depthTarget;
         depthEntry.sampler = depthSampler_;
-        ssrGroup.entries = {colorEntry, depthEntry};
+        ssrGroup.entries.push_back(colorEntry);
+        ssrGroup.entries.push_back(depthEntry);
         ssrGroup.debugName = "ssr inputs";
         ssrInputs_ = device.createBindGroup(ssrGroup);
     }
@@ -376,7 +379,8 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
         depthEntry.binding = 1;
         depthEntry.texture = depthTarget;
         depthEntry.sampler = depthSampler_;
-        dofGroup.entries = {colorEntry, depthEntry};
+        dofGroup.entries.push_back(colorEntry);
+        dofGroup.entries.push_back(depthEntry);
         dofGroup.debugName = "dof inputs";
         dofInputs_ = device.createBindGroup(dofGroup);
     }
@@ -417,7 +421,14 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
         depthEntry.texture = depthTarget;
         depthEntry.sampler = depthSampler_;
     }
-    inputs.entries = {sceneEntry, bloomEntry, ssaoEntry, exposureEntry, ssrEntry, dofEntry, depthEntry};
+    inputs.entries.reserve(7);
+    inputs.entries.push_back(sceneEntry);
+    inputs.entries.push_back(bloomEntry);
+    inputs.entries.push_back(ssaoEntry);
+    inputs.entries.push_back(exposureEntry);
+    inputs.entries.push_back(ssrEntry);
+    inputs.entries.push_back(dofEntry);
+    inputs.entries.push_back(depthEntry);
     inputs.debugName = "tonemap inputs";
     toneMapInputs_ = device.createBindGroup(inputs);
 
@@ -426,7 +437,8 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
     rhi::BindGroupEntry histBufferEntry;
     histBufferEntry.binding = 1;
     histBufferEntry.buffer = histogramBuffer_;
-    histBuildGroup.entries = {sceneEntry, histBufferEntry};
+    histBuildGroup.entries.push_back(sceneEntry);
+    histBuildGroup.entries.push_back(histBufferEntry);
     histBuildGroup.debugName = "histogram build inputs";
     histogramBuildInputs_ = device.createBindGroup(histBuildGroup);
     return scene_;
@@ -462,7 +474,8 @@ rhi::BindGroupHandle PostProcess::blurInputs(rhi::IDevice& device, rhi::TextureH
     depthEntry.binding = 1;
     depthEntry.texture = boundDepth_;
     depthEntry.sampler = depthSampler_;
-    blurGroup.entries = {rawEntry, depthEntry};
+    blurGroup.entries.push_back(rawEntry);
+    blurGroup.entries.push_back(depthEntry);
     blurGroup.debugName = "ssao blur inputs";
     return device.createBindGroup(blurGroup);
 }
@@ -642,7 +655,7 @@ void PostProcess::prepare(rhi::IDevice& device, u64 frame, rhi::ICommandList& co
 
 void PostProcess::apply(rhi::ICommandList& commands, rhi::TextureHandle output, Extent2D extent,
                         const render::PostProcessSettings& active, const Mat4& projection) const {
-    if (!toneMapped_.valid()) {
+    if (!settings_.antialiasing || !toneMapped_.valid()) {
         toneMap(commands, output, extent, active, projection);
         return;
     }

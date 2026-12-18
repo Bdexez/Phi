@@ -15,7 +15,8 @@
 // shaders, F8 to throw a ball, F10 / Delete to duplicate / delete the
 // selected object, F11 for fullscreen, F12 for the stats panel, F1 for this
 // list on screen, Tab for the settings panel, G to walk
-// (Space jumps) or fly, C to throw a crate, Escape to quit. A gamepad works too: sticks to
+// (Space jumps) or fly, C to throw a crate, the key left of 1 for the
+// console (CVars such as r.ssao, commands such as slomo), Escape to quit. A gamepad works too: sticks to
 // move and look, bumpers up / down, right trigger to go faster.
 
 #include "FlyCamera.hpp"
@@ -46,8 +47,10 @@
 #include <phi/core/FileWatcher.hpp>
 #include <phi/core/JobSystem.hpp>
 #include <phi/core/Log.hpp>
+#include <phi/editor/Editor.hpp>
 #include <phi/particles/Particles.hpp>
 #include <phi/physics/Physics.hpp>
+#include <phi/render/CameraShake.hpp>
 #include <phi/render/DebugDraw.hpp>
 #include <phi/render/Model.hpp>
 #include <phi/render/ResourceNames.hpp>
@@ -97,7 +100,7 @@ protected:
         config.setDefault("input.toggle_fullscreen", "F11");
         config.setDefault("input.flashlight", "F6, GamepadX");
         config.setDefault("input.reload_shaders", "F7");
-        config.setDefault("input.throw_ball", "F8, GamepadA");
+        config.setDefault("input.throw_ball", "B, GamepadA");  // F8 opens the level editor
         config.setDefault("input.duplicate", "F10");
         config.setDefault("input.delete", "Delete");
         config.setDefault("input.stats", "F12");
@@ -190,6 +193,30 @@ protected:
         sounds_.start(engine());
         sparks_.start(engine());
         demo_ = engine().config().getBool("sandbox.demo", false);
+        if (editor::Editor* editing = levelEditor()) {
+            // The sandbox's own component in the Details panel, and Ctrl+S.
+            editing->components()
+                .add<sandbox::Spin>("Spin")
+                .property("axis", &sandbox::Spin::axis)
+                .range(-1.0, 1.0)
+                .property("speed", &sandbox::Spin::speed)
+                .range(-10.0, 10.0);
+            editing->onSave = [this] { saveScene(); };
+            editing->serializers = &serializers_;  // the sandbox's components too, for duplicating and undo
+        }
+        if (demo_) {
+            // In game time: slow motion slows the throws, a pause stops them.
+            (void)timers().setTimer(0.4, [this] { demoThrow(); }, true);
+        }
+        // Hard impacts nearby shake the view, harder the harder and closer
+        // they hit (the engine advances and renders the shake).
+        impacts_ = engine().events().subscribe<physics::Collision>([this](const physics::Collision& event) {
+            const f32 impulse = event.contact.impulse;
+            if (impulse > kShakeImpulse) {
+                render::addCameraShakeAtLocation(scene().world(), event.contact.point, 2.0f, 14.0f,
+                                                 std::min((impulse - kShakeImpulse) / 12.0f, 0.6f));
+            }
+        });
 
         engine().scheduler().add(Phase::Update, "sandbox.spin", [this](const FrameTime& time) {
             sandbox::spinSystem(scene().world(), engine().services().get<JobSystem>(), static_cast<f32>(time.delta));
@@ -213,6 +240,17 @@ protected:
     }
 
     void onUpdate(const FrameTime& time) override {
+        // The level editor (F8) has the mouse, the keyboard and the corners
+        // of the screen while it is open; the camera it flew is ours after.
+        const bool editing = levelEditor() != nullptr && levelEditor()->active();
+        if (wasEditing_ && !editing) {
+            flyCamera_.adoptFacing(scene().world(), camera_);
+        }
+        wasEditing_ = editing;
+        if (editing) {
+            sparks_.update(scene().world());
+            return;
+        }
         hud_.update(engine(), time, scene().world().entityCount(), actions(), window());
         if (studio_) {
             if (cycleTest_) {
@@ -255,6 +293,7 @@ protected:
             updatePlayground(time);
         }
         if (const auto* controls = actions(); controls != nullptr && input() != nullptr) {
+            // Real time: the camera flies on through slow motion or a pause.
             flyCamera_.update(scene().world(), *controls, *input(), window(), static_cast<f32>(time.unscaledDelta),
                               panel_.wantsPointer() || outliner_.wantsPointer() || browser_.wantsPointer());
         }
@@ -370,9 +409,6 @@ private:
 
     void updatePlayground(const FrameTime& time) {
         sparks_.update(scene().world());
-        if (demo_) {
-            runDemo(time);
-        }
         const auto requests = panel_.draw(engine(), scene().world(), input(), {platformMoving_, sparks_.enabled, debugView_});
         if (requests.throwCrate) {
             throwCrate();
@@ -816,6 +852,8 @@ private:
             lens_.shareHistory(outliner_.edits(), serializers_);
             panel_.resetInput();
             outliner_.reset();
+        } else {
+            addCameraShake();
         }
         selected_ = {};
         picked_.reset();
@@ -858,12 +896,7 @@ private:
 
     /// Demo mode: a throw every 0.4 s of game time, balls and crates in turn,
     /// sweeping from left to right, as someone at the controls would.
-    void runDemo(const FrameTime& time) {
-        demoClock_ += time.delta;
-        if (demoClock_ < 0.4) {
-            return;
-        }
-        demoClock_ = 0.0;
+    void demoThrow() {
         scene::Transform* eye = scene().world().tryGet<scene::Transform>(camera_);
         if (eye == nullptr) {
             return;
@@ -1100,6 +1133,17 @@ private:
             });
     }
 
+    /// Lets impacts shake the camera (also after a load: scene files do not
+    /// keep the shake, a transient effect).
+    void addCameraShake() {
+        if (scene().world().alive(camera_) && !scene().world().has<render::CameraShake>(camera_)) {
+            render::CameraShake& shake = scene().world().emplace<render::CameraShake>(camera_);
+            shake.decayRate = 1.8f;
+            shake.maxOffset = Vec3(0.08f, 0.08f, 0.03f);
+            shake.maxRotation = Vec3(0.02f, 0.02f, 0.03f);
+        }
+    }
+
     /// Logs the CPU time of every engine task since the previous profile.
     void logProfile() {
         Scheduler& scheduler = engine().scheduler();
@@ -1133,6 +1177,7 @@ private:
         camera_ = built.camera;
         platform_ = built.platform;
         flyCamera_.attach(level.world(), camera_, 0.0f, -0.26f);
+        addCameraShake();
         if (engine().services().has<render::IRenderer>()) {
             lamps_.placeDefault(engine().services().get<VirtualFileSystem>(), renderer(), level, palette_.names, clips_);
         }
@@ -1232,7 +1277,6 @@ private:
     f64 platformTime_ = 0.0;  ///< Paused with the platform.
     bool platformMoving_ = true;
     bool demo_ = false;
-    f64 demoClock_ = 0.0;
     u32 demoThrows_ = 0;
     u32 demoReloads_ = 0;
     FileWatcher watcher_;
@@ -1248,9 +1292,14 @@ private:
     sandbox::FlyCamera flyCamera_;
 
     sandbox::Hud hud_;
+    bool wasEditing_ = false;
     sandbox::Sounds sounds_;
     sandbox::Sparks sparks_;
     sandbox::SettingsPanel panel_;
+    Subscription impacts_;
+    /// N.s; gentler impacts (most rolling and resting contacts, under 2 in
+    /// the demo; the hardest hits reach about 20) leave the view still.
+    static constexpr f32 kShakeImpulse = 4.0f;
 };
 
 PHI_MAIN(Sandbox)

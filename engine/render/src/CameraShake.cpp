@@ -26,6 +26,10 @@ void CameraShake::addTrauma(f32 amount) {
     }
 }
 
+Mat4 applyCameraShake(const Mat4& cameraWorld, const CameraShake& shake) {
+    return cameraWorld * glm::translate(Mat4(1.0f), shake.currentOffset) * glm::mat4_cast(shake.currentRotation);
+}
+
 void updateCameraShakes(ecs::World& world, f32 dt) {
     if (dt <= 0.0f) {
         return;

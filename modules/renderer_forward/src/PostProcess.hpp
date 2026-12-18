@@ -33,6 +33,9 @@ public:
                     rhi::BindGroupLayoutHandle frameLayout, Settings settings);
     void destroy(rhi::IDevice& device);
     [[nodiscard]] const Settings& settings() const { return settings_; }
+    /// Changes the settings while running (console variables); targets the
+    /// new ones need are made by the next sceneTarget().
+    void setSettings(const Settings& settings) { settings_ = settings; }
 
     /// The HDR target to draw the scene into, (re)created at `extent`.
     [[nodiscard]] rhi::TextureHandle sceneTarget(rhi::IDevice& device, Extent2D extent,

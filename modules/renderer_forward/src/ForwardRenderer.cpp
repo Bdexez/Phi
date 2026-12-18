@@ -8,6 +8,7 @@
 #include <phi/assets/AssetManager.hpp>
 #include <phi/assets/Image.hpp>
 #include <phi/core/Log.hpp>
+#include <phi/render/CameraShake.hpp>
 #include <phi/render/Model.hpp>
 #include <phi/render/PostProcess.hpp>
 #include <phi/render/Shadows.hpp>
@@ -17,6 +18,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <utility>
 
 namespace phi::forward {
 
@@ -371,7 +373,11 @@ Result<> ForwardRenderer::initialize() {
     if (const auto added = addFeature(std::make_unique<MeshFeature>(*this)); !added) {
         return added;
     }
-    return addFeature(std::make_unique<ParticleFeature>());
+    if (const auto added = addFeature(std::make_unique<ParticleFeature>()); !added) {
+        return added;
+    }
+    registerConsoleVariables();
+    return {};
 }
 
 void ForwardRenderer::shutdown() {
@@ -379,6 +385,7 @@ void ForwardRenderer::shutdown() {
         return;
     }
     initialized_ = false;
+    unregisterConsoleVariables();
     device_.waitIdle();
 
     for (auto& feature : features_) {
@@ -1382,7 +1389,10 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
                 [&](ecs::Entity entity, const render::Camera& candidate,
                     const scene::WorldTransform& transform) {
                     if (candidate.primary && entity.index < chosen) {
-                        camera = render::makeCameraData(transform.matrix, candidate, aspect);
+                        const auto* shake = std::as_const(*activeWorld).tryGet<render::CameraShake>(entity);
+                        camera = render::makeCameraData(
+                            shake != nullptr ? render::applyCameraShake(transform.matrix, *shake) : transform.matrix,
+                            candidate, aspect);
                         activeLens = candidate;
                         chosen = entity.index;
                     }
@@ -1432,7 +1442,7 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
         }
         // Overlay lines last, on the finished image.
         if (const auto* debug = engine_.services().tryGet<render::DebugDraw>()) {
-            overlay_.upload(device_, *debug);
+            overlay_.upload(device_, debug->overlayTriangles(), debug->overlayVertices(), debug->overlayBatches());
             overlay_.draw(commands, target, extent_);
             if (extraCapture) {
                 overlay_.draw(commands, captureTarget_, extent_);

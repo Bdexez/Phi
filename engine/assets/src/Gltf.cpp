@@ -1,5 +1,6 @@
 #include <phi/assets/Gltf.hpp>
 
+#include <phi/core/JobSystem.hpp>
 #include <phi/core/Json.hpp>
 
 #include <glm/gtx/matrix_decompose.hpp>
@@ -9,6 +10,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <fstream>
+#include <iterator>
 #include <optional>
 
 namespace phi::assets {
@@ -318,7 +321,7 @@ Vec3 vec3(const json::Value& value, Vec3 fallback) {
 
 }  // namespace
 
-Result<ModelData> decodeGltf(std::span<const u8> bytes, const UriReader& readUri) {
+Result<ModelData> decodeGltf(std::span<const u8> bytes, const UriReader& readUri, JobSystem* jobs) {
     // Container: GLB chunks, or the JSON text itself.
     std::string_view text;
     std::vector<u8> binaryChunk;
@@ -387,25 +390,44 @@ Result<ModelData> decodeGltf(std::span<const u8> bytes, const UriReader& readUri
     }
     const Decoder decoder(root, std::move(buffers));
 
-    // Images (PNG), and textures pointing at them.
-    for (usize i = 0; i < root["images"].size(); ++i) {
+    // Images (PNG or JPEG), and textures pointing at them. The files are
+    // read in order, then decoded in parallel with `jobs`: decoding is
+    // most of the time a textured model takes to load.
+    const usize imageCount = root["images"].size();
+    std::vector<std::vector<u8>> imageBytes(imageCount);
+    for (usize i = 0; i < imageCount; ++i) {
         const json::Value& image = root["images"][i];
-        std::vector<u8> data;
         if (const json::Value* uri = image.find("uri")) {
             if (auto loaded = loadUri(uri->asString(), readUri)) {
-                data = std::move(*loaded);
+                imageBytes[i] = std::move(*loaded);
             } else {
                 model.warnings.push_back(loaded.error().message);
             }
         } else if (const auto viewIndex = integer(image["bufferView"])) {
             if (auto view = decoder.view(*viewIndex)) {
-                data.assign(view->begin(), view->end());
+                imageBytes[i].assign(view->begin(), view->end());
             } else {
                 return std::unexpected(view.error());
             }
         }
-        auto decoded = data.empty() ? Result<ImageData>(std::unexpected(Error{"gltf: image without data"}))
-                                    : decodePng(data);
+    }
+    std::vector<Result<ImageData>> decodedImages(imageCount, std::unexpected(Error{"gltf: image without data"}));
+    const auto decodeRange = [&](usize begin, usize end) {
+        for (usize i = begin; i < end; ++i) {
+            if (!imageBytes[i].empty()) {
+                decodedImages[i] = decodeImage(imageBytes[i]);
+                imageBytes[i] = {};  // the decoded image replaces it
+            }
+        }
+    };
+    if (jobs != nullptr && imageCount > 1) {
+        jobs->parallelFor(imageCount, 1, decodeRange);
+    } else {
+        decodeRange(0, imageCount);
+    }
+    for (usize i = 0; i < imageCount; ++i) {
+        const json::Value& image = root["images"][i];
+        auto& decoded = decodedImages[i];
         if (decoded) {
             model.images.push_back(std::move(*decoded));
         } else {
@@ -772,7 +794,54 @@ Vec4 sampleChannel(const AnimationChannel& channel, f32 time) {
     return key(previous) + (key(next) - key(previous)) * t;
 }
 
-Result<ModelData> loadGltf(const VirtualFileSystem& vfs, std::string_view virtualPath) {
+namespace {
+
+/// A glTF URI's percent-encoding decoded ("my%20ship.bin").
+std::string decodeUri(std::string_view uri) {
+    std::string path;
+    for (usize i = 0; i < uri.size(); ++i) {
+        if (uri[i] == '%' && i + 2 < uri.size()) {
+            const std::string hex(uri.substr(i + 1, 2));
+            char* end = nullptr;
+            const long value = std::strtol(hex.c_str(), &end, 16);
+            if (end == hex.c_str() + 2) {
+                path += static_cast<char>(value);
+                i += 2;
+                continue;
+            }
+        }
+        path += uri[i];
+    }
+    return path;
+}
+
+Result<std::vector<u8>> readFile(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+        return fail("cannot open '{}'", path.string());
+    }
+    std::vector<u8> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    return bytes;
+}
+
+}  // namespace
+
+Result<ModelData> loadGltfFile(const std::filesystem::path& file, JobSystem* jobs) {
+    const auto bytes = readFile(file);
+    if (!bytes) {
+        return std::unexpected(bytes.error());
+    }
+    const std::filesystem::path directory = file.parent_path();
+    return decodeGltf(*bytes, [&](std::string_view uri) -> Result<std::vector<u8>> {
+        const std::filesystem::path relative = std::filesystem::path(decodeUri(uri)).lexically_normal();
+        if (relative.empty() || relative.is_absolute() || relative.has_root_name() || *relative.begin() == "..") {
+            return fail("gltf: '{}' is outside the model's folder", uri);
+        }
+        return readFile(directory / relative);
+    }, jobs);
+}
+
+Result<ModelData> loadGltf(const VirtualFileSystem& vfs, std::string_view virtualPath, JobSystem* jobs) {
     const auto bytes = vfs.readBinary(virtualPath);
     if (!bytes) {
         return std::unexpected(bytes.error());
@@ -781,22 +850,8 @@ Result<ModelData> loadGltf(const VirtualFileSystem& vfs, std::string_view virtua
     const std::string directory(slash == std::string_view::npos ? std::string_view{} : virtualPath.substr(0, slash + 1));
     return decodeGltf(*bytes, [&](std::string_view uri) -> Result<std::vector<u8>> {
         // URIs are percent-encoded ("my%20ship.bin").
-        std::string path = directory;
-        for (usize i = 0; i < uri.size(); ++i) {
-            if (uri[i] == '%' && i + 2 < uri.size()) {
-                const std::string hex(uri.substr(i + 1, 2));
-                char* end = nullptr;
-                const long value = std::strtol(hex.c_str(), &end, 16);
-                if (end == hex.c_str() + 2) {
-                    path += static_cast<char>(value);
-                    i += 2;
-                    continue;
-                }
-            }
-            path += uri[i];
-        }
-        return vfs.readBinary(path);
-    });
+        return vfs.readBinary(directory + decodeUri(uri));
+    }, jobs);
 }
 
 }  // namespace phi::assets

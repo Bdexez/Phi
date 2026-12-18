@@ -58,6 +58,12 @@ public:
     /// Axis travel ignored around rest, in [0, 1) (default 0.2), so worn
     /// sticks do not drift.
     void setDeadZone(f32 deadZone);
+
+    /// While blocked, every action reads as idle (not down, pressed or
+    /// released, value 0): something else has the keyboard, like an open
+    /// console whose typing must not move the player.
+    void setBlocked(bool blocked) { blocked_ = blocked; }
+    [[nodiscard]] bool blocked() const { return blocked_; }
     /// The action's bindings, by name (for display in menus or hints).
     [[nodiscard]] std::vector<std::string> bindings(std::string_view action) const;
 
@@ -78,6 +84,7 @@ private:
     const InputState* state_;
     std::map<std::string, std::vector<Binding>, std::less<>> actions_;
     f32 deadZone_ = 0.2f;
+    bool blocked_ = false;
 };
 
 }  // namespace phi::platform

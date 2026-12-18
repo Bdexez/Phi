@@ -22,8 +22,8 @@ void addIdentities(scene::ComponentSerializers& serializers) {
             if (!identity.role.empty()) out["role"] = identity.role;
         },
         [](Identity& identity, const scene::Fields& fields, const scene::EntityRefs&) -> Result<> {
-            scene::parseField(fields, "id", identity.id);
-            scene::parseField(fields, "role", identity.role);
+            if (auto r = scene::parseField(fields, "id", identity.id); !r) return r;
+            if (auto r = scene::parseField(fields, "role", identity.role); !r) return r;
             if (identity.id.empty()) return fail("missing studio identity");
             return {};
         });

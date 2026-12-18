@@ -1,6 +1,8 @@
 #include <phi/render/Serialization.hpp>
 
+#include <phi/render/CameraShake.hpp>
 #include <phi/render/Components.hpp>
+#include <phi/render/ModelLibrary.hpp>
 
 #include <cmath>
 
@@ -24,6 +26,23 @@ Result<> parseAll(Parsers&&... parsers) {
 }  // namespace
 
 void addComponentSerializers(scene::ComponentSerializers& serializers) {
+    serializers.add<ModelInstance>(
+        "Model", [](const ModelInstance& model, Fields& out, const EntityRefs&) { out["path"] = model.path; },
+        [](ModelInstance& model, const Fields& in, const EntityRefs&) { return parseField(in, "path", model.path); });
+    serializers.add<MaterialOverride>(
+        "MaterialOverride",
+        [](const MaterialOverride& look, Fields& out, const EntityRefs&) {
+            out["tint"] = formatField(look.tint);
+            out["metallic"] = formatField(look.metallic);
+            out["roughness"] = formatField(look.roughness);
+            out["emissive"] = formatField(look.emissive);
+        },
+        [](MaterialOverride& look, const Fields& in, const EntityRefs&) {
+            return parseAll([&] { return parseField(in, "tint", look.tint); },
+                            [&] { return parseField(in, "metallic", look.metallic); },
+                            [&] { return parseField(in, "roughness", look.roughness); },
+                            [&] { return parseField(in, "emissive", look.emissive); });
+        });
     serializers.add<Camera>(
         "Camera",
         [](const Camera& camera, Fields& out, const EntityRefs&) {
@@ -204,6 +223,22 @@ void addComponentSerializers(scene::ComponentSerializers& serializers) {
                                                                          : ToneMapper::Aces;
             }
             return parsed;
+        });
+
+    serializers.add<CameraShake>(
+        "CameraShake",
+        [](const CameraShake& shake, Fields& out, const EntityRefs&) {
+            out["decay_rate"] = formatField(shake.decayRate);
+            out["frequency"] = formatField(shake.frequency);
+            out["max_offset"] = formatField(shake.maxOffset);
+            out["max_rotation"] = formatField(shake.maxRotation);
+        },
+        [](CameraShake& shake, const Fields& in, const EntityRefs&) -> Result<> {
+            return parseAll(
+                [&] { return parseField(in, "decay_rate", shake.decayRate); },
+                [&] { return parseField(in, "frequency", shake.frequency); },
+                [&] { return parseField(in, "max_offset", shake.maxOffset); },
+                [&] { return parseField(in, "max_rotation", shake.maxRotation); });
         });
 }
 

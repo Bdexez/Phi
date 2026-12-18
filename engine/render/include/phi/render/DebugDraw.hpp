@@ -76,9 +76,20 @@ public:
     /// Text whose first line's top-left corner is at `position`, `height`
     /// pixels tall.
     void screenText(const Vec2& position, std::string_view text, f32 height, const Vec4& color = Vec4(1.0f));
-    /// A filled rectangle between two corners, drawn under overlay lines
-    /// and text (panels, bars, buttons).
+    /// A filled rectangle between two corners (panels, bars, buttons).
+    /// Overlay shapes stack in the order they are drawn: a rectangle covers
+    /// the text drawn before it, and text drawn after it lands on top.
     void screenRect(const Vec2& min, const Vec2& max, const Vec4& color);
+
+    /// A run of overlay shapes to draw in turn: its triangles, then its
+    /// lines. A rectangle that follows lines starts a new batch, so drawing
+    /// batch after batch keeps the submission order.
+    struct OverlayBatch {
+        u32 triangleVertices = 0;
+        u32 lineVertices = 0;
+    };
+    /// Spans overlayTriangles() and overlayVertices() in order.
+    [[nodiscard]] std::span<const OverlayBatch> overlayBatches() const { return overlayBatches_; }
     /// Overlay line list: two vertices per line, positions in pixels (z 0).
     [[nodiscard]] std::span<const Vertex> overlayVertices() const { return overlay_; }
     /// Overlay triangle list: three vertices per triangle, in pixels.
@@ -92,6 +103,7 @@ public:
         overlay_.clear();
         boundaries_.clear();
         overlayTriangles_.clear();
+        overlayBatches_.clear();
     }
 
 private:
@@ -102,6 +114,7 @@ private:
     std::vector<OverlayBoundary> boundaries_;
     std::vector<Vertex> overlay_;
     std::vector<Vertex> overlayTriangles_;
+    std::vector<OverlayBatch> overlayBatches_;
 };
 
 }  // namespace phi::render

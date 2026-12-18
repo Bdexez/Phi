@@ -57,13 +57,17 @@ void Overlay::destroy(rhi::IDevice& device) {
     lines_ = {};
     triangles_ = {};
     current_ = {};
-    layers_.clear();
+    triangleVertices_ = 0;
+    lineVertices_ = 0;
+    batches_.clear();
 }
 
-void Overlay::upload(rhi::IDevice& device, const render::DebugDraw& debug) {
-    const auto triangles = debug.overlayTriangles();
-    const auto lines = debug.overlayVertices();
-    layers_.clear();
+void Overlay::upload(rhi::IDevice& device, std::span<const render::DebugDraw::Vertex> triangles,
+                     std::span<const render::DebugDraw::Vertex> lines,
+                     std::span<const render::DebugDraw::OverlayBatch> batches) {
+    triangleVertices_ = 0;
+    lineVertices_ = 0;
+    batches_.assign(batches.begin(), batches.end());
     if ((triangles.empty() && lines.empty()) || buffers_.empty()) {
         return;
     }
@@ -83,13 +87,12 @@ void Overlay::upload(rhi::IDevice& device, const render::DebugDraw& debug) {
     }
     device.writeBuffer(slot.buffer, rhi::asBytes(vertices));
     current_ = slot.buffer;
-    const auto boundaries = debug.overlayBoundaries();
-    layers_.assign(boundaries.begin(), boundaries.end());
-    layers_.push_back({triangles.size(), lines.size()});
+    triangleVertices_ = static_cast<u32>(triangles.size());
+    lineVertices_ = static_cast<u32>(lines.size());
 }
 
 void Overlay::draw(rhi::ICommandList& commands, rhi::TextureHandle target, Extent2D extent) const {
-    if (layers_.empty()) {
+    if (triangleVertices_ == 0 && lineVertices_ == 0) {
         return;
     }
     const std::array<rhi::ColorAttachment, 1> attachments = {{
@@ -101,19 +104,25 @@ void Overlay::draw(rhi::ICommandList& commands, rhi::TextureHandle target, Exten
     commands.setScissor({0, 0, extent.width, extent.height});
     const Vec2 size(static_cast<f32>(extent.width), static_cast<f32>(extent.height));
     commands.bindVertexBuffer(current_);
-    // One upload, at most two draws per layer, also for the capture target.
-    const auto emit = [&](rhi::PipelineHandle pipeline, usize first, usize count) {
-        if (count > 0) {
-            commands.bindPipeline(pipeline);
+    // Batch after batch, each one's filled shapes under its lines and
+    // text, so what was drawn later covers what was drawn before. Batches
+    // past what was uploaded (a mismatched caller) are left out.
+    u32 triangleFirst = 0;
+    u32 lineFirst = triangleVertices_;
+    const u32 lineEnd = triangleVertices_ + lineVertices_;
+    for (const render::DebugDraw::OverlayBatch& batch : batches_) {
+        if (batch.triangleVertices > 0 && triangleFirst + batch.triangleVertices <= triangleVertices_) {
+            commands.bindPipeline(triangles_);
             commands.pushConstants(0, rhi::asBytes(std::span(&size, 1)));
-            commands.draw(static_cast<u32>(count), 1, static_cast<u32>(first), 0);
+            commands.draw(batch.triangleVertices, 1, triangleFirst, 0);
         }
-    };
-    render::DebugDraw::OverlayBoundary start{};
-    for (const auto& end : layers_) {
-        emit(triangles_, start.triangles, end.triangles - start.triangles);
-        emit(lines_, layers_.back().triangles + start.lines, end.lines - start.lines);
-        start = end;
+        triangleFirst += batch.triangleVertices;
+        if (batch.lineVertices > 0 && lineFirst + batch.lineVertices <= lineEnd) {
+            commands.bindPipeline(lines_);
+            commands.pushConstants(0, rhi::asBytes(std::span(&size, 1)));
+            commands.draw(batch.lineVertices, 1, lineFirst, 0);
+        }
+        lineFirst += batch.lineVertices;
     }
     commands.endRendering();
     commands.endDebugGroup();

@@ -1,5 +1,6 @@
 phi_add_module(renderer_forward
     SOURCES
+        src/ConsoleVariables.cpp
         src/DebugFeature.cpp
         src/ForwardRenderer.cpp
         src/ForwardRendererModule.cpp

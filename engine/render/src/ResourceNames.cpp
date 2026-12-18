@@ -93,8 +93,8 @@ void addBatches(scene::ComponentSerializers& registry, const ResourceNames& name
         },
         [&names](InstancedMesh& batch, const Fields& in, const EntityRefs&) -> Result<> {
             std::string mesh, material;
-            parseField(in, "mesh", mesh);
-            parseField(in, "material", material);
+            if (auto r = parseField(in, "mesh", mesh); !r) return r;
+            if (auto r = parseField(in, "material", material); !r) return r;
             batch.mesh = names.mesh(mesh);
             batch.material = names.material(material);
             if (!batch.mesh.valid()) return fail("InstancedMesh unknown mesh '{}'", mesh);
@@ -129,7 +129,7 @@ void addBatches(scene::ComponentSerializers& registry, const ResourceNames& name
             }
             for (u32 i = 0; i < count; ++i) {
                 std::string mesh;
-                parseField(in, std::format("mesh.{}", i), mesh);
+                if (auto r = parseField(in, std::format("mesh.{}", i), mesh); !r) return r;
                 auto& level = group.levels.emplace_back();
                 level.mesh = names.mesh(mesh);
                 if (!level.mesh.valid()) return fail("LodGroup unknown mesh '{}'", mesh);
@@ -172,7 +172,7 @@ void addSkinAndDecal(scene::ComponentSerializers& registry, const ResourceNames&
             }
             for (u32 i = 0; i < count; ++i) {
                 std::string id;
-                parseField(in, std::format("joint.{}", i), id);
+                if (auto r = parseField(in, std::format("joint.{}", i), id); !r) return r;
                 const auto joint = refs.load(id);
                 if (!joint.valid()) return fail("SkinnedMesh missing joint {} ('{}')", i, id);
                 skin.joints.push_back(joint);

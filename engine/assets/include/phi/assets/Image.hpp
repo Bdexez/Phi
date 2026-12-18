@@ -47,6 +47,15 @@ struct ImageData {
 /// 8 bits; color-space chunks (gAMA, sRGB, iCCP) are ignored.
 [[nodiscard]] Result<ImageData> decodePng(std::span<const u8> bytes);
 
+/// Decodes a baseline JPEG file (what cameras, image editors and glTF
+/// exporters write): grayscale or color, any chroma subsampling (upsampled
+/// smoothly), restart markers. Progressive, lossless and arithmetic-coded
+/// files are refused, saying so.
+[[nodiscard]] Result<ImageData> decodeJpeg(std::span<const u8> bytes);
+/// Whether `bytes` start like a JPEG file.
+[[nodiscard]] bool isJpeg(std::span<const u8> bytes);
+/// A PNG or a JPEG file, told apart by their first bytes.
+[[nodiscard]] Result<ImageData> decodeImage(std::span<const u8> bytes);
 /// Encodes to an RGBA8 PNG, with per-row filtering and deflate compression.
 [[nodiscard]] std::vector<u8> encodePng(const ImageData& image);
 [[nodiscard]] Result<> writePng(const std::filesystem::path& path, const ImageData& image);

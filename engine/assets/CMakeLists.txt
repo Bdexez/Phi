@@ -4,6 +4,7 @@ phi_add_library(assets
         src/Gltf.cpp
         src/Heightfield.cpp
         src/Image.cpp
+        src/Jpeg.cpp
         src/Mesh.cpp
         src/ObjLoader.cpp
         src/Png.cpp

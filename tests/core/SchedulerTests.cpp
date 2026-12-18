@@ -114,3 +114,25 @@ TEST(Scheduler, TimesEveryTaskRun) {
     scheduler.resetStats();
     EXPECT_TRUE(scheduler.taskStats().empty());
 }
+
+TEST(Scheduler, TimesEachPhaseOfTheLastWholeFrame) {
+    Scheduler scheduler;
+    const auto busy = [](f64 milliseconds) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::duration<f64, std::milli>(milliseconds);
+        while (std::chrono::steady_clock::now() < until) {
+        }
+    };
+    scheduler.add(Phase::FixedUpdate, "step", [&](const FrameTime&) { busy(2.0); });
+    scheduler.add(Phase::Update, "game", [&](const FrameTime&) { busy(3.0); });
+    const FrameTime time{};
+    scheduler.run(Phase::BeginFrame, time);
+    scheduler.run(Phase::FixedUpdate, time);
+    scheduler.run(Phase::FixedUpdate, time);  // two fixed steps this frame: they add up
+    scheduler.run(Phase::Update, time);
+    EXPECT_EQ(scheduler.lastFramePhaseMs(Phase::Update), 0.0);  // the frame is not over
+    scheduler.run(Phase::BeginFrame, time);
+    EXPECT_GE(scheduler.lastFramePhaseMs(Phase::FixedUpdate), 4.0);
+    EXPECT_LT(scheduler.lastFramePhaseMs(Phase::FixedUpdate), 50.0);
+    EXPECT_GE(scheduler.lastFramePhaseMs(Phase::Update), 3.0);
+    EXPECT_LT(scheduler.lastFramePhaseMs(Phase::Render), 1.0);  // it did not run
+}

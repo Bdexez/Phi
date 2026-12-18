@@ -9,7 +9,7 @@ include(GoogleTest)
 # plugin in shared builds, statically registered otherwise).
 phi_add_module(test_plugin
     SOURCES plugins/TestPlugin.cpp
-    DEPS phi::core)
+    DEPS phi::core phi::scene)
 target_include_directories(phi_module_test_plugin PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
 add_executable(phi_tests
@@ -43,6 +43,7 @@ add_executable(phi_tests
     physics/PhysicsTests.cpp
     platform/InputTests.cpp
     assets/AssetTests.cpp
+    assets/JpegTests.cpp
     assets/AudioTests.cpp
     assets/GltfTests.cpp
     assets/HeightfieldTests.cpp
@@ -61,6 +62,12 @@ add_executable(phi_tests
     scene/SceneTests.cpp
     scene/SplineTests.cpp
     scene/StreamingTests.cpp
+    editor/ComponentEditorsTests.cpp
+    editor/EditorTests.cpp
+    editor/GizmoTests.cpp
+    gameplay/GameplayTests.cpp
+    ui/ConsoleOverlayTests.cpp
+    ui/StatsOverlayTests.cpp
     ui/UiTests.cpp
     ui/HierarchyTests.cpp
     ui/PickingTests.cpp
@@ -72,7 +79,8 @@ add_executable(phi_tests
     integration/HeadlessEngineTests.cpp)
 target_include_directories(phi_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(phi_tests PRIVATE
-    phi::editor
+    phi::studio_tools
+    phi::gameplay
     phi::core
     phi::ecs
     phi::platform
@@ -87,6 +95,7 @@ target_link_libraries(phi_tests PRIVATE
     phi::app
     phi::physics
     phi::ai
+    phi::editor
     GTest::gtest
     GTest::gtest_main)
 phi_configure_target(phi_tests)

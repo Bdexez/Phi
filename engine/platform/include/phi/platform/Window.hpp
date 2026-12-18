@@ -1,5 +1,6 @@
 #pragma once
 
+#include <phi/core/Math.hpp>
 #include <phi/core/Result.hpp>
 #include <phi/core/Types.hpp>
 
@@ -21,6 +22,7 @@ public:
     virtual void setTitle(std::string_view title) = 0;
     /// Hides the cursor and delivers unbounded relative motion (camera look).
     virtual void setCursorCaptured(bool captured) = 0;
+    [[nodiscard]] virtual bool cursorCaptured() const = 0;
     /// Covers the primary monitor in its current video mode, or goes back
     /// to the windowed size and position. The framebuffer is resized
     /// accordingly (WindowResized follows).
@@ -38,6 +40,18 @@ public:
     /// Fails for windows that cannot be presented to (headless).
     [[nodiscard]] virtual Result<u64> createVulkanSurface(void* vkInstance) = 0;
 };
+
+/// A cursor position in window coordinates (what windowing systems report)
+/// as framebuffer pixels (what rendering and picking use): on a high-DPI
+/// display scaled 2x, a 1280 x 720 window has 2560 x 1440 pixels.
+[[nodiscard]] inline Vec2 toFramebufferPixels(const Vec2& position, Extent2D windowSize, Extent2D framebufferSize) {
+    const f32 scaleX = windowSize.width > 0 ? static_cast<f32>(framebufferSize.width) / static_cast<f32>(windowSize.width)
+                                            : 1.0f;
+    const f32 scaleY = windowSize.height > 0
+                           ? static_cast<f32>(framebufferSize.height) / static_cast<f32>(windowSize.height)
+                           : 1.0f;
+    return {position.x * scaleX, position.y * scaleY};
+}
 
 /// Service provided by a window module ("window" capability).
 class IWindowSystem {

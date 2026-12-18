@@ -1,5 +1,7 @@
 #include <phi/render/Model.hpp>
 
+#include <phi/render/ModelLibrary.hpp>
+
 #include <phi/render/Components.hpp>
 
 #include <algorithm>
@@ -50,23 +52,50 @@ std::string itemName(const Items& items, usize index) {
 
 }  // namespace
 
+std::vector<ModelTexture> modelTextures(const assets::ModelData& model) {
+    std::vector<ModelTexture> textures;
+    const auto use = [&](i32 image, TextureColorSpace space) {
+        if (image < 0 || static_cast<usize>(image) >= model.images.size() ||
+            !model.images[static_cast<usize>(image)].valid()) {
+            return;
+        }
+        if (std::ranges::find(textures, ModelTexture{image, space}) == textures.end()) {
+            textures.push_back({image, space});
+        }
+    };
+    for (const assets::ModelMaterial& material : model.materials) {
+        use(material.baseColorImage, TextureColorSpace::Srgb);
+        use(material.normalImage, TextureColorSpace::Linear);
+        use(material.metallicRoughnessImage, TextureColorSpace::Linear);
+        use(material.occlusionImage, TextureColorSpace::Linear);
+        use(material.emissiveImage, TextureColorSpace::Srgb);
+    }
+    return textures;
+}
+
+TextureHandle createModelTexture(IRenderer& renderer, const assets::ModelData& model, const ModelTexture& texture) {
+    return renderer.createTexture(model.images[static_cast<usize>(texture.image)], texture.space);
+}
+
 ModelResources uploadModel(IRenderer& renderer, const assets::ModelData& model, ResourceNames* names,
                            std::string_view prefix) {
+    std::vector<TextureHandle> textures;
+    for (const ModelTexture& texture : modelTextures(model)) {
+        textures.push_back(createModelTexture(renderer, model, texture));
+    }
+    return uploadModel(renderer, model, std::move(textures), names, prefix);
+}
+
+ModelResources uploadModel(IRenderer& renderer, const assets::ModelData& model, std::vector<TextureHandle> textures,
+                           ResourceNames* names, std::string_view prefix) {
     ModelResources resources;
-    // One texture per image and color space it is used in.
-    std::vector<std::pair<i32, TextureColorSpace>> made;
+    const std::vector<ModelTexture> planned = modelTextures(model);
+    resources.textures = std::move(textures);
     const auto textureFor = [&](i32 image, TextureColorSpace space) -> TextureHandle {
-        if (image < 0 || static_cast<usize>(image) >= model.images.size() || !model.images[static_cast<usize>(image)].valid()) {
-            return {};
-        }
-        for (usize i = 0; i < made.size(); ++i) {
-            if (made[i] == std::pair(image, space)) {
-                return resources.textures[i];
-            }
-        }
-        made.emplace_back(image, space);
-        resources.textures.push_back(renderer.createTexture(model.images[static_cast<usize>(image)], space));
-        return resources.textures.back();
+        const auto found = std::ranges::find(planned, ModelTexture{image, space});
+        const auto index = static_cast<usize>(found - planned.begin());
+        return found != planned.end() && index < resources.textures.size() ? resources.textures[index]
+                                                                            : TextureHandle{};
     };
     for (usize index = 0; index < model.materials.size(); ++index) {
         const assets::ModelMaterial& material = model.materials[index];
@@ -78,6 +107,7 @@ ModelResources uploadModel(IRenderer& renderer, const assets::ModelData& model, 
         desc.emissiveMap = textureFor(material.emissiveImage, TextureColorSpace::Srgb);
         resources.descriptions.push_back(desc);
         resources.materials.push_back(renderer.createMaterial(desc));
+        resources.materialDescs.push_back(desc);
         if (names != nullptr) {
             names->name(resources.materials.back(), std::format("{}/{}", prefix, itemName(model.materials, index)));
         }
@@ -115,10 +145,20 @@ void releaseModel(IRenderer& renderer, ModelResources& resources) {
     resources = {};
 }
 
-ecs::Entity instantiateModel(scene::Scene& scene, const assets::ModelData& model, const ModelResources& resources,
-                             std::string_view name) {
+namespace {
+
+/// The model's nodes under `root`; with `created`, every entity made is
+/// recorded there.
+void createNodes(scene::Scene& scene, const assets::ModelData& model, const ModelResources& resources,
+                 ecs::Entity root, std::vector<ecs::Entity>* created) {
     ecs::World& world = scene.world();
-    const ecs::Entity root = scene.createEntity(name);
+    const auto make = [&](std::string_view entityName) {
+        const ecs::Entity entity = scene.createEntity(entityName);
+        if (created != nullptr) {
+            created->push_back(entity);
+        }
+        return entity;
+    };
     const auto materialOf = [&](i32 index) {
         return index >= 0 && static_cast<usize>(index) < resources.materials.size()
                    ? resources.materials[static_cast<usize>(index)]
@@ -142,8 +182,7 @@ ecs::Entity instantiateModel(scene::Scene& scene, const assets::ModelData& model
         }
         visited[index] = 1;
         const assets::ModelNode& node = model.nodes[index];
-        const ecs::Entity entity =
-            scene.createEntity(node.name.empty() ? std::format("node {}", index) : node.name);
+        const ecs::Entity entity = make(node.name.empty() ? std::format("node {}", index) : node.name);
         nodeEntities[index] = entity;
         scene::Transform& transform = world.get<scene::Transform>(entity);
         transform.position = node.translation;
@@ -158,7 +197,7 @@ ecs::Entity instantiateModel(scene::Scene& scene, const assets::ModelData& model
             for (usize part = 0; part < parts.size() && part < primitives.size(); ++part) {
                 ecs::Entity holder = entity;
                 if (parts.size() > 1) {
-                    holder = scene.createEntity(std::format("{} part {}", world.get<scene::Name>(entity).value, part));
+                    holder = make(std::format("{} part {}", world.get<scene::Name>(entity).value, part));
                     world.emplace<scene::Parent>(holder, entity);
                 }
                 world.emplace<MeshRenderer>(holder, parts[part], materialOf(primitives[part].material));
@@ -184,7 +223,25 @@ ecs::Entity instantiateModel(scene::Scene& scene, const assets::ModelData& model
         skin.boneMatrices.assign(srcSkin.joints.size(), Mat4(1.0f));
         world.emplace<SkinnedMesh>(holder, std::move(skin));
     }
+}
+
+}  // namespace
+
+ecs::Entity instantiateModel(scene::Scene& scene, const assets::ModelData& model, const ModelResources& resources,
+                             std::string_view name) {
+    const ecs::Entity root = scene.createEntity(name);
+    createNodes(scene, model, resources, root, nullptr);
     return root;
+}
+
+std::vector<ecs::Entity> attachModel(scene::Scene& scene, const assets::ModelData& model,
+                                     const ModelResources& resources, ecs::Entity owner) {
+    std::vector<ecs::Entity> created;
+    createNodes(scene, model, resources, owner, &created);
+    for (const ecs::Entity entity : created) {
+        scene.world().emplace<scene::Transient>(entity);
+    }
+    return created;
 }
 
 void updateSkinnedMeshes(ecs::World& world) {
