@@ -89,6 +89,7 @@ protected:
         config.setDefault("renderer.anisotropy", "16");
         config.setDefault("renderer.bloom", "true");
         config.setDefault("renderer.bloom_intensity", "0.042");
+        config.setDefault("renderer.environment_map", "true");
         config.setDefault("renderer.volumetric", "true");
         config.setDefault("renderer.contact_shadows", "true");
         config.setDefault("renderer.ssao", "true");

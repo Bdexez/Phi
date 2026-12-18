@@ -88,6 +88,8 @@ private:
 class SanctuarySkyFeature final : public phi::render::IRenderFeature {
 public:
     SkyConstants constants;
+    [[nodiscard]] bool providesEnvironment() const override { return true; }
+    void bakeEnvironment(const phi::render::RenderFrameContext&, phi::rhi::TextureHandle) override;
 
     [[nodiscard]] std::string_view name() const override { return "sanctuary.sky"; }
     [[nodiscard]] i32 order() const override { return 40; }
@@ -97,7 +99,13 @@ public:
     void render(const phi::render::RenderFrameContext& context) override;
 
 private:
-    phi::rhi::PipelineHandle pipeline_;
+    phi::rhi::PipelineHandle pipeline_, capture_, convolution_;
+    phi::rhi::TextureHandle cube_;
+    phi::rhi::SamplerHandle sampler_;
+    phi::rhi::BindGroupHandle source_;
+    phi::rhi::BindGroupLayoutHandle layout_;
+    Vec4 bakedSun_{0.0f};
+    Vec4 bakedRadiance_{0.0f};
 };
 
 class WaterFeature final : public phi::render::IRenderFeature {

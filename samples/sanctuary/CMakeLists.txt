@@ -22,6 +22,8 @@ phi_compile_shaders(sanctuary_shaders
     SOURCES
         shaders/sky.vert
         shaders/sky.frag
+        shaders/cube.frag
+        shaders/convolve.frag
         shaders/terrain.vert
         shaders/terrain.frag
         shaders/water.vert

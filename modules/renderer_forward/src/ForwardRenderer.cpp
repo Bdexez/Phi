@@ -83,13 +83,26 @@ Result<> ForwardRenderer::initialize() {
     shadowSampler_ = device_.createSampler(shadowSamplerDesc);
 
     // --- Frame constants, shadow map, and Forward+ light grid (set 0) ---------------
+    // Six faces across, five GGX bands, one diffuse band and a BRDF LUT.
+    rhi::TextureDesc probe;
+    const bool enableProbe = config.getBool("renderer.environment_map", false);
+    probe.width = enableProbe ? 192 : 1;
+    probe.height = enableProbe ? 224 : 1;
+    probe.format = rhi::Format::RGBA16Float;
+    probe.usage = rhi::TextureUsage::Sampled | rhi::TextureUsage::ColorAttachment;
+    probe.debugName = "environment cube atlas";
+    environment_ = device_.createTexture(probe);
+    rhi::SamplerDesc envSampler;
+    envSampler.addressMode = rhi::AddressMode::ClampToEdge;
+    environmentSampler_ = device_.createSampler(envSampler);
     frameLayout_ = device_.createBindGroupLayout({
         {{0, rhi::BindingType::UniformBuffer,
           rhi::ShaderStage::Vertex | rhi::ShaderStage::Fragment},
          {1, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment},
          {2, rhi::BindingType::StorageBuffer, rhi::ShaderStage::Fragment},
          {3, rhi::BindingType::StorageBuffer, rhi::ShaderStage::Fragment},
-         {4, rhi::BindingType::StorageBuffer, rhi::ShaderStage::Fragment}},
+         {4, rhi::BindingType::StorageBuffer, rhi::ShaderStage::Fragment},
+         {5, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment}},
         "frame layout",
     });
     clusterCullLayout_ = device_.createBindGroupLayout({
@@ -173,6 +186,7 @@ Result<> ForwardRenderer::initialize() {
         indicesEntry.binding = 4;
         indicesEntry.buffer = clusterIndexBuffers_.back();
         groupDesc.entries = {uniforms, shadows, lightsEntry, countsEntry, indicesEntry};
+        groupDesc.entries.push_back({.binding=5, .buffer={}, .texture=environment_, .sampler=environmentSampler_});
         groupDesc.debugName = "frame bind group";
         frameBindGroups_.push_back(device_.createBindGroup(groupDesc));
 
@@ -475,6 +489,8 @@ void ForwardRenderer::shutdown() {
     overlay_.destroy(device_);
     device_.destroySampler(defaultSampler_);
     device_.destroySampler(shadowSampler_);
+    device_.destroyTexture(environment_);
+    device_.destroySampler(environmentSampler_);
     device_.destroyTexture(shadowMap_);
     device_.destroyBindGroupLayout(materialLayout_);
     device_.destroyBindGroupLayout(frameLayout_);
@@ -885,7 +901,7 @@ void ForwardRenderer::updateFrameUniforms(const ecs::World* activeWorld, const r
         }
     }
     uniforms.shadowParams = Vec4(shadowsThisFrame_ ? 1.0f : 0.0f, 1.0f / static_cast<f32>(shadowMapSize_ * 4),
-                                 1.0f / static_cast<f32>(shadowMapSize_ * 2), screenEffects_);
+                                 1.0f / static_cast<f32>(shadowMapSize_ * 2), screenEffects_ + (useEnvironment_ ? 4.0f : 0.0f));
     uniforms.timeAndExtent =
         Vec4(static_cast<f32>(time.elapsed), static_cast<f32>(time.delta),
              static_cast<f32>(extent.width), static_cast<f32>(extent.height));
@@ -1471,8 +1487,22 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
             camera.projection = shift * camera.projection;
             camera.viewProjection = camera.projection * camera.view;
         }
+        const auto provider = std::ranges::find_if(features_, [](const auto& feature) {
+            return feature->providesEnvironment();
+        });
+        useEnvironment_ = provider != features_.end() && device_.textureDesc(environment_).width > 1;
         updateFrameUniforms(activeWorld, camera, activeLens, extent_, time);
         renderShadowPass(commands, activeWorld, time);
+        if (useEnvironment_) {
+            (*provider)->bakeEnvironment({device_, commands, activeWorld, camera, extent_,
+                                           frameBindGroups_[device_.frameSlot()], time}, environment_);
+        } else if (!environmentReady_) {
+            const std::array<rhi::ColorAttachment,1> clear = {{{environment_, rhi::LoadOp::Clear,
+                                                              rhi::StoreOp::Store, {}}}};
+            commands.beginRendering({clear, nullptr});
+            commands.endRendering();
+        }
+        environmentReady_ = true;
         cullClusteredLights(commands);
         simulateGpuParticles(commands, activeWorld, time);
         // Swapchain images cannot be read back once presented: when rendering

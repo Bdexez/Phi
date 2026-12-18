@@ -94,14 +94,80 @@ Result<> SanctuarySkyFeature::onAttach(const render::RenderSetupContext& context
     // skipping ~75-85% of sky fragment shading behind foreground geometry!
     desc.depthTest = true;
     desc.depthWrite = false;
+    const auto capture = assets.load<assets::ShaderBinary>("app:/shaders/cube.frag.spv");
+    const auto convolution = assets.load<assets::ShaderBinary>("app:/shaders/convolve.frag.spv");
+    if (!capture || !convolution) {
+        device.destroyShader(vs);
+        device.destroyShader(fs);
+        return fail("missing environment shaders");
+    }
     desc.debugName = "sanctuary.sky";
     pipeline_ = device.createGraphicsPipeline(desc);
-    device.destroyShader(vs);
     device.destroyShader(fs);
+    desc.depthTest = false;
+    desc.depthFormat = rhi::Format::Undefined;
+    desc.colorFormats = {rhi::Format::RGBA16Float};
+    desc.fragmentShader = device.createShader({rhi::ShaderStage::Fragment, (*capture)->words,"main","cube"});
+    desc.debugName = "sky radiance";
+    capture_ = device.createGraphicsPipeline(desc);
+    device.destroyShader(desc.fragmentShader);
+    rhi::TextureDesc texture;
+    texture.width = 192;
+    texture.height = 32;
+    texture.format = rhi::Format::RGBA16Float;
+    texture.usage = rhi::TextureUsage::ColorAttachment | rhi::TextureUsage::Sampled;
+    cube_ = device.createTexture(texture);
+    rhi::SamplerDesc sampler;
+    sampler.addressMode = rhi::AddressMode::ClampToEdge;
+    sampler_ = device.createSampler(sampler);
+    layout_ = device.createBindGroupLayout({{{0, rhi::BindingType::CombinedTextureSampler, rhi::ShaderStage::Fragment}},
+                                            "sky convolution"});
+    source_ = device.createBindGroup({layout_, {{.binding=0,.buffer={},.texture=cube_,.sampler=sampler_}}, "sky source"});
+    desc.bindGroupLayouts = {layout_};
+    desc.pushConstantSize = 0;
+    desc.fragmentShader = device.createShader({rhi::ShaderStage::Fragment, (*convolution)->words,"main","convolve"});
+    desc.debugName = "split sum IBL";
+    convolution_ = device.createGraphicsPipeline(desc);
+    device.destroyShader(desc.fragmentShader);
+    device.destroyShader(vs);
+    bakedSun_ = Vec4(0);
     return {};
 }
 
+void SanctuarySkyFeature::bakeEnvironment(const render::RenderFrameContext& context, rhi::TextureHandle atlas) {
+    // Animate clouds in the sky, but only invalidate reflections on lighting changes.
+    if (bakedSun_ == constants.sunDirection && Vec3(bakedRadiance_) == Vec3(constants.sunRadiance)) {
+        return;
+    }
+    bakedSun_ = constants.sunDirection;
+    bakedRadiance_ = constants.sunRadiance;
+    auto& cmd = context.commands;
+    cmd.beginDebugGroup("sky convolution");
+    for (bool filter : {false,true}) {
+        const auto target = filter ? atlas : cube_;
+        const auto desc = context.device.textureDesc(target);
+        const std::array<rhi::ColorAttachment,1> color = {{{target, rhi::LoadOp::DontCare, rhi::StoreOp::Store, {}}}};
+        cmd.beginRendering({color,nullptr});
+        cmd.setViewport({0,0,static_cast<f32>(desc.width),static_cast<f32>(desc.height),0,1});
+        cmd.setScissor({0,0,desc.width,desc.height});
+        cmd.bindPipeline(filter ? convolution_ : capture_);
+        cmd.bindBindGroup(0, filter ? source_ : context.frameBindGroup);
+        if (!filter) {
+            cmd.pushConstants(0, rhi::asBytes(constants));
+        }
+        cmd.draw(3);
+        cmd.endRendering();
+    }
+    cmd.endDebugGroup();
+}
+
 void SanctuarySkyFeature::onDetach(rhi::IDevice& device) {
+    device.destroyBindGroup(source_);
+    device.destroyTexture(cube_);
+    device.destroySampler(sampler_);
+    device.destroyPipeline(capture_);
+    device.destroyPipeline(convolution_);
+    device.destroyBindGroupLayout(layout_);
     device.destroyPipeline(pipeline_);
     pipeline_ = {};
 }

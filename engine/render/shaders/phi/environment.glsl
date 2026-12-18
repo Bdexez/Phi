@@ -8,9 +8,20 @@
 #ifndef PHI_ENVIRONMENT_GLSL
 #define PHI_ENVIRONMENT_GLSL
 
+#include "phi/cube.glsl"
+layout(set=0,binding=5) uniform sampler2D phiEnvironment;
+bool phiHasProbe() { return (int(frame.shadowParams.w) & 4) != 0; }
+vec3 phiBand(vec3 dir, float band) {
+    return textureLod(phiEnvironment,(cubeAddress(dir)+vec2(0,band))/vec2(6,7),0).rgb;
+}
+
 // Evaluates the analytical sky/ground hemisphere along a unit direction,
 // blurred smoothly according to roughness in [0, 1].
 vec3 phiSampleSkyEnvironment(vec3 direction, float roughness) {
+    if (phiHasProbe()) {
+        float level = clamp(roughness * 4.0,0.0,4.0);
+        return mix(phiBand(direction,floor(level)),phiBand(direction,ceil(level)),fract(level));
+    }
     float y = clamp(direction.y, -1.0, 1.0);
     // Sharp horizon gradient for smooth mirrors, softer hemisphere blend for rough surfaces.
     float skyExp = mix(0.45, 1.0, roughness);
@@ -58,6 +69,12 @@ vec3 phiSkyLightIbl(vec3 diffuseColor, vec3 f0, float roughness, float metallic,
     vec3 lower = mix(frame.skyGround.rgb, frame.skyHorizon.rgb, clamp(upFactor * 2.0, 0.0, 1.0));
     vec3 upper = mix(frame.skyHorizon.rgb, frame.skyZenith.rgb, clamp((upFactor - 0.5) * 2.0, 0.0, 1.0));
     vec3 irradiance = mix(lower, upper, step(0.5, upFactor));
+    if (phiHasProbe()) {
+        irradiance = phiBand(normal,5);
+        vec2 uv = (clamp(vec2(ndotv,roughness),0.0,1.0)*31.0+vec2(0.5,192.5))/vec2(192,224);
+        vec2 brdf = textureLod(phiEnvironment,uv,0).rg;
+        envBrdf = f0 * brdf.x + brdf.y;
+    }
     vec3 kD = max(vec3(1.0) - envBrdf, vec3(0.0)) * (1.0 - metallic);
     vec3 diffuseIbl = kD * diffuseColor * irradiance * frame.skyZenith.w * ao;
 
