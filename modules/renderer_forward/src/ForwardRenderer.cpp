@@ -235,10 +235,11 @@ Result<> ForwardRenderer::initialize() {
             settings.defaults.toneMapper = render::ToneMapper::Aces;
         }
         const std::string antialiasing = config.getString("renderer.antialiasing", "fxaa");
-        if (antialiasing != "fxaa" && antialiasing != "none") {
+        if (antialiasing != "taa" && antialiasing != "fxaa" && antialiasing != "none") {
             log::warn("renderer", "unknown renderer.antialiasing '{}'; using 'fxaa'", antialiasing);
         }
-        settings.antialiasing = antialiasing != "none";
+        settings.temporal = antialiasing == "taa";
+        settings.antialiasing = antialiasing == "fxaa";
         settings.defaults.bloomIntensity =
             config.getBool("renderer.bloom", true)
                 ? static_cast<f32>(std::clamp(config.getFloat("renderer.bloom_intensity", 0.04), 0.0, 1.0))
@@ -1440,6 +1441,25 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
             ++shadowTick_;
         }
         updateShadowView(camera);
+        const Mat4 stableVP = camera.viewProjection;
+        Vec2 jitter(0);
+        if (hdr_ && postProcess_.settings().temporal) {
+            // Halton(2,3) centred in a pixel, before NDC conversion.
+            const auto radical = [](u32 i, u32 base) {
+                f32 value = 0, scale = 1;
+                for (; i; i /= base) {
+                    scale /= static_cast<f32>(base);
+                    value += scale * static_cast<f32>(i % base);
+                }
+                return value - 0.5f;
+            };
+            const u32 i = static_cast<u32>(time.frame % 16) + 1;
+            jitter = Vec2(radical(i, 2), radical(i, 3)) / Vec2(extent_.width, extent_.height);
+            auto shift = Mat4(1);
+            shift[3] = Vec4(jitter * 2.0f, 0, 1);
+            camera.projection = shift * camera.projection;
+            camera.viewProjection = camera.projection * camera.view;
+        }
         updateFrameUniforms(activeWorld, camera, activeLens, extent_, time);
         renderShadowPass(commands, activeWorld, time);
         cullClusteredLights(commands);
@@ -1465,6 +1485,9 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
             renderGpuParticles(commands, hdrTarget, extent_, activeWorld);
             postProcess_.prepare(device_, time.frame, commands, frameBindGroups_[device_.frameSlot()], postSettings,
                                  static_cast<f32>(time.delta));
+            if (postProcess_.settings().temporal) {
+                postProcess_.resolve(commands, extent_, postSettings, camera.projection, stableVP, jitter, time.frame);
+            }
             postProcess_.apply(commands, target, extent_, postSettings, camera.projection);
             if (extraCapture) {
                 postProcess_.apply(commands, captureTarget_, extent_, postSettings, camera.projection);

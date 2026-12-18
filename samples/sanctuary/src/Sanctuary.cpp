@@ -80,7 +80,7 @@ protected:
         config.setDefault("window.height", "900");
         config.setDefault("renderer.hdr", "true");
         config.setDefault("renderer.tonemap", "aces");
-        config.setDefault("renderer.antialiasing", "fxaa");
+        config.setDefault("renderer.antialiasing", "taa");
         config.setDefault("renderer.cache_far_shadows", "true");
         config.setDefault("renderer.depth_prepass", "true");
         config.setDefault("renderer.shadows", "true");

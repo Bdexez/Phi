@@ -119,7 +119,7 @@ void ForwardRenderer::registerConsoleVariables() {
         bool initial = variable.configKey.empty() ? variable.fallback
                                                   : config.getBool(variable.configKey, variable.fallback);
         if (variable.name == "r.fxaa") {
-            initial = config.getString("renderer.antialiasing", "fxaa") != "none";
+            initial = config.getString("renderer.antialiasing", "fxaa") == "fxaa";
         }
         keep(variable.name,
              console_->registerBool(std::string(variable.name), initial, std::string(variable.description)));

@@ -33,11 +33,12 @@ Result<> PostProcess::create(rhi::IDevice& device, assets::AssetManager& assets,
     const auto ssaoBlur = loadShader(device, assets, rhi::ShaderStage::Fragment, "ssao_blur.frag");
     const auto ssr = loadShader(device, assets, rhi::ShaderStage::Fragment, "ssr.frag");
     const auto dof = loadShader(device, assets, rhi::ShaderStage::Fragment, "dof.frag");
+    const auto temporal = loadShader(device, assets, rhi::ShaderStage::Fragment, "temporal.frag");
     const auto fxaa = loadShader(device, assets, rhi::ShaderStage::Fragment, "fxaa.frag");
     const auto histBuild = loadShader(device, assets, rhi::ShaderStage::Compute, "histogram_build.comp");
     const auto histAdapt = loadShader(device, assets, rhi::ShaderStage::Compute, "histogram_adapt.comp");
-    const std::array<const Result<rhi::ShaderHandle>*, 11> loaded = {
-        &fullscreen, &toneMap, &down, &up, &ssao, &ssaoBlur, &ssr, &dof, &fxaa, &histBuild, &histAdapt};
+    const std::array<const Result<rhi::ShaderHandle>*, 12> loaded = {
+        &fullscreen, &temporal, &toneMap, &down, &up, &ssao, &ssaoBlur, &ssr, &dof, &fxaa, &histBuild, &histAdapt};
     for (const auto* shader : loaded) {
         if (!*shader) {
             for (const auto* other : loaded) {
@@ -146,6 +147,13 @@ Result<> PostProcess::create(rhi::IDevice& device, assets::AssetManager& assets,
     desc.debugName = "fxaa";
     fxaaPipeline_ = device.createGraphicsPipeline(desc);
 
+    desc.fragmentShader = *temporal;
+    desc.bindGroupLayouts = {ssaoBlurLayout_, sourceLayout_};
+    desc.colorFormats = {kSceneFormat};
+    desc.pushConstantSize = sizeof(Mat4) + sizeof(Vec4);
+    desc.debugName = "temporal resolve";
+    temporalPipeline_ = device.createGraphicsPipeline(desc);
+    desc.pushConstantSize = sizeof(Vec4);
     desc.fragmentShader = *ssao;
     desc.bindGroupLayouts = {frameLayout, sourceLayout_};
     desc.colorFormats = {rhi::Format::RGBA8Unorm};
@@ -197,7 +205,7 @@ Result<> PostProcess::create(rhi::IDevice& device, assets::AssetManager& assets,
     }
 
     for (const rhi::ShaderHandle shader :
-         {*fullscreen, *toneMap, *down, *up, *ssao, *ssaoBlur, *ssr, *dof, *fxaa, *histBuild, *histAdapt}) {
+         {*fullscreen, *temporal, *toneMap, *down, *up, *ssao, *ssaoBlur, *ssr, *dof, *fxaa, *histBuild, *histAdapt}) {
         device.destroyShader(shader);
     }
     return {};
@@ -216,6 +224,12 @@ void PostProcess::releaseTargets(rhi::IDevice& device) {
     device.destroyBindGroup(std::exchange(histogramBuildInputs_, {}));
     device.destroyBindGroup(std::exchange(toneMapInputs_, {}));
     device.destroyBindGroup(std::exchange(toneMappedSource_, {}));
+    device.destroyBindGroup(std::exchange(currentDepth_, {}));
+    for (auto& h : history_) {
+        device.destroyBindGroup(std::exchange(h.source, {}));
+        device.destroyTexture(std::exchange(h.image, {}));
+    }
+    validHistory_ = false;
     device.destroyTexture(std::exchange(toneMapped_, {}));
     device.destroyBindGroup(std::exchange(ssaoBlurInputs_, {}));
     device.destroyBindGroup(std::exchange(ssrInputs_, {}));
@@ -243,6 +257,7 @@ void PostProcess::destroy(rhi::IDevice& device) {
     device.destroyPipeline(histogramBuildPipeline_);
     device.destroyPipeline(histogramAdaptPipeline_);
     device.destroyPipeline(toneMapPipeline_);
+    device.destroyPipeline(temporalPipeline_);
     device.destroyPipeline(fxaaPipeline_);
     device.destroyPipeline(ssaoPipeline_);
     device.destroyPipeline(ssaoBlurPipeline_);
@@ -283,9 +298,9 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
         wantSsr && (!ssrTarget_.valid() || boundDepth_ != depthTarget);
     const bool needDofAllocation =
         wantDof && (!dofTarget_.valid() || boundDepth_ != depthTarget);
-    const bool needFinalPass = settings_.antialiasing || wantSharpen;
+    const bool needFinalPass = settings_.temporal || settings_.antialiasing || wantSharpen;
     const bool needFxaaAllocation = needFinalPass && !toneMapped_.valid();
-    if (scene_.valid() && sceneExtent_ == extent && !needBloomAllocation &&
+    if ((!settings_.temporal || boundDepth_ == depthTarget) && scene_.valid() && sceneExtent_ == extent && !needBloomAllocation &&
         !needSsaoAllocation && !needSsrAllocation && !needDofAllocation && !needFxaaAllocation) {
         return scene_;
     }
@@ -393,6 +408,16 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
         desc.debugName = "tone mapped";
         toneMapped_ = device.createTexture(desc);
         toneMappedSource_ = sampling(device, toneMapped_, sampler_);
+        if (settings_.temporal) {
+            boundDepth_ = depthTarget;
+            currentDepth_ = blurInputs(device, toneMapped_);
+            desc.format = kSceneFormat;
+            desc.debugName = "temporal history";
+            for (auto& h : history_) {
+                h.image = device.createTexture(desc);
+                h.source = sampling(device, h.image, sampler_);
+            }
+        }
     }
 
     rhi::BindGroupDesc inputs;
@@ -654,28 +679,59 @@ void PostProcess::prepare(rhi::IDevice& device, u64 frame, rhi::ICommandList& co
     commands.endDebugGroup();
 }
 
+// Resolve once per frame. Presentation and a simultaneous capture both
+// sample this same unsharpened history without advancing it a second time.
+void PostProcess::resolve(rhi::ICommandList& commands, Extent2D extent, const render::PostProcessSettings& active,
+                          const Mat4& projection, const Mat4& stableVP, Vec2 jitter, u64 frame) {
+    toneMap(commands, toneMapped_, extent, active, projection);
+    const bool reuse = validHistory_ && frame == lastFrame_ + 1;
+    const u32 next = latest_ ^ 1u;
+    const std::array<rhi::ColorAttachment, 1> attachments = {{
+        {history_[next].image, rhi::LoadOp::DontCare, rhi::StoreOp::Store, {}},
+    }};
+    commands.beginDebugGroup("taa");
+    commands.beginRendering({attachments, nullptr});
+    commands.setViewport({0, 0, static_cast<f32>(extent.width), static_cast<f32>(extent.height), 0, 1});
+    commands.setScissor({0, 0, extent.width, extent.height});
+    commands.bindPipeline(temporalPipeline_);
+    commands.bindBindGroup(0, currentDepth_);
+    commands.bindBindGroup(1, reuse ? history_[latest_].source : toneMappedSource_);
+    struct Constants { Mat4 reprojection; Vec4 params; };
+    const Constants data{previousVP_ * glm::inverse(stableVP), Vec4(jitter, reuse ? 1.0f : 0.0f, 0)};
+    commands.pushConstants(0, rhi::asBytes(data));
+    commands.draw(3);
+    commands.endRendering();
+    commands.endDebugGroup();
+    previousVP_ = stableVP;
+    validHistory_ = true;
+    lastFrame_ = frame;
+    latest_ = next;
+}
+
 void PostProcess::apply(rhi::ICommandList& commands, rhi::TextureHandle output, Extent2D extent,
                         const render::PostProcessSettings& active, const Mat4& projection) const {
     const f32 sharpen = std::clamp(active.sharpen, 0.0f, 1.0f);
-    const bool runFinalPass = (settings_.antialiasing || sharpen > 1e-4f) && toneMapped_.valid();
+    const bool runFinalPass = (settings_.temporal || settings_.antialiasing || sharpen > 1e-4f) && toneMapped_.valid();
     if (!runFinalPass) {
         toneMap(commands, output, extent, active, projection);
         return;
     }
-    toneMap(commands, toneMapped_, extent, active, projection);
+    if (!settings_.temporal) {
+        toneMap(commands, toneMapped_, extent, active, projection);
+    }
 
     const std::array<rhi::ColorAttachment, 1> attachments = {{
         {output, rhi::LoadOp::DontCare, rhi::StoreOp::Store, {0.0f, 0.0f, 0.0f, 1.0f}},
     }};
     commands.beginRendering({attachments, nullptr});
-    commands.beginDebugGroup("fxaa");
+    commands.beginDebugGroup(settings_.temporal ? "cas" : "fxaa");
     commands.setViewport({0.0f, 0.0f, static_cast<f32>(extent.width),
                           static_cast<f32>(extent.height), 0.0f, 1.0f});
     commands.setScissor({0, 0, extent.width, extent.height});
     commands.bindPipeline(fxaaPipeline_);
-    commands.bindBindGroup(0, toneMappedSource_);
+    commands.bindBindGroup(0, settings_.temporal ? history_[latest_].source : toneMappedSource_);
     const Vec4 texel(1.0f / static_cast<f32>(extent.width), 1.0f / static_cast<f32>(extent.height),
-                     sharpen, settings_.antialiasing ? 1.0f : 0.0f);
+                     sharpen, settings_.temporal ? -1.0f : (settings_.antialiasing ? 1.0f : 0.0f));
     commands.pushConstants(0, rhi::asBytes(texel));
     commands.draw(3);
     commands.endDebugGroup();

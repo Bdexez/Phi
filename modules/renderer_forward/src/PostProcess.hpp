@@ -7,6 +7,7 @@
 #include <phi/render/RenderGraph.hpp>
 #include <phi/rhi/Device.hpp>
 
+#include <array>
 #include <memory>
 #include <vector>
 
@@ -25,6 +26,7 @@ public:
         render::PostProcessSettings defaults;
         /// FXAA after tone mapping.
         bool antialiasing = true;
+        bool temporal = false;
         bool ssaoGraph = false;
     };
 
@@ -48,6 +50,8 @@ public:
                  rhi::BindGroupHandle frameBindGroup,
                  const render::PostProcessSettings& active, f32 deltaSeconds);
     /// Tone maps and grades the scene target into `output`, which has the same extent.
+    void resolve(rhi::ICommandList& commands, Extent2D extent, const render::PostProcessSettings& active,
+                 const Mat4& projection, const Mat4& stableVP, Vec2 jitter, u64 frame);
     void apply(rhi::ICommandList& commands, rhi::TextureHandle output, Extent2D extent,
                const render::PostProcessSettings& active, const Mat4& projection) const;
 
@@ -116,6 +120,17 @@ private:
     rhi::Format outputFormat_ = rhi::Format::Undefined;
     rhi::TextureHandle toneMapped_;  ///< FXAA input, in the output format.
     rhi::BindGroupHandle toneMappedSource_;
+    struct History {
+        rhi::TextureHandle image;
+        rhi::BindGroupHandle source;
+    };
+    std::array<History, 2> history_{};
+    rhi::BindGroupHandle currentDepth_;
+    rhi::PipelineHandle temporalPipeline_;
+    Mat4 previousVP_{1.0f};
+    u64 lastFrame_ = 0;
+    bool validHistory_ = false;
+    u32 latest_ = 0;
     rhi::PipelineHandle fxaaPipeline_;
     rhi::PipelineHandle ssaoPipeline_;
     rhi::PipelineHandle ssaoBlurPipeline_;

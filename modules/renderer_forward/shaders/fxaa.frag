@@ -68,5 +68,5 @@ void main() {
         color = sharpened * sharpened;
     }
 
-    outColor = vec4(color, center.a);
+    outColor = vec4(color, constants.texel.w < 0.0 ? 1.0 : center.a);
 }
