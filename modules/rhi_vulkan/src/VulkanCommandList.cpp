@@ -6,9 +6,22 @@
 
 namespace phi::vulkan {
 
+void CommandList::resetCachedBindings() {
+    boundPipeline_ = nullptr;
+    boundPipelineHandle_ = {};
+    boundPipelineLayout_ = VK_NULL_HANDLE;
+    boundBindPoint_ = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    boundBindGroups_.fill({});
+    boundVertexBuffer_ = {};
+    boundVertexOffset_ = 0;
+    boundIndexBuffer_ = {};
+    boundIndexType_ = rhi::IndexType::UInt32;
+    boundIndexOffset_ = 0;
+}
+
 void CommandList::begin(VkCommandBuffer commandBuffer) {
     commandBuffer_ = commandBuffer;
-    boundPipeline_ = nullptr;
+    resetCachedBindings();
     colorTargets_.clear();
     storageTargets_.clear();
     stats_ = {};
@@ -18,7 +31,7 @@ void CommandList::begin(VkCommandBuffer commandBuffer) {
 void CommandList::end() {
     PHI_ASSERT(!rendering_, "endFrame called inside a rendering scope");
     commandBuffer_ = VK_NULL_HANDLE;
-    boundPipeline_ = nullptr;
+    resetCachedBindings();
 }
 
 void CommandList::beginRendering(const rhi::RenderingDesc& desc) {
@@ -93,12 +106,14 @@ void CommandList::beginRendering(const rhi::RenderingDesc& desc) {
     info.pStencilAttachment = depthHasStencil ? &depth : nullptr;
     vkCmdBeginRendering(commandBuffer_, &info);
     rendering_ = true;
+    resetCachedBindings();
 }
 
 void CommandList::endRendering() {
     PHI_ASSERT(rendering_, "endRendering without beginRendering");
     vkCmdEndRendering(commandBuffer_);
     rendering_ = false;
+    resetCachedBindings();
 
     // Render targets that can be sampled (color or depth, e.g. a shadow map)
     // go back to a shader-readable state so later passes can bind them
@@ -130,10 +145,19 @@ void CommandList::setScissor(const rhi::Rect& scissor) {
 }
 
 void CommandList::bindPipeline(rhi::PipelineHandle handle) {
+    if (handle == boundPipelineHandle_ && boundPipeline_ != nullptr) {
+        return;
+    }
     const Pipeline* pipeline = device_->pipeline(handle);
     PHI_ASSERT(pipeline != nullptr, "invalid pipeline");
     vkCmdBindPipeline(commandBuffer_, pipeline->bindPoint, pipeline->handle);
+    if (pipeline->layout != boundPipelineLayout_ || pipeline->bindPoint != boundBindPoint_) {
+        boundBindGroups_.fill({});
+        boundPipelineLayout_ = pipeline->layout;
+        boundBindPoint_ = pipeline->bindPoint;
+    }
     boundPipeline_ = pipeline;
+    boundPipelineHandle_ = handle;
     ++stats_.pipelineBinds;
 }
 
@@ -151,25 +175,42 @@ void CommandList::bindBindGroup(u32 setIndex, rhi::BindGroupHandle handle) {
             }
         }
     }
+    if (setIndex < boundBindGroups_.size() && boundBindGroups_[setIndex] == handle) {
+        return;
+    }
     vkCmdBindDescriptorSets(commandBuffer_, boundPipeline_->bindPoint,
                             boundPipeline_->layout, setIndex, 1, &group->handle, 0, nullptr);
+    if (setIndex < boundBindGroups_.size()) {
+        boundBindGroups_[setIndex] = handle;
+    }
     ++stats_.bindGroupBinds;
 }
 
 void CommandList::bindVertexBuffer(rhi::BufferHandle handle, u64 offset) {
+    if (handle == boundVertexBuffer_ && offset == boundVertexOffset_) {
+        return;
+    }
     const Buffer* buffer = device_->buffer(handle);
     PHI_ASSERT(buffer != nullptr, "invalid vertex buffer");
     const VkDeviceSize vkOffset = offset;
     vkCmdBindVertexBuffers(commandBuffer_, 0, 1, &buffer->handle, &vkOffset);
+    boundVertexBuffer_ = handle;
+    boundVertexOffset_ = offset;
     ++stats_.bufferBinds;
 }
 
 void CommandList::bindIndexBuffer(rhi::BufferHandle handle, rhi::IndexType type, u64 offset) {
+    if (handle == boundIndexBuffer_ && type == boundIndexType_ && offset == boundIndexOffset_) {
+        return;
+    }
     const Buffer* buffer = device_->buffer(handle);
     PHI_ASSERT(buffer != nullptr, "invalid index buffer");
     vkCmdBindIndexBuffer(commandBuffer_, buffer->handle, offset,
                          type == rhi::IndexType::UInt16 ? VK_INDEX_TYPE_UINT16
                                                         : VK_INDEX_TYPE_UINT32);
+    boundIndexBuffer_ = handle;
+    boundIndexType_ = type;
+    boundIndexOffset_ = offset;
     ++stats_.bufferBinds;
 }
 

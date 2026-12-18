@@ -14,6 +14,14 @@ layout(push_constant) uniform SsrConstants {
 layout(location = 0) out vec4 outReflection;
 
 vec3 reconstructViewPos(vec2 uv, float depth) {
+    if (frame.projection[2][3] < -0.5) {
+        float viewZ = -frame.projection[3][2] / (depth + frame.projection[2][2]);
+        vec2 ndc = uv * 2.0 - 1.0;
+        float invNegZ = -viewZ;
+        return vec3((ndc.x + frame.projection[2][0]) * invNegZ / frame.projection[0][0],
+                    (ndc.y + frame.projection[2][1]) * invNegZ / frame.projection[1][1],
+                    viewZ);
+    }
     vec4 clip = vec4(uv * 2.0 - 1.0, depth, 1.0);
     vec4 world = frame.inverseViewProjection * clip;
     world.xyz /= world.w;

@@ -93,6 +93,7 @@ private:
         rhi::BindGroupHandle material;  ///< Only set when alphaMasked is true.
         f32 baseAlpha = 1.0f;
         f32 alphaCutoff = -1.0f;
+        f32 windStrength = 0.0f;
         bool doubleSided = false;
         bool alphaMasked = false;
         bool skinned = false;

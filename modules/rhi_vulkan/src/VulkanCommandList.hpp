@@ -4,6 +4,7 @@
 
 #include <phi/rhi/Device.hpp>
 
+#include <array>
 #include <vector>
 
 namespace phi::vulkan {
@@ -46,9 +47,20 @@ public:
     void endDebugGroup() override;
 
 private:
+    void resetCachedBindings();
+
     Device* device_;
     VkCommandBuffer commandBuffer_ = VK_NULL_HANDLE;
     const Pipeline* boundPipeline_ = nullptr;
+    rhi::PipelineHandle boundPipelineHandle_;
+    VkPipelineLayout boundPipelineLayout_ = VK_NULL_HANDLE;
+    VkPipelineBindPoint boundBindPoint_ = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    std::array<rhi::BindGroupHandle, 4> boundBindGroups_{};
+    rhi::BufferHandle boundVertexBuffer_;
+    u64 boundVertexOffset_ = 0;
+    rhi::BufferHandle boundIndexBuffer_;
+    rhi::IndexType boundIndexType_ = rhi::IndexType::UInt32;
+    u64 boundIndexOffset_ = 0;
     std::vector<rhi::TextureHandle> colorTargets_;
     std::vector<rhi::TextureHandle> storageTargets_;
     rhi::TextureHandle depthTarget_;

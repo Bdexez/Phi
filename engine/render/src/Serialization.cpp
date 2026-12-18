@@ -173,6 +173,7 @@ void addComponentSerializers(scene::ComponentSerializers& serializers) {
             out["dof_focus_distance"] = formatField(vol.settings.dofFocusDistance);
             out["dof_focus_range"] = formatField(vol.settings.dofFocusRange);
             out["dof_max_blur"] = formatField(vol.settings.dofMaxBlur);
+            out["sharpen"] = formatField(vol.settings.sharpen);
             out["extents"] = formatField(vol.extents);
             out["blend_radius"] = formatField(vol.blendRadius);
             out["blend_weight"] = formatField(vol.blendWeight);
@@ -205,6 +206,7 @@ void addComponentSerializers(scene::ComponentSerializers& serializers) {
                 [&] { return parseField(in, "dof_focus_distance", vol.settings.dofFocusDistance); },
                 [&] { return parseField(in, "dof_focus_range", vol.settings.dofFocusRange); },
                 [&] { return parseField(in, "dof_max_blur", vol.settings.dofMaxBlur); },
+                [&] { return parseField(in, "sharpen", vol.settings.sharpen); },
                 [&] { return parseField(in, "extents", vol.extents); },
                 [&] { return parseField(in, "blend_radius", vol.blendRadius); },
                 [&] { return parseField(in, "blend_weight", vol.blendWeight); },
@@ -214,7 +216,8 @@ void addComponentSerializers(scene::ComponentSerializers& serializers) {
             const auto& s = vol.settings;
             if (parsed && (!std::isfinite(s.ssrIntensity) || !std::isfinite(s.ssrMaxDistance) ||
                            !std::isfinite(s.dofFocusDistance) || !std::isfinite(s.dofFocusRange) ||
-                           !std::isfinite(s.dofMaxBlur) || !std::isfinite(vol.priority))) {
+                           !std::isfinite(s.dofMaxBlur) || !std::isfinite(s.sharpen) ||
+                           !std::isfinite(vol.priority))) {
                 return fail("non-finite reflection, focus or volume priority");
             }
             if (parsed) {

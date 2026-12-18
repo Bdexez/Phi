@@ -15,6 +15,14 @@ layout(location = 0) out float outAo;
 const float kTwoPi = 6.28318530718;
 
 vec3 reconstructViewPos(vec2 uv, float depth) {
+    if (frame.projection[2][3] < -0.5) {
+        float viewZ = -frame.projection[3][2] / (depth + frame.projection[2][2]);
+        vec2 ndc = uv * 2.0 - 1.0;
+        float invNegZ = -viewZ;
+        return vec3((ndc.x + frame.projection[2][0]) * invNegZ / frame.projection[0][0],
+                    (ndc.y + frame.projection[2][1]) * invNegZ / frame.projection[1][1],
+                    viewZ);
+    }
     vec4 clip = vec4(uv * 2.0 - 1.0, depth, 1.0);
     vec4 world = frame.inverseViewProjection * clip;
     world.xyz /= world.w;
@@ -80,11 +88,21 @@ void main() {
         float distScale = mix(0.1, 1.0, fi * fi);
         vec3 samplePos = viewPos + (tangent * localDir.x + bitangent * localDir.y + normal * localDir.z) * (radius * distScale);
 
-        vec4 proj = frame.projection * vec4(samplePos, 1.0);
-        if (proj.w <= 0.0) {
-            continue;
+        vec2 sampleUv;
+        if (frame.projection[2][3] < -0.5) {
+            if (samplePos.z >= -1e-4) {
+                continue;
+            }
+            float invW = 1.0 / (-samplePos.z);
+            sampleUv = vec2(samplePos.x * frame.projection[0][0] * invW - frame.projection[2][0],
+                            samplePos.y * frame.projection[1][1] * invW - frame.projection[2][1]) * 0.5 + 0.5;
+        } else {
+            vec4 proj = frame.projection * vec4(samplePos, 1.0);
+            if (proj.w <= 0.0) {
+                continue;
+            }
+            sampleUv = (proj.xy / proj.w) * 0.5 + 0.5;
         }
-        vec2 sampleUv = (proj.xy / proj.w) * 0.5 + 0.5;
         if (any(lessThan(sampleUv, vec2(0.0))) || any(greaterThan(sampleUv, vec2(1.0)))) {
             continue;
         }

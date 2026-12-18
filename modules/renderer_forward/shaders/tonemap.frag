@@ -147,6 +147,6 @@ void main() {
         color *= factor;
     }
 
-    // The output target is sRGB: the hardware encodes the linear result.
-    outColor = vec4(clamp(color, 0.0, 1.0), clamp(hdr.a, 0.0, 1.0));
+    // The output target is sRGB and always opaque display color.
+    outColor = vec4(clamp(color, 0.0, 1.0), 1.0);
 }

@@ -52,6 +52,8 @@ constexpr std::array kFloats = {
     FloatVariable{"r.contrast", "renderer.contrast", 1.0f, 0.0f, 4.0f, "Contrast around mid-gray (1 = neutral)"},
     FloatVariable{"r.chromatic_aberration", "renderer.chromatic_aberration", 0.0f, 0.0f, 1.0f,
                   "Color fringes toward the edges"},
+    FloatVariable{"r.sharpen", "renderer.sharpen", 0.0f, 0.0f, 1.0f,
+                  "Contrast Adaptive Sharpening intensity"},
     FloatVariable{"r.shadow_distance", "renderer.shadow_distance", 100.0f, 1.0f, 1000.0f,
                   "Sun shadows are drawn up to this distance (m)"},
 };
@@ -185,6 +187,7 @@ void ForwardRenderer::applyConsoleVariables() {
     post.saturation = console.getFloat("r.saturation", post.saturation);
     post.contrast = console.getFloat("r.contrast", post.contrast);
     post.chromaticAberration = console.getFloat("r.chromatic_aberration", post.chromaticAberration);
+    post.sharpen = console.getFloat("r.sharpen", post.sharpen);
     settings.antialiasing = console.getBool("r.fxaa", settings.antialiasing);
     postProcess_.setSettings(settings);
 }

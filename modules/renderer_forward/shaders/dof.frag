@@ -32,6 +32,9 @@ float linearViewDepth(vec2 uv) {
     if (d >= 0.99999) {
         return 1000.0;
     }
+    if (frame.projection[2][3] < -0.5) {
+        return max(frame.projection[3][2] / (d + frame.projection[2][2]), 0.0);
+    }
     vec4 clip = vec4(uv * 2.0 - 1.0, d, 1.0);
     vec4 world = frame.inverseViewProjection * clip;
     world.xyz /= world.w;

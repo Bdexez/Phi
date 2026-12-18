@@ -41,7 +41,7 @@ public:
     [[nodiscard]] rhi::TextureHandle sceneTarget(rhi::IDevice& device, Extent2D extent,
                                                  rhi::TextureHandle depthTarget, bool wantBloom,
                                                  bool wantSsao, bool wantSsr = false,
-                                                 bool wantDof = false);
+                                                 bool wantDof = false, bool wantSharpen = false);
     /// Builds bloom, SSAO, and optional auto-exposure histogram from the scene/depth targets;
     /// once per frame after the scene pass.
     void prepare(rhi::IDevice& device, u64 frame, rhi::ICommandList& commands,

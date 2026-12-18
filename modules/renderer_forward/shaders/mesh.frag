@@ -17,7 +17,7 @@ layout(location = 3) flat in vec4 inBaseColor;
 layout(location = 4) flat in vec4 inPbrParams;   // x: metallic, y: roughness, z: normalStrength, w: specular
 layout(location = 5) flat in vec4 inEmissiveAo;  // rgb: emissive, w: occlusionStrength
 layout(location = 6) in vec4 inWorldTangent;     // w: bitangent sign
-layout(location = 7) flat in float inAlphaCutoff;
+layout(location = 7) flat in vec2 inAlphaSubsurface;  // x: alphaCutoff, y: subsurface translucency
 
 layout(location = 0) out vec4 outColor;
 
@@ -74,7 +74,7 @@ float distanceFalloff(vec3 toLight, float range) {
 
 void main() {
     vec4 albedo = texture(albedoTexture, inUv) * inBaseColor;
-    if (inAlphaCutoff >= 0.0 && albedo.a < inAlphaCutoff) {
+    if (inAlphaSubsurface.x >= 0.0 && albedo.a < inAlphaSubsurface.x) {
         discard;
     }
 
@@ -82,25 +82,29 @@ void main() {
     // Back faces of double-sided materials flip the geometric normal.
     float faceSign = gl_FrontFacing ? 1.0 : -1.0;
     vec3 geometric = normalize(inWorldNormal) * faceSign;
-    vec3 tangent = inWorldTangent.xyz - geometric * dot(geometric, inWorldTangent.xyz);
-    vec3 bumped = texture(normalTexture, inUv).xyz * 2.0 - 1.0;
-    bumped.xy *= inPbrParams.z;
     vec3 normal = geometric;
-    if (dot(tangent, tangent) > 1e-12) {
-        tangent = normalize(tangent);
-        vec3 bitangent = cross(geometric, tangent) * inWorldTangent.w;
-        normal = normalize(tangent * bumped.x + bitangent * bumped.y + geometric * bumped.z);
+    if (abs(inPbrParams.z) > 1e-4) {
+        vec3 tangent = inWorldTangent.xyz - geometric * dot(geometric, inWorldTangent.xyz);
+        if (dot(tangent, tangent) > 1e-12) {
+            vec3 bumped = texture(normalTexture, inUv).xyz * 2.0 - 1.0;
+            bumped.xy *= inPbrParams.z;
+            tangent = normalize(tangent);
+            vec3 bitangent = cross(geometric, tangent) * inWorldTangent.w;
+            normal = normalize(tangent * bumped.x + bitangent * bumped.y + geometric * bumped.z);
+        }
     }
     vec3 toCamera = normalize(frame.cameraPosition.xyz - inWorldPosition);
 
-    // Sample PBR material maps.
+    // Sample PBR material maps (skip unused occlusion / emissive taps).
     vec4 mrSample = texture(metallicRoughnessTexture, inUv);
     float metallic = clamp(inPbrParams.x * mrSample.b, 0.0, 1.0);
     float perceptualRoughness = clamp(inPbrParams.y * mrSample.g, 0.045, 1.0);
     float alpha = perceptualRoughness * perceptualRoughness;
     float a2 = alpha * alpha;
-    float ao = mix(1.0, texture(occlusionTexture, inUv).r, inEmissiveAo.w);
-    vec3 emissive = inEmissiveAo.rgb * texture(emissiveTexture, inUv).rgb;
+    float ao = inEmissiveAo.w > 1e-4 ? mix(1.0, texture(occlusionTexture, inUv).r, inEmissiveAo.w) : 1.0;
+    vec3 emissive = dot(inEmissiveAo.rgb, inEmissiveAo.rgb) > 1e-8
+                        ? inEmissiveAo.rgb * texture(emissiveTexture, inUv).rgb
+                        : vec3(0.0);
 
     // UE5 ComputeF0: dielectric reflectance is 0.08 * Specular (0.04 at default 0.5).
     vec3 f0 = mix(vec3(0.08 * inPbrParams.w), albedo.rgb, metallic);
@@ -110,8 +114,20 @@ void main() {
     vec3 color = phiSkyLightIbl(diffuseColor, f0, perceptualRoughness, metallic, ao, normal, toCamera);
 
     // Directional sun light + cascaded shadow maps.
-    color += shadePbr(diffuseColor, f0, a2, normal, toCamera, normalize(-frame.lightDirection.xyz),
-                      frame.lightColor.rgb * phiSunShadow(inWorldPosition, geometric));
+    vec3 toSun = normalize(-frame.lightDirection.xyz);
+    float sunShadow = phiSunShadow(inWorldPosition, geometric);
+    vec3 sunRadiance = frame.lightColor.rgb * sunShadow;
+    color += shadePbr(diffuseColor, f0, a2, normal, toCamera, toSun, sunRadiance);
+
+    // Foliage / thin-surface subsurface translucency (view-dependent backlit glow + soft wrap).
+    float subsurface = inAlphaSubsurface.y;
+    if (subsurface > 0.001) {
+        vec3 backDir = normalize(toSun + normal * 0.45);
+        float backScatter = pow(clamp(dot(toCamera, -backDir), 0.0, 1.0), 3.5);
+        float wrap = max(0.0, (-dot(normal, toSun) * 0.6 + 0.4));
+        vec3 transmissionTint = pow(max(diffuseColor, vec3(0.001)), vec3(0.85)) * vec3(1.18, 1.25, 0.65);
+        color += transmissionTint * sunRadiance * subsurface * (backScatter * 1.15 + wrap * 0.22);
+    }
 
     // Point lights via Forward+ 3D froxel cluster grid (up to 1024 dynamic lights).
     if (frame.clusterParams.z > 0.5) {
@@ -155,5 +171,7 @@ void main() {
         }
     }
     vec3 lit = phiApplyHeightFog(color + emissive, inWorldPosition);
-    outColor = vec4(lit, albedo.a);
+    // Alpha-masked cutouts that survive discard are fully opaque; blended materials keep albedo.a.
+    float outAlpha = inAlphaSubsurface.x >= 0.0 ? 1.0 : albedo.a;
+    outColor = vec4(lit, outAlpha);
 }

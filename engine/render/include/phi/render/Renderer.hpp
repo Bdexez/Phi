@@ -167,6 +167,10 @@ struct MaterialDesc {
     f32 specular = 0.5f;
     /// Scales the effect of `occlusionMap` in [0, 1].
     f32 occlusionStrength = 1.0f;
+    /// Foliage/thin-surface subsurface translucency in [0, 1] (0 = opaque solid).
+    f32 subsurface = 0.0f;
+    /// GPU vertex wind sway amplitude in [0, 4] (0 = rigid; static meshes only).
+    f32 windStrength = 0.0f;
     /// Light the surface emits by itself, unaffected by lighting and
     /// shadows. With HDR rendering, values above 1 read as glowing.
     Vec3 emissive{0.0f};

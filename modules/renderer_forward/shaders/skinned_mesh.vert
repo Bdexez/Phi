@@ -8,7 +8,7 @@ struct ObjectData {
     vec4 baseColor;    // rgba
     vec4 pbrParams;    // x: metallic, y: roughness, z: normalStrength, w: specular (UE5 0..1)
     vec4 emissiveAo;   // rgb: emissive factor, w: occlusionStrength
-    vec4 alphaParams;  // x: alphaCutoff, y: boneOffset (u32 bits), z: boneCount (u32 bits)
+    vec4 alphaParams;  // x: alphaCutoff, y: boneOffset (u32 bits), z: boneCount (u32 bits), w: subsurface
 };
 
 layout(std430, set = 2, binding = 0) readonly buffer Objects {
@@ -33,7 +33,7 @@ layout(location = 3) flat out vec4 outBaseColor;
 layout(location = 4) flat out vec4 outPbrParams;
 layout(location = 5) flat out vec4 outEmissiveAo;
 layout(location = 6) out vec4 outWorldTangent;
-layout(location = 7) flat out float outAlphaCutoff;
+layout(location = 7) flat out vec2 outAlphaSubsurface;
 
 mat4 computeSkinMatrix(uint boneOffset, uint boneCount) {
     float weightSum = inWeights.x + inWeights.y + inWeights.z + inWeights.w;
@@ -67,6 +67,6 @@ void main() {
     outBaseColor = object.baseColor;
     outPbrParams = object.pbrParams;
     outEmissiveAo = object.emissiveAo;
-    outAlphaCutoff = object.alphaParams.x;
+    outAlphaSubsurface = vec2(object.alphaParams.x, object.alphaParams.w);
     gl_Position = frame.viewProjection * worldPosition;
 }

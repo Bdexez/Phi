@@ -118,6 +118,7 @@ PostProcessSettings blendPostProcessVolumes(const ecs::World& world, const Vec3&
                  weight);
         result.dofMaxBlur =
             lerp(result.dofMaxBlur, std::clamp(safe(s.dofMaxBlur, result.dofMaxBlur), 0.0f, 32.0f), weight);
+        result.sharpen = lerp(result.sharpen, std::clamp(safe(s.sharpen, result.sharpen), 0.0f, 1.0f), weight);
         if (weight >= 0.5f) {
             result.toneMapper = s.toneMapper;
             result.autoExposure = s.autoExposure;

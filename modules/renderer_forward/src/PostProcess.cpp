@@ -275,7 +275,7 @@ rhi::BindGroupHandle PostProcess::sampling(rhi::IDevice& device, rhi::TextureHan
 
 rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D extent,
                                             rhi::TextureHandle depthTarget, bool wantBloom,
-                                            bool wantSsao, bool wantSsr, bool wantDof) {
+                                            bool wantSsao, bool wantSsr, bool wantDof, bool wantSharpen) {
     const bool needBloomAllocation = wantBloom && bloom_.empty();
     const bool needSsaoAllocation =
         wantSsao && (!ssaoBlurred_.valid() || boundDepth_ != depthTarget);
@@ -283,7 +283,8 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
         wantSsr && (!ssrTarget_.valid() || boundDepth_ != depthTarget);
     const bool needDofAllocation =
         wantDof && (!dofTarget_.valid() || boundDepth_ != depthTarget);
-    const bool needFxaaAllocation = settings_.antialiasing && !toneMapped_.valid();
+    const bool needFinalPass = settings_.antialiasing || wantSharpen;
+    const bool needFxaaAllocation = needFinalPass && !toneMapped_.valid();
     if (scene_.valid() && sceneExtent_ == extent && !needBloomAllocation &&
         !needSsaoAllocation && !needSsrAllocation && !needDofAllocation && !needFxaaAllocation) {
         return scene_;
@@ -385,7 +386,7 @@ rhi::TextureHandle PostProcess::sceneTarget(rhi::IDevice& device, Extent2D exten
         dofInputs_ = device.createBindGroup(dofGroup);
     }
 
-    if (settings_.antialiasing) {
+    if (needFinalPass) {
         desc.width = extent.width;
         desc.height = extent.height;
         desc.format = outputFormat_;
@@ -655,7 +656,9 @@ void PostProcess::prepare(rhi::IDevice& device, u64 frame, rhi::ICommandList& co
 
 void PostProcess::apply(rhi::ICommandList& commands, rhi::TextureHandle output, Extent2D extent,
                         const render::PostProcessSettings& active, const Mat4& projection) const {
-    if (!settings_.antialiasing || !toneMapped_.valid()) {
+    const f32 sharpen = std::clamp(active.sharpen, 0.0f, 1.0f);
+    const bool runFinalPass = (settings_.antialiasing || sharpen > 1e-4f) && toneMapped_.valid();
+    if (!runFinalPass) {
         toneMap(commands, output, extent, active, projection);
         return;
     }
@@ -671,7 +674,8 @@ void PostProcess::apply(rhi::ICommandList& commands, rhi::TextureHandle output, 
     commands.setScissor({0, 0, extent.width, extent.height});
     commands.bindPipeline(fxaaPipeline_);
     commands.bindBindGroup(0, toneMappedSource_);
-    const Vec4 texel(1.0f / static_cast<f32>(extent.width), 1.0f / static_cast<f32>(extent.height), 0.0f, 0.0f);
+    const Vec4 texel(1.0f / static_cast<f32>(extent.width), 1.0f / static_cast<f32>(extent.height),
+                     sharpen, settings_.antialiasing ? 1.0f : 0.0f);
     commands.pushConstants(0, rhi::asBytes(texel));
     commands.draw(3);
     commands.endDebugGroup();

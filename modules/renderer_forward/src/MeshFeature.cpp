@@ -28,13 +28,15 @@ constexpr usize kCullGrain = 2048;
 
 [[nodiscard]] Vec4 alphaParamsOf(const render::MaterialDesc& desc, u32 boneOffset = 0, u32 boneCount = 0) {
     return Vec4(desc.alphaMode == render::AlphaMode::Mask ? desc.alphaCutoff : -1.0f,
-                static_cast<f32>(boneOffset), static_cast<f32>(boneCount), 0.0f);
+                boneCount > 0 ? static_cast<f32>(boneOffset) : desc.windStrength,
+                static_cast<f32>(boneCount), desc.subsurface);
 }
 
-[[nodiscard]] u64 opaqueKey(const GpuMaterial& material, render::MeshHandle mesh) {
+[[nodiscard]] u64 opaqueKey(const GpuMaterial& material, render::MeshHandle mesh, bool skinned) {
     const u64 sided = material.desc.doubleSided ? (u64{1} << 63) : 0;
-    const u64 mat = (u64{material.bindGroup.index} & 0x7FFFFFFFull) << 32;
-    return sided | mat | mesh.index;
+    const u64 skin = skinned ? (u64{1} << 62) : 0;
+    const u64 mat = (u64{material.bindGroup.index} & 0x3FFFFFFFull) << 32;
+    return sided | skin | mat | mesh.index;
 }
 
 [[nodiscard]] u64 shadowKey(const GpuMaterial& material, render::MeshHandle mesh) {
@@ -458,7 +460,8 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
                                                  &material, &transform->matrix, skin, material.desc.doubleSided,
                                                  mesh->skinned});
                 } else {
-                    chunk.opaque.push_back({opaqueKey(material, meshHandle), mesh, &material, &transform->matrix, skin});
+                    chunk.opaque.push_back(
+                        {opaqueKey(material, meshHandle, mesh->skinned), mesh, &material, &transform->matrix, skin});
                 }
             }
         });
@@ -526,7 +529,7 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
                 transparent_.push_back({~u64{std::bit_cast<u32>(distanceSquared)}, material.bindGroup, mesh,
                                         &material, &transform->matrix, skin, material.desc.doubleSided, mesh->skinned});
             } else {
-                addOpaque(opaqueKey(material, meshHandle), mesh, material, &transform->matrix, skin);
+                addOpaque(opaqueKey(material, meshHandle, mesh->skinned), mesh, material, &transform->matrix, skin);
             }
         }
     }
@@ -554,24 +557,41 @@ void MeshFeature::render(const render::RenderFrameContext& context) {
             const GpuMaterial& material = renderer_->materialOrDefault(batch.material);
             const scene::WorldTransform* parentTransform =
                 transforms != nullptr ? transforms->tryGet(instEntities[i]) : nullptr;
-            const Mat4 parentMat = parentTransform != nullptr ? parentTransform->matrix : Mat4(1.0f);
-            const u64 key = opaqueKey(material, batch.mesh);
+            const bool hasParent = parentTransform != nullptr && parentTransform->matrix != Mat4(1.0f);
+            const Mat4 parentMat = hasParent ? parentTransform->matrix : Mat4(1.0f);
+            const u64 key = opaqueKey(material, batch.mesh, false);
             const bool isTransparent = material.desc.alphaMode == render::AlphaMode::Blend;
             for (const Mat4& localMat : batch.instances) {
-                const Mat4 worldMat = parentMat * localMat;
-                const render::BoundingSphere bounds = render::transformSphere(mesh->bounds, worldMat);
-                if (!frustum.intersects(bounds)) {
-                    continue;
-                }
-                instancedWorlds_.push_back(worldMat);
-                const Mat4* storedModel = &instancedWorlds_.back();
-                if (isTransparent) {
-                    const Vec3 offset = bounds.center - context.camera.position;
-                    const f32 distSq = glm::dot(offset, offset);
-                    transparent_.push_back({~u64{std::bit_cast<u32>(distSq)}, material.bindGroup, mesh,
-                                            &material, storedModel, nullptr, material.desc.doubleSided, false});
+                const Mat4* storedModel = &localMat;
+                if (hasParent) {
+                    const Mat4 worldMat = parentMat * localMat;
+                    const render::BoundingSphere bounds = render::transformSphere(mesh->bounds, worldMat);
+                    if (!frustum.intersects(bounds)) {
+                        continue;
+                    }
+                    instancedWorlds_.push_back(worldMat);
+                    storedModel = &instancedWorlds_.back();
+                    if (isTransparent) {
+                        const Vec3 offset = bounds.center - context.camera.position;
+                        const f32 distSq = glm::dot(offset, offset);
+                        transparent_.push_back({~u64{std::bit_cast<u32>(distSq)}, material.bindGroup, mesh,
+                                                &material, storedModel, nullptr, material.desc.doubleSided, false});
+                    } else {
+                        addOpaque(key, mesh, material, storedModel, nullptr);
+                    }
                 } else {
-                    addOpaque(key, mesh, material, storedModel, nullptr);
+                    const render::BoundingSphere bounds = render::transformSphere(mesh->bounds, localMat);
+                    if (!frustum.intersects(bounds)) {
+                        continue;
+                    }
+                    if (isTransparent) {
+                        const Vec3 offset = bounds.center - context.camera.position;
+                        const f32 distSq = glm::dot(offset, offset);
+                        transparent_.push_back({~u64{std::bit_cast<u32>(distSq)}, material.bindGroup, mesh,
+                                                &material, storedModel, nullptr, material.desc.doubleSided, false});
+                    } else {
+                        addOpaque(key, mesh, material, storedModel, nullptr);
+                    }
                 }
             }
         }
@@ -783,6 +803,7 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
                         bucket.material = bucket.alphaMasked ? material.bindGroup : rhi::BindGroupHandle{};
                         bucket.baseAlpha = material.desc.baseColor.a;
                         bucket.alphaCutoff = bucket.alphaMasked ? material.desc.alphaCutoff : -1.0f;
+                        bucket.windStrength = !mesh->skinned ? material.desc.windStrength : 0.0f;
                         bucket.bounds.clear();
                         bucket.models.clear();
                         bucket.skinSpans.clear();
@@ -922,14 +943,22 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
                     }
                     const scene::WorldTransform* parentTransform =
                         transforms != nullptr ? transforms->tryGet(instEntities[i]) : nullptr;
-                    const Mat4 parentMat = parentTransform != nullptr ? parentTransform->matrix : Mat4(1.0f);
+                    const bool hasParent = parentTransform != nullptr && parentTransform->matrix != Mat4(1.0f);
+                    const Mat4 parentMat = hasParent ? parentTransform->matrix : Mat4(1.0f);
                     const u64 key = shadowKey(material, batch.mesh);
-                    for (const Mat4& localMat : batch.instances) {
-                        const Mat4 worldMat = parentMat * localMat;
-                        instancedShadowWorlds_.push_back(worldMat);
-                        const Mat4* storedModel = &instancedShadowWorlds_.back();
-                        addShadow(key, mesh, material, storedModel, nullptr,
-                                  render::transformSphere(mesh->bounds, worldMat));
+                    if (hasParent) {
+                        for (const Mat4& localMat : batch.instances) {
+                            const Mat4 worldMat = parentMat * localMat;
+                            instancedShadowWorlds_.push_back(worldMat);
+                            const Mat4* storedModel = &instancedShadowWorlds_.back();
+                            addShadow(key, mesh, material, storedModel, nullptr,
+                                      render::transformSphere(mesh->bounds, worldMat));
+                        }
+                    } else {
+                        for (const Mat4& localMat : batch.instances) {
+                            addShadow(key, mesh, material, &localMat, nullptr,
+                                      render::transformSphere(mesh->bounds, localMat));
+                        }
                     }
                 }
             }
@@ -956,7 +985,8 @@ void MeshFeature::renderShadows(const render::RenderFrameContext& context) {
         for (usize i = 0; i < bounds.size(); ++i) {
             if (bucket.skinned || lightVolume.intersects(bounds[i])) {
                 const SkinSpan span = bucket.skinned ? bucket.skinSpans[i] : SkinSpan{};
-                const Vec4 alphaParams(bucket.alphaCutoff, static_cast<f32>(span.offset),
+                const Vec4 alphaParams(bucket.alphaCutoff,
+                                       bucket.skinned ? static_cast<f32>(span.offset) : bucket.windStrength,
                                        static_cast<f32>(span.count), 0.0f);
                 objects_.push_back({*models[i], baseColor, Vec4(0.0f), Vec4(0.0f), alphaParams});
             }

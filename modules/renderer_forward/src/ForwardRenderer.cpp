@@ -202,7 +202,7 @@ Result<> ForwardRenderer::initialize() {
     });
     rhi::SamplerDesc samplerDesc;
     samplerDesc.maxAnisotropy =
-        static_cast<f32>(std::clamp(config.getFloat("renderer.anisotropy", 8.0), 1.0, 16.0));
+        static_cast<f32>(std::clamp(config.getFloat("renderer.anisotropy", 16.0), 1.0, 16.0));
     samplerDesc.debugName = "default sampler";
     defaultSampler_ = device_.createSampler(samplerDesc);
     whiteTexture_ = createTexture(assets::makeSolidImage(1, 1, {255, 255, 255, 255}));
@@ -638,6 +638,9 @@ render::MaterialHandle ForwardRenderer::createMaterial(const render::MaterialDes
     material.desc.roughness = sanitizeUnit(material.desc.roughness, 0.5f);
     material.desc.specular = sanitizeUnit(material.desc.specular, 0.5f);
     material.desc.occlusionStrength = sanitizeUnit(material.desc.occlusionStrength, 1.0f);
+    material.desc.subsurface = sanitizeUnit(material.desc.subsurface, 0.0f);
+    material.desc.windStrength =
+        std::isfinite(material.desc.windStrength) ? std::clamp(material.desc.windStrength, 0.0f, 4.0f) : 0.0f;
     material.desc.alphaCutoff = sanitizeUnit(material.desc.alphaCutoff, 0.5f);
     material.desc.normalStrength = std::isfinite(material.desc.normalStrength) ? material.desc.normalStrength : 1.0f;
     material.desc.alphaMode = desc.effectiveAlphaMode();
@@ -1420,7 +1423,7 @@ void ForwardRenderer::renderFrame(const FrameTime& time) {
             const rhi::TextureHandle hdrTarget = postProcess_.sceneTarget(
                 device_, extent_, depthTarget_, postSettings.bloomIntensity > 0.0f,
                 postSettings.ssaoIntensity > 0.0f, postSettings.ssrIntensity > 0.0f,
-                postSettings.dofMaxBlur > 0.0f);
+                postSettings.dofMaxBlur > 0.0f, postSettings.sharpen > 1e-4f);
             renderScene(commands, hdrTarget, extent_, activeWorld, camera, time);
             renderDecals(commands, hdrTarget, extent_, activeWorld);
             renderGpuParticles(commands, hdrTarget, extent_, activeWorld);

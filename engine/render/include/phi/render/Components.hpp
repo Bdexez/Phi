@@ -210,6 +210,8 @@ struct PostProcessSettings {
     f32 dofFocusRange = 5.0f;
     /// Maximum bokeh blur radius in pixels (0 = DoF disabled).
     f32 dofMaxBlur = 0.0f;
+    /// Contrast Adaptive Sharpening (CAS) intensity in [0, 1] (0 = disabled).
+    f32 sharpen = 0.0f;
 };
 
 /// UE5-style post-processing volume. Unbound volumes apply everywhere; bounded
