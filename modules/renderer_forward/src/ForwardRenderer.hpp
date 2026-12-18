@@ -247,8 +247,11 @@ private:
     };
     struct GpuParticleState {
         rhi::BufferHandle particleBuffer;
-        rhi::BufferHandle paramsBuffer;
-        rhi::BindGroupHandle bindGroup;
+        struct Slot {
+            rhi::BufferHandle paramsBuffer;
+            rhi::BindGroupHandle bindGroup;
+        };
+        std::vector<Slot> slots;
         u32 capacity = 0;
         u32 activeCount = 0;
         bool additive = true;

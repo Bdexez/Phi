@@ -456,9 +456,11 @@ void ForwardRenderer::shutdown() {
     decalCubeMesh_ = {};
 
     for (const auto& [_, st] : gpuParticleStates_) {
-        device_.destroyBindGroup(st.bindGroup);
+        for (auto& slot : st.slots) {
+            device_.destroyBindGroup(slot.bindGroup);
+            device_.destroyBuffer(slot.paramsBuffer);
+        }
         device_.destroyBuffer(st.particleBuffer);
-        device_.destroyBuffer(st.paramsBuffer);
     }
     gpuParticleStates_.clear();
     device_.destroyPipeline(gpuParticleComputePipeline_);
@@ -1066,20 +1068,11 @@ void ForwardRenderer::simulateGpuParticles(rhi::ICommandList& commands, ecs::Wor
             const u64 key = (static_cast<u64>(entity.generation) << 32) | entity.index;
             auto& st = gpuParticleStates_[key];
             if (st.capacity < count || !st.particleBuffer.valid()) {
-                if (st.bindGroup.valid()) {
-                    device_.destroyBindGroup(st.bindGroup);
+                for (auto& slot : st.slots) {
+                    device_.destroyBindGroup(slot.bindGroup);
                 }
-                if (st.particleBuffer.valid()) {
-                    device_.destroyBuffer(st.particleBuffer);
-                }
-                if (!st.paramsBuffer.valid()) {
-                    st.paramsBuffer = device_.createBuffer({
-                        sizeof(GpuParticleSimUniforms),
-                        rhi::BufferUsage::Uniform,
-                        rhi::MemoryUsage::CpuToGpu,
-                        "gpu particle params",
-                    });
-                }
+                device_.destroyBuffer(st.particleBuffer);
+                st.slots.resize(device_.framesInFlight());
                 st.capacity = count;
                 st.particleBuffer = device_.createBuffer({
                     static_cast<usize>(count) * kParticleStride,
@@ -1090,12 +1083,20 @@ void ForwardRenderer::simulateGpuParticles(rhi::ICommandList& commands, ecs::Wor
                 // Zero-initialize so velLife.w == 0 triggers first-frame spawn in compute.
                 std::vector<std::byte> zeros(static_cast<usize>(count) * kParticleStride, std::byte{0});
                 device_.writeBuffer(st.particleBuffer, zeros);
-                st.bindGroup = device_.createBindGroup({
-                    gpuParticleLayout_,
-                    {rhi::BindGroupEntry{.binding = 0, .buffer = st.particleBuffer, .texture = {}, .sampler = {}},
-                     rhi::BindGroupEntry{.binding = 1, .buffer = st.paramsBuffer, .texture = {}, .sampler = {}}},
-                    "gpu particle bind group",
-                });
+                for (auto& slot : st.slots) {
+                    if (!slot.paramsBuffer.valid()) {
+                        slot.paramsBuffer = device_.createBuffer({
+                            sizeof(GpuParticleSimUniforms), rhi::BufferUsage::Uniform,
+                            rhi::MemoryUsage::CpuToGpu, "gpu particle params",
+                        });
+                    }
+                    slot.bindGroup = device_.createBindGroup({
+                        gpuParticleLayout_,
+                        {rhi::BindGroupEntry{.binding = 0, .buffer = st.particleBuffer, .texture = {}, .sampler = {}},
+                         rhi::BindGroupEntry{.binding = 1, .buffer = slot.paramsBuffer, .texture = {}, .sampler = {}}},
+                        "gpu particle bind group",
+                    });
+                }
             }
 
             st.activeCount = count;
@@ -1117,14 +1118,15 @@ void ForwardRenderer::simulateGpuParticles(rhi::ICommandList& commands, ecs::Wor
             u.endColor = emitter.endColor;
             u.sizeParams = Vec4(std::max(emitter.startSize, 0.001f),
                                 std::max(emitter.endSize, 0.0f), 0.0f, 0.0f);
-            device_.writeBuffer(st.paramsBuffer, rhi::asBytes(u));
+            auto& current = st.slots[device_.frameSlot()];
+            device_.writeBuffer(current.paramsBuffer, rhi::asBytes(u));
 
             if (!dispatchedAny) {
                 commands.beginDebugGroup("gpu_particles_sim");
                 commands.bindPipeline(gpuParticleComputePipeline_);
                 dispatchedAny = true;
             }
-            commands.bindBindGroup(0, st.bindGroup);
+            commands.bindBindGroup(0, current.bindGroup);
             commands.dispatch((count + 63u) / 64u, 1u, 1u);
         });
 
@@ -1320,8 +1322,8 @@ void ForwardRenderer::renderGpuParticles(rhi::ICommandList& commands, rhi::Textu
             const u64 key = (static_cast<u64>(entity.generation) << 32) | entity.index;
             const auto it = gpuParticleStates_.find(key);
             if (it != gpuParticleStates_.end() && it->second.activeCount > 0 &&
-                it->second.bindGroup.valid()) {
-                draws.push_back({it->second.bindGroup, it->second.activeCount, it->second.additive});
+                it->second.slots[device_.frameSlot()].bindGroup.valid()) {
+                draws.push_back({it->second.slots[device_.frameSlot()].bindGroup, it->second.activeCount, it->second.additive});
             }
         });
     if (draws.empty()) {
