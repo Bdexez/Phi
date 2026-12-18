@@ -197,6 +197,7 @@ private:
         VkCommandPool pool = VK_NULL_HANDLE;
         VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
         VkFence fence = VK_NULL_HANDLE;
+        rhi::BufferHandle timestampReadback;
         VkQueryPool timestamps = VK_NULL_HANDLE;
         std::vector<TimedSpan> spans;
         std::vector<usize> openSpans;  ///< Indices into spans, innermost last.

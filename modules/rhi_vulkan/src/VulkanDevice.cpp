@@ -386,6 +386,8 @@ void Device::createFrameResources() {
             queryInfo.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
             queryInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;
             queryInfo.queryCount = kMaxTimestamps;
+            frame.timestampReadback = createBuffer({sizeof(u64) * kMaxTimestamps, rhi::BufferUsage::TransferDst,
+                                                    rhi::MemoryUsage::GpuToCpu, "timestamp readback"});
             PHI_VK_CHECK(vkCreateQueryPool(device_, &queryInfo, nullptr, &frame.timestamps));
         }
     }
@@ -409,6 +411,9 @@ Device::~Device() {
             destroySwapchain(handle);
         }
 
+        for (auto& frame : frames_) {
+            destroyBuffer(frame.timestampReadback);
+        }
         // Anything still alive was leaked by its owner; release it and say so.
         const usize leaked = buffers_.size() + textures_.size() + samplers_.size() +
                              shaders_.size() + bindGroupLayouts_.size() + bindGroups_.size() +
@@ -538,14 +543,11 @@ void Device::readTimings(FrameData& frame) {
     if (frame.timestamps == VK_NULL_HANDLE || frame.queryCount == 0) {
         return;
     }
-    std::vector<u64> ticks(frame.queryCount);
-    // The frame's fence has signaled, so every written query is available.
-    const VkResult result = vkGetQueryPoolResults(device_, frame.timestamps, 0, frame.queryCount,
-                                                  ticks.size() * sizeof(u64), ticks.data(), sizeof(u64),
-                                                  VK_QUERY_RESULT_64_BIT);
-    if (result != VK_SUCCESS) {
-        return;
-    }
+    // The slot fence covers the copy. Never ask the driver to synchronise
+    // the host with the query pool while a newer submission is executing.
+    const auto* readback = buffers_.get(frame.timestampReadback);
+    PHI_VK_CHECK(vmaInvalidateAllocation(allocator_, readback->allocation, 0, frame.queryCount * sizeof(u64)));
+    const auto* ticks = static_cast<const u64*>(readback->mapped);
     lastGpuTimings_.clear();
     for (const TimedSpan& span : frame.spans) {
         if (span.end == ~0u) {
@@ -1509,10 +1511,26 @@ void Device::endFrame() {
     lastStats_.descriptorAllocations = recording_.descriptorAllocations;
     // Groups left open would never get their end; then the whole frame.
     while (frame.openSpans.size() > 1) {
-        frame.openSpans.pop_back();
+        endTimedSpan(); // WAIT must never reference an unwritten query.
     }
     endTimedSpan();
     commandList_.end();
+    if (frame.queryCount != 0) {
+        const auto* readback = buffers_.get(frame.timestampReadback);
+        vkCmdCopyQueryPoolResults(frame.commandBuffer, frame.timestamps, 0, frame.queryCount,
+                                  readback->handle, 0, sizeof(u64), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+        VkMemoryBarrier2 visibility{};
+        visibility.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+        visibility.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+        visibility.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+        visibility.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
+        visibility.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
+        VkDependencyInfo deps{};
+        deps.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+        deps.memoryBarrierCount = 1;
+        deps.pMemoryBarriers = &visibility;
+        vkCmdPipelineBarrier2(frame.commandBuffer, &deps);
+    }
     PHI_VK_CHECK(vkEndCommandBuffer(frame.commandBuffer));
 
     VkCommandBufferSubmitInfo commandInfo{};
