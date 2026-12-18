@@ -354,11 +354,13 @@ private:
             }
         }
         // --- Bake PBR Texture Sets in Parallel ---------------------------------
-        const auto makePbrMat = [&](const PbrTextureSet& tex, f32 normalStr, f32 specular) {
+        const auto makePbrMat = [&](const PbrTextureSet& tex, f32 normalStr, f32 specular,
+                                   render::MaterialDesc::Relief relief = render::MaterialDesc::Relief::Flat) {
             render::MaterialDesc m;
             m.albedo = r.createTexture(tex.albedo, render::TextureColorSpace::Srgb);
             m.normalMap = r.createTexture(tex.normal, render::TextureColorSpace::Linear);
             m.normalStrength = normalStr;
+            m.relief = relief;
             m.metallicRoughnessMap = r.createTexture(tex.metallicRoughness, render::TextureColorSpace::Linear);
             m.occlusionMap = r.createTexture(tex.occlusion, render::TextureColorSpace::Linear);
             m.occlusionStrength = 0.9f;
@@ -391,10 +393,10 @@ private:
         const PbrTextureSet rockTex = makeStonePbr(1024, 331u, 0.66f, 0.55f, jobs, /*ashlarJoints=*/false);
         const PbrTextureSet wetRockTex = makeStonePbr(1024, 419u, 0.46f, 0.95f, jobs, /*ashlarJoints=*/false);
 
-        const render::MaterialHandle mossyStoneMat = makePbrMat(dryStoneTex, 1.30f, 0.54f);
-        const render::MaterialHandle wetStoneMat = makePbrMat(wetStoneTex, 1.20f, 0.80f);
-        const render::MaterialHandle boulderMat = makePbrMat(rockTex, 1.25f, 0.52f);
-        const render::MaterialHandle wetBoulderMat = makePbrMat(wetRockTex, 1.18f, 0.86f);
+        const render::MaterialHandle mossyStoneMat = makePbrMat(dryStoneTex, 1.30f, 0.54f, render::MaterialDesc::Relief::Parallax);
+        const render::MaterialHandle wetStoneMat = makePbrMat(wetStoneTex, 1.20f, 0.80f, render::MaterialDesc::Relief::Parallax);
+        const render::MaterialHandle boulderMat = makePbrMat(rockTex, 1.25f, 0.52f, render::MaterialDesc::Relief::Rock);
+        const render::MaterialHandle wetBoulderMat = makePbrMat(wetRockTex, 1.18f, 0.86f, render::MaterialDesc::Relief::Rock);
 
         // 3. Bark & Root Materials (1024x1024 crisp fibrous oak bark + 512x512 birch bark)
         const PbrTextureSet oakBarkTex = makeBarkPbr(1024, 503u, 0.62f, false, jobs);

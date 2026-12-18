@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "phi/frame_uniforms.glsl"
 #include "phi/shadows.glsl"
+#include "phi/relief.glsl"
 #include "phi/environment.glsl"
 
 // Splatmapped multi-layer tiled PBR terrain shader:
@@ -107,6 +108,16 @@ void main() {
     // High-frequency tiled UVs (~0.21 cm/texel near camera) + subtle rotated far-tile blend
     // to eliminate macro tiling artifacts on distant slopes.
     vec2 uvClose = inWorldPos.xz * terrain.tiling.x;
+    vec2 dx = dFdx(uvClose), dy = dFdy(uvClose);
+    float relief = (1.0-smoothstep(3.0,10.0,camDist))*smoothstep(0.55,0.9,geometric.y);
+    if (relief > 0.01) {
+        vec2 ray = toCamera.xz*0.009*relief/max(toCamera.y,0.27);
+        if (w3 > 0.35) {
+            uvClose = phiParallax(layerDetail3,vec4(0,0,0,1),uvClose*1.18,ray*1.18,dx*1.18,dy*1.18)/1.18;
+        } else {
+            uvClose = phiParallax(layerDetail0,vec4(0,0,0,1),uvClose,ray,dx,dy);
+        }
+    }
     const mat2 kFarRot = mat2(0.80, -0.60, 0.60, 0.80);
     vec2 uvFar = (kFarRot * inWorldPos.xz) * terrain.tiling.y;
     float farBlend = smoothstep(14.0, 42.0, camDist) * 0.55;
@@ -144,7 +155,13 @@ void main() {
     if (w3 > 0.01) {
         a3 = texture(layerAlbedo3, uvClose * 1.18);
         d3 = texture(layerDetail3, uvClose * 1.18);
-        if (farBlend > 0.01) {
+        if (slope > 0.08) {
+            vec3 pos = inWorldPos * terrain.tiling.x * 1.18;
+            vec3 weights = phiWeights(geometric);
+            a3 = phiRock(layerAlbedo3,pos,weights);
+            d3 = phiRock(layerDetail3,pos,weights);
+        }
+        if (farBlend > 0.01 && slope <= 0.08) {
             a3 = mix(a3, texture(layerAlbedo3, uvFar * 1.18), farBlend);
             d3 = mix(d3, texture(layerDetail3, uvFar * 1.18), farBlend * 0.65);
         }
@@ -177,9 +194,12 @@ void main() {
     // Physical post-rain wetness: water gathers in micro-crevices, darkens porous soil/stone,
     // flattens pooled micro-normals, and drops roughness for glistening golden reflections!
     float wetness = clamp(splat.a + (1.0 - microH) * splat.a * 0.25, 0.0, 1.0);
-    albedo *= mix(1.0, 0.46, wetness);
+    float pond = smoothstep(0.73,0.98,wetness-0.18*microH)*smoothstep(0.93,0.995,geometric.y);
+    float absorbed = smoothstep(0.12,0.88,wetness+0.08*(1.0-microH));
+    albedo *= mix(1.0,0.46,absorbed);
+    normXY *= 1.0-pond*0.95;
     roughness = mix(roughness, terrain.tiling.w + 0.06 * microH, wetness * (1.0 - b1 * 0.35));
-    float perceptualRoughness = clamp(roughness, 0.05, 0.96);
+    float perceptualRoughness = mix(clamp(roughness, 0.05, 0.96),0.055,pond);
 
     // Reconstruct tangent-space normal and transform to world space.
     normXY *= terrain.tiling.z * mix(1.0, 0.62, wetness * smoothstep(0.55, 0.95, wetness));

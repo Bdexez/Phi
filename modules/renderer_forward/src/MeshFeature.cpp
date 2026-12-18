@@ -28,7 +28,11 @@ constexpr usize kCullGrain = 2048;
 }
 
 [[nodiscard]] Vec4 alphaParamsOf(const render::MaterialDesc& desc, u32 boneOffset = 0, u32 boneCount = 0) {
-    return Vec4(desc.alphaMode == render::AlphaMode::Mask ? desc.alphaCutoff : -1.0f,
+    // Negative alpha cutoffs are free on opaque surfaces. -2 enables
+    // tangent-space parallax, -3 selects world-space rock mapping.
+    const f32 opaque = desc.alphaMode == render::AlphaMode::Opaque
+                         ? -1.0f - static_cast<f32>(desc.relief) : -1.0f;
+    return Vec4(desc.alphaMode == render::AlphaMode::Mask ? desc.alphaCutoff : opaque,
                 boneCount > 0 ? static_cast<f32>(boneOffset) : desc.windStrength,
                 static_cast<f32>(boneCount), desc.subsurface);
 }

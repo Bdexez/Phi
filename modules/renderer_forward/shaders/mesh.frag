@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "phi/frame_uniforms.glsl"
 #include "phi/shadows.glsl"
+#include "phi/relief.glsl"
 #include "phi/environment.glsl"
 
 layout(set = 1, binding = 0) uniform sampler2D albedoTexture;
@@ -73,35 +74,66 @@ float distanceFalloff(vec3 toLight, float range) {
 }
 
 void main() {
-    vec4 albedo = texture(albedoTexture, inUv) * inBaseColor;
+    vec3 toCamera = normalize(frame.cameraPosition.xyz - inWorldPosition);
+    float faceSign = gl_FrontFacing ? 1.0 : -1.0;
+    vec3 geometric = normalize(inWorldNormal) * faceSign;
+    vec2 uv = inUv;
+    vec2 dx = dFdx(uv), dy = dFdy(uv);
+    float reliefShadow = 1.0;
+    bool rock = inAlphaSubsurface.x < -2.5;
+    vec3 p = inWorldPosition * 0.63;
+    vec3 weights = phiWeights(geometric);
+    if (!rock && inAlphaSubsurface.x < -1.5) {
+        float strength = 0.014*(1.0-smoothstep(5.0,13.0,distance(inWorldPosition,frame.cameraPosition.xyz)));
+        vec3 t = inWorldTangent.xyz - geometric*dot(geometric,inWorldTangent.xyz);
+        if (strength > 0.0001 && dot(t,t)>1e-7) {
+            t = normalize(t);
+            vec3 b = cross(geometric,t)*inWorldTangent.w;
+            vec2 ray = vec2(dot(toCamera,t),dot(toCamera,b))*strength/max(dot(toCamera,geometric),0.28);
+            uv = phiParallax(metallicRoughnessTexture,vec4(1,0,0,0),uv,ray,dx,dy);
+            vec3 sun = -frame.lightDirection.xyz;
+            float nl = dot(sun,geometric);
+            if (nl>0.0) {
+                vec2 stepUV = vec2(dot(sun,t),dot(sun,b))*strength/(4.0*max(nl,0.2));
+                float h = textureGrad(metallicRoughnessTexture,uv,dx,dy).r;
+                for (int i=1;i<=3;++i) {
+                    float obstacle = textureGrad(metallicRoughnessTexture,uv+float(i)*stepUV,dx,dy).r;
+                    reliefShadow -= 0.16*smoothstep(0.0,0.18,obstacle-h-float(i)*0.25);
+                }
+            }
+        }
+    }
+    vec4 albedo = (rock ? phiRock(albedoTexture,p,weights) : textureGrad(albedoTexture,uv,dx,dy)) * inBaseColor;
     if (inAlphaSubsurface.x >= 0.0 && albedo.a < inAlphaSubsurface.x) {
         discard;
     }
 
     // Tangent-space normal map, applied on the interpolated surface frame.
     // Back faces of double-sided materials flip the geometric normal.
-    float faceSign = gl_FrontFacing ? 1.0 : -1.0;
-    vec3 geometric = normalize(inWorldNormal) * faceSign;
     vec3 normal = geometric;
-    if (abs(inPbrParams.z) > 1e-4) {
+    if (rock && abs(inPbrParams.z)>1e-4) {
+        vec2 x = texture(normalTexture,p.zy).xy*2.0-1.0;
+        vec2 y = texture(normalTexture,p.xz).xy*2.0-1.0;
+        vec2 z = texture(normalTexture,p.xy).xy*2.0-1.0;
+        vec3 slope = weights.x*vec3(0,x.y,x.x)+weights.y*vec3(y.x,0,y.y)+weights.z*vec3(z,0);
+        normal = normalize(geometric + (slope-geometric*dot(slope,geometric))*inPbrParams.z);
+    } else if (abs(inPbrParams.z) > 1e-4) {
         vec3 tangent = inWorldTangent.xyz - geometric * dot(geometric, inWorldTangent.xyz);
         if (dot(tangent, tangent) > 1e-12) {
-            vec3 bumped = texture(normalTexture, inUv).xyz * 2.0 - 1.0;
+            vec3 bumped = textureGrad(normalTexture,uv,dx,dy).xyz * 2.0 - 1.0;
             bumped.xy *= inPbrParams.z;
             tangent = normalize(tangent);
             vec3 bitangent = cross(geometric, tangent) * inWorldTangent.w;
             normal = normalize(tangent * bumped.x + bitangent * bumped.y + geometric * bumped.z);
         }
     }
-    vec3 toCamera = normalize(frame.cameraPosition.xyz - inWorldPosition);
-
     // Sample PBR material maps (skip unused occlusion / emissive taps).
-    vec4 mrSample = texture(metallicRoughnessTexture, inUv);
+    vec4 mrSample = (rock ? phiRock(metallicRoughnessTexture,p,weights) : textureGrad(metallicRoughnessTexture,uv,dx,dy));
     float metallic = clamp(inPbrParams.x * mrSample.b, 0.0, 1.0);
     float perceptualRoughness = clamp(inPbrParams.y * mrSample.g, 0.045, 1.0);
     float alpha = perceptualRoughness * perceptualRoughness;
     float a2 = alpha * alpha;
-    float ao = inEmissiveAo.w > 1e-4 ? mix(1.0, texture(occlusionTexture, inUv).r, inEmissiveAo.w) : 1.0;
+    float ao = inEmissiveAo.w > 1e-4 ? mix(1.0, (rock ? phiRock(occlusionTexture,p,weights) : textureGrad(occlusionTexture,uv,dx,dy)).r, inEmissiveAo.w) : 1.0;
     vec3 emissive = dot(inEmissiveAo.rgb, inEmissiveAo.rgb) > 1e-8
                         ? inEmissiveAo.rgb * texture(emissiveTexture, inUv).rgb
                         : vec3(0.0);
@@ -115,7 +147,7 @@ void main() {
 
     // Directional sun light + cascaded shadow maps.
     vec3 toSun = normalize(-frame.lightDirection.xyz);
-    float sunShadow = phiSunShadow(inWorldPosition, geometric);
+    float sunShadow = phiSunShadow(inWorldPosition, geometric) * reliefShadow;
     vec3 sunRadiance = frame.lightColor.rgb * sunShadow;
     color += shadePbr(diffuseColor, f0, a2, normal, toCamera, toSun, sunRadiance);
 

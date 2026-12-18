@@ -533,7 +533,7 @@ PbrTextureSet makeStonePbr(u32 size, u32 seed, f32 mossAmount, f32 wetness, JobS
                 out.albedo.pixels[idx + 2] = toSrgb(colRgb.b);
                 out.albedo.pixels[idx + 3] = 255;
 
-                out.metallicRoughness.pixels[idx + 0] = 0;
+                out.metallicRoughness.pixels[idx + 0] = toUnorm(h * 1.5f);
                 out.metallicRoughness.pixels[idx + 1] = toUnorm(rough);
                 out.metallicRoughness.pixels[idx + 2] = 0;
                 out.metallicRoughness.pixels[idx + 3] = 255;
