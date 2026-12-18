@@ -171,6 +171,9 @@ struct MaterialDesc {
     f32 subsurface = 0.0f;
     /// GPU vertex wind sway amplitude in [0, 4] (0 = rigid; static meshes only).
     f32 windStrength = 0.0f;
+    /// Optional opaque relief using height in metallicRoughnessMap.r.
+    enum class Relief { Flat, Parallax, Rock };
+    Relief relief = Relief::Flat;
     /// Light the surface emits by itself, unaffected by lighting and
     /// shadows. With HDR rendering, values above 1 read as glowing.
     Vec3 emissive{0.0f};
@@ -239,6 +242,13 @@ public:
     /// Destroy everything created in onAttach.
     virtual void onDetach(rhi::IDevice& device) = 0;
     virtual void render(const RenderFrameContext& context) = 0;
+    /// Request a break in the HDR scene before this feature. Both inputs
+    /// are sampled outside rendering, then colour and depth resume with Load.
+    [[nodiscard]] virtual bool needsSceneInputs() const { return false; }
+    virtual void sampleScene(const RenderFrameContext&, rhi::TextureHandle, rhi::TextureHandle) {}
+    /// Optional environment bake, outside rendering before the scene.
+    [[nodiscard]] virtual bool providesEnvironment() const { return false; }
+    virtual void bakeEnvironment(const RenderFrameContext&, rhi::TextureHandle) {}
     /// Called inside the shadow pass, before render(), once per shadow view
     /// (sun cascade or spot light) when the frame has shadows: draw shadow
     /// casters, depth only, transformed by phiShadowView(context.shadowCascade)

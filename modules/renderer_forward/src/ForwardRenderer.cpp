@@ -1165,6 +1165,17 @@ void ForwardRenderer::renderScene(rhi::ICommandList& commands, rhi::TextureHandl
         time,
     };
     for (const auto& feature : features_) {
+        if (hdr_ && feature->needsSceneInputs()) {
+            commands.endRendering();
+            feature->sampleScene(context, target, depthTarget_);
+            auto color = colorAttachments;
+            color[0].loadOp = rhi::LoadOp::Load;
+            auto depth = depthAttachment;
+            depth.loadOp = rhi::LoadOp::Load;
+            commands.beginRendering({color, &depth});
+            commands.setViewport({0, 0, static_cast<f32>(extent.width), static_cast<f32>(extent.height), 0, 1});
+            commands.setScissor({0, 0, extent.width, extent.height});
+        }
         feature->render(context);
     }
     commands.endRendering();  // leaves a sampled (HDR) target readable

@@ -275,7 +275,9 @@ Result<> WaterFeature::onAttach(const render::RenderSetupContext& context) {
     if (!vertBin) {
         return std::unexpected(vertBin.error());
     }
-    const auto fragBin = assets.load<assets::ShaderBinary>("app:/shaders/water.frag.spv");
+    const bool hdr = context.colorFormat == rhi::Format::RGBA16Float;
+    const auto fragBin = assets.load<assets::ShaderBinary>(
+        hdr ? "app:/shaders/water.frag.spv" : "app:/shaders/water_fallback.frag.spv");
     if (!fragBin) {
         return std::unexpected(fragBin.error());
     }
@@ -293,6 +295,35 @@ Result<> WaterFeature::onAttach(const render::RenderSetupContext& context) {
         {2, rhi::VertexFormat::Float3, offsetof(WaterVertex, params)},
     };
     desc.bindGroupLayouts = {context.frameLayout};
+    if (hdr) {
+        const auto fullscreen = assets.load<assets::ShaderBinary>("engine:/shaders/fullscreen.vert.spv");
+        const auto snapshot = assets.load<assets::ShaderBinary>("app:/shaders/snapshot.frag.spv");
+        if (!fullscreen || !snapshot) {
+            device.destroyShader(vs);
+            device.destroyShader(fs);
+            return fail("missing water snapshot shaders");
+        }
+        const auto sampled = rhi::BindingType::CombinedTextureSampler;
+        const auto fragment = rhi::ShaderStage::Fragment;
+        inputLayout_ = device.createBindGroupLayout({{{0, sampled, fragment}, {1, sampled, fragment}}, "opaque inputs"});
+        waterLayout_ = device.createBindGroupLayout({{{0, sampled, fragment}}, "water refraction"});
+        desc.bindGroupLayouts.push_back(waterLayout_);
+        rhi::SamplerDesc sampler;
+        sampler.addressMode = rhi::AddressMode::ClampToEdge;
+        linear_ = device.createSampler(sampler);
+        sampler.minFilter = sampler.magFilter = rhi::Filter::Nearest;
+        nearest_ = device.createSampler(sampler);
+        rhi::GraphicsPipelineDesc copy;
+        copy.vertexShader = device.createShader({rhi::ShaderStage::Vertex, (*fullscreen)->words, "main", "snapshot.vs"});
+        copy.fragmentShader = device.createShader({fragment, (*snapshot)->words, "main", "snapshot.fs"});
+        copy.bindGroupLayouts = {context.frameLayout, inputLayout_};
+        copy.colorFormats = {context.colorFormat};
+        copy.cullMode = rhi::CullMode::None;
+        copy.depthTest = copy.depthWrite = false;
+        snapshotPipeline_ = device.createGraphicsPipeline(copy);
+        device.destroyShader(copy.vertexShader);
+        device.destroyShader(copy.fragmentShader);
+    }
     desc.pushConstantSize = sizeof(WaterConstants);
     desc.pushConstantStages = rhi::ShaderStage::Fragment;
     desc.colorFormats = {context.colorFormat};
@@ -327,7 +358,53 @@ Result<> WaterFeature::onAttach(const render::RenderSetupContext& context) {
     return {};
 }
 
+void WaterFeature::sampleScene(const render::RenderFrameContext& context, rhi::TextureHandle color,
+                               rhi::TextureHandle depth) {
+    auto& device = context.device;
+    auto& cmd = context.commands;
+    const auto size = context.extent;
+    if (color_ != color || depth_ != depth) {
+        device.destroyBindGroup(inputGroup_);
+        device.destroyBindGroup(waterGroup_);
+        device.destroyTexture(snapshot_);
+        color_ = color;
+        depth_ = depth;
+        auto desc = device.textureDesc(color);
+        desc.debugName = "refraction color and linear depth";
+        snapshot_ = device.createTexture(desc);
+        inputGroup_ = device.createBindGroup({inputLayout_,
+            {{.binding=0, .buffer={}, .texture=color, .sampler=nearest_},
+             {.binding=1, .buffer={}, .texture=depth, .sampler=nearest_}}, "refraction inputs"});
+        waterGroup_ = device.createBindGroup({waterLayout_,
+            {{.binding=0, .buffer={}, .texture=snapshot_, .sampler=linear_}}, "refraction snapshot"});
+    }
+    const std::array<rhi::ColorAttachment,1> target = {{{snapshot_, rhi::LoadOp::DontCare, rhi::StoreOp::Store, {}}}};
+    cmd.beginDebugGroup("water snapshot");
+    cmd.beginRendering({target, nullptr});
+    cmd.setViewport({0,0,static_cast<f32>(size.width),static_cast<f32>(size.height),0,1});
+    cmd.setScissor({0,0,size.width,size.height});
+    cmd.bindPipeline(snapshotPipeline_);
+    cmd.bindBindGroup(0, context.frameBindGroup);
+    cmd.bindBindGroup(1, inputGroup_);
+    cmd.draw(3);
+    cmd.endRendering();
+    cmd.endDebugGroup();
+}
+
 void WaterFeature::onDetach(rhi::IDevice& device) {
+    device.destroyPipeline(snapshotPipeline_);
+    device.destroyBindGroup(waterGroup_);
+    device.destroyBindGroup(inputGroup_);
+    device.destroyBindGroupLayout(inputLayout_);
+    device.destroyBindGroupLayout(waterLayout_);
+    device.destroyTexture(snapshot_);
+    device.destroySampler(linear_);
+    device.destroySampler(nearest_);
+    snapshotPipeline_ = {};
+    snapshot_ = color_ = depth_ = {};
+    inputGroup_ = waterGroup_ = {};
+    inputLayout_ = waterLayout_ = {};
+    linear_ = nearest_ = {};
     device.destroyBuffer(vertexBuffer_);
     device.destroyBuffer(indexBuffer_);
     device.destroyPipeline(pipeline_);
@@ -344,6 +421,9 @@ void WaterFeature::render(const render::RenderFrameContext& context) {
     rhi::ICommandList& cmd = context.commands;
     cmd.beginDebugGroup("sanctuary.water");
     cmd.bindPipeline(pipeline_);
+    if (waterGroup_.valid()) {
+        cmd.bindBindGroup(1, waterGroup_);
+    }
     cmd.bindBindGroup(0, context.frameBindGroup);
     cmd.pushConstants(0, rhi::asBytes(constants));
     cmd.bindVertexBuffer(vertexBuffer_);

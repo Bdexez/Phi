@@ -26,6 +26,8 @@ phi_compile_shaders(sanctuary_shaders
         shaders/terrain.frag
         shaders/water.vert
         shaders/water.frag
+        shaders/water_fallback.frag
+        shaders/snapshot.frag
         shaders/sunbeam.vert
         shaders/sunbeam.frag)
 add_dependencies(sanctuary sanctuary_shaders)

@@ -105,6 +105,8 @@ public:
     explicit WaterFeature(WaterMeshData mesh) : mesh_(std::move(mesh)) {}
 
     WaterConstants constants;
+    [[nodiscard]] bool needsSceneInputs() const override { return snapshotPipeline_.valid(); }
+    void sampleScene(const phi::render::RenderFrameContext&, phi::rhi::TextureHandle, phi::rhi::TextureHandle) override;
 
     [[nodiscard]] std::string_view name() const override { return "sanctuary.water"; }
     [[nodiscard]] i32 order() const override { return 50; }
@@ -114,6 +116,11 @@ public:
     void render(const phi::render::RenderFrameContext& context) override;
 
 private:
+    phi::rhi::TextureHandle snapshot_, color_, depth_;
+    phi::rhi::BindGroupLayoutHandle inputLayout_, waterLayout_;
+    phi::rhi::BindGroupHandle inputGroup_, waterGroup_;
+    phi::rhi::SamplerHandle linear_, nearest_;
+    phi::rhi::PipelineHandle snapshotPipeline_;
     WaterMeshData mesh_;
     phi::rhi::PipelineHandle pipeline_;
     phi::rhi::BufferHandle vertexBuffer_;
